@@ -1016,7 +1016,7 @@ with redirect_stdout(output):
         main(["--help"])
     except SystemExit as error:
         assert error.code == 0
-    assert "--legacy-tray" in output.getvalue()
+    assert "--legacy-tray" not in output.getvalue()  # a bandeja antiga deixou de ser oferecida
     with patch("desk_ctrl.app.MonitorManager") as monitors:
         monitors.return_value.list_monitors.return_value = ()
         assert main(["--list-monitors"]) == 0
@@ -1036,10 +1036,13 @@ with redirect_stdout(output):
                                 cwd=Path(__file__).resolve().parents[1], timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_cli_routes_explicit_legacy(self):
-        with patch.object(app, "run_tray", return_value=0) as run:
-            self.assertEqual(app.main(["--legacy-tray"]), 0)
-            run.assert_called_once_with(legacy=True)
+    def test_cli_rejects_removed_legacy_flag_and_opens_unified_by_default(self):
+        with self.assertRaises(SystemExit) as raised, patch("sys.stderr"):
+            app.main(["--legacy-tray"])
+        self.assertEqual(raised.exception.code, 2)
+        with patch("desk_ctrl.unified.run_unified", return_value=0) as run:
+            self.assertEqual(app.main([]), 0)
+            run.assert_called_once_with()
 
     def test_tray_default_explicit_legacy_and_import_fallback(self):
         calls = Mock()

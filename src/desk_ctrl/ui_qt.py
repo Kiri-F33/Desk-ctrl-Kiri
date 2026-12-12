@@ -223,6 +223,7 @@ def short_battery_name(reading: BatteryReading) -> str:
         "attack shark x11": "X11",
         "aula f75": "Aula F75",
         "thinkplus-gm2 pro": "GM2 pro",
+        "ajazz ak820 max": "AK820",
     }.get(name.casefold(), name)
     return name if len(name) <= 12 else name[:11].rstrip() + "…"
 
@@ -273,6 +274,16 @@ class _ElidedLabel(QLabel):
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, text)
 
 
+# Desenho de cada origem (leitor) ou tipo de aparelho; o apelido/ícone escolhido troca a origem.
+DEVICE_SHAPES = {
+    "mchose": "headset", "xenta": "mouse", "aula": "keyboard", "ak820": "keyboard",
+    "bluetooth": "earbuds",
+    "mouse": "mouse", "keyboard": "keyboard", "headphones": "headset", "headset": "headset",
+    "headset_mic": "headset", "speaker": "speaker", "controller": "controller",
+    "phone": "phone", "generic": "generic",
+}
+
+
 class _DeviceIcon(QWidget):
     def __init__(self, source, low_battery, dark):
         super().__init__()
@@ -288,23 +299,39 @@ class _DeviceIcon(QWidget):
         pen = QPen(QColor(low if self.low_battery else secondary), 1.25)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
-        if self.source == "mchose":
+        shape = DEVICE_SHAPES.get(self.source, "generic")
+        if shape == "headset":
             painter.drawArc(QRectF(1.5, 1.5, 9, 9), 0, 180 * 16)
             painter.drawRoundedRect(QRectF(1.5, 6, 2.2, 4), 0.7, 0.7)
             painter.drawRoundedRect(QRectF(8.3, 6, 2.2, 4), 0.7, 0.7)
-        elif self.source == "xenta":
+        elif shape == "mouse":
             painter.drawRoundedRect(QRectF(3, 1, 6, 10), 3, 3)
             painter.drawLine(QPointF(6, 3), QPointF(6, 5))
-        elif self.source == "aula":
+        elif shape == "keyboard":
             painter.drawRoundedRect(QRectF(1, 3, 10, 6), 1.1, 1.1)
             for y in (5, 7):
                 for x in (3.5, 6, 8.5):
                     painter.drawPoint(QPointF(x, y))
-        elif self.source == "bluetooth":
+        elif shape == "earbuds":
             painter.drawRoundedRect(QRectF(1, 2, 3.6, 3.2), 1.3, 1.3)
             painter.drawRoundedRect(QRectF(7.4, 2, 3.6, 3.2), 1.3, 1.3)
             painter.drawLine(QPointF(3.8, 5), QPointF(3.8, 10))
             painter.drawLine(QPointF(8.2, 5), QPointF(8.2, 10))
+        elif shape == "speaker":
+            painter.drawRoundedRect(QRectF(2.5, 1, 7, 10), 1.3, 1.3)
+            painter.drawEllipse(QRectF(4, 5.2, 4, 4))
+            painter.drawPoint(QPointF(6, 3))
+        elif shape == "controller":
+            painter.drawRoundedRect(QRectF(1, 3, 10, 6), 3, 3)
+            painter.drawLine(QPointF(3.5, 5), QPointF(3.5, 7))
+            painter.drawLine(QPointF(2.5, 6), QPointF(4.5, 6))
+            painter.drawPoint(QPointF(8, 5.3))
+            painter.drawPoint(QPointF(9, 6.7))
+        elif shape == "phone":
+            painter.drawRoundedRect(QRectF(3, 0.8, 6, 10.4), 1.2, 1.2)
+            painter.drawPoint(QPointF(6, 9.4))
+        else:
+            painter.drawEllipse(QRectF(2, 2, 8, 8))
 
 
 class BatteryPill(QFrame):

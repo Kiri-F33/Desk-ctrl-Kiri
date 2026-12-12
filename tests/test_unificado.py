@@ -1,0 +1,615 @@
+"""App unificado: uma fonte de bateria, ícone/widget/painel iguais, instância única e encerramento.
+
+Tudo com fakes: nenhum hardware, nenhuma janela na tela (Qt offscreen), nenhum registro real.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QSystemTrayIcon  # noqa: E402
+
+from desk_ctrl import battery_unified as bu  # noqa: E402
+from desk_ctrl import unified  # noqa: E402
+from desk_ctrl.app import DeskCtrlService  # noqa: E402
+from desk_ctrl.battery import Device  # noqa: E402
+from desk_ctrl.battery_common import BatteryReading  # noqa: E402
+from desk_ctrl.config import MODE_TASKBAR, MODE_TRAY, Config  # noqa: E402
+from desk_ctrl.identity import INSTANCE_SERVER_NAME  # noqa: E402
+from desk_ctrl.monitors_ddcci import MonitorInfo  # noqa: E402
+from desk_ctrl.taskbar import Rect  # noqa: E402
+from desk_ctrl.taskbar_widget import TaskbarWidget  # noqa: E402
+from desk_ctrl.tray import MenuAction  # noqa: E402
+from desk_ctrl.ui_qt import BatteryPill, _DeviceIcon  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+MAIN_THREAD = threading.main_thread().ident
+
+V9 = BatteryReading("mchose_v9", "MCHOSE V9 PRO", 80, "battery", True, "mchose")
+X11 = BatteryReading("xenta", "Attack Shark X11", 55, "charging", True, "xenta")
+GM2 = BatteryReading("bt:aabbccddeeff", "thinkplus-GM2 pro", 90, "battery", True, "bluetooth")
+AK820 = Device("sonix:05AC:024F", "AJAZZ AK820 MAX", 61, via="2.4 GHz", kind="keyboard")
+MONITOR = MonitorInfo("\\\\.\\DISPLAY1", "Monitor A", True, 40, 0, 100)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+def wait_for(predicate, limit=5.0):
+    end = time.monotonic() + limit
+    while time.monotonic() < end:
+        if predicate():
+            return True
+        QTest.qWait(10)
+    return bool(predicate())
+
+
+class FakeBase:
+    """O `BatteryManager` do desk-ctrl: dono do X11 (Xenta). Anota em que thread é chamado."""
+
+    def __init__(self, readings=(V9, X11)):
+        self.readings = tuple(readings)
+        self.threads = []
+        self.stopped = False
+        self.callback = None
+
+    def start(self, callback):
+        self.callback = callback
+
+    def stop(self):
+        self.stopped = True
+
+    def refresh_on_demand(self):
+        self.threads.append(threading.get_ident())
+        return self.readings
+
+    def current_readings(self):
+        return self.readings
+
+
+class FakeManager:
+    def __init__(self):
+        self.threads = []
+
+    def list_monitors(self):
+        self.threads.append(threading.get_ident())
+        return (MONITOR,)
+
+    def set_monitor_brightness(self, name, value):
+        self.threads.append(threading.get_ident())
+
+    def set_all_brightness(self, value):
+        self.threads.append(threading.get_ident())
+        return {MONITOR.device_name}
+
+
+class FakeRgb:
+    def __init__(self):
+        self.threads = []
+
+    def can_restore_default(self):
+        return False
+
+    def has_default_snapshot(self):
+        return False
+
+    def is_available(self):
+        self.threads.append(threading.get_ident())
+        return True
+
+    def capture_snapshot_if_needed(self):
+        self.threads.append(threading.get_ident())
+
+
+class Harness:
+    def __init__(
+        self, qapp, monkeypatch, tmp_path, *, readings=(V9, X11), ak820=lambda: [AK820], cfg=None
+    ):
+        self.cfg = cfg or Config(mode=MODE_TRAY)
+        self.base = FakeBase(readings)
+        self.manager, self.rgb = FakeManager(), FakeRgb()
+        self.ak_threads = []
+
+        def ak_reader():
+            self.ak_threads.append(threading.get_ident())
+            return ak820()
+
+        self.batteries = bu.UnifiedBatteries(
+            self.base, bu.Ak820Source(ak_reader, min_gap_s=0, interval_s=lambda: 3600)
+        )
+        self.service = DeskCtrlService(self.manager, self.rgb, self.batteries)
+        self.startup = {"enabled": False, "writes": []}
+        self.widget = TaskbarWidget(
+            finder=lambda: None,
+            light_theme=lambda: False,
+            embed=lambda *a: False,
+            redraw=lambda hwnd: False,
+        )
+        self.saved = []
+        self.quit_calls = []
+        monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: self.quit_calls.append(1)))
+        self.host = unified.UnifiedApp(
+            qapp,
+            self.service,
+            config_provider=lambda: self.cfg,
+            config_saver=self.saved.append,
+            config_reload=lambda: self.cfg,
+            startup_reader=lambda: self.startup["enabled"],
+            startup_writer=self._write_startup,
+            server_name=f"trayhub_test_{uuid4().hex}",
+            widget=self.widget,
+            dark_detector=lambda: True,
+        )
+        self.controller = self.host.controller
+        self.flyout = self.host.flyout
+
+    def _write_startup(self, enabled):
+        self.startup["writes"].append(enabled)
+        self.startup["enabled"] = enabled
+
+    def start(self):
+        self.host.start()
+
+    def device_ids(self):
+        return set(self.controller._icons)
+
+    def close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        self.host.shutdown()
+        self.controller._loop.stop(1.0)
+        for icon in (*self.controller._icons.values(), self.controller._placeholder):
+            if icon is not None:
+                icon.hide()
+        self.flyout.hide()
+        self.widget.set_enabled(False)
+        try:
+            QApplication.instance().aboutToQuit.disconnect(self.host.shutdown)
+        except (RuntimeError, TypeError):
+            pass
+
+
+@pytest.fixture
+def make_app(qapp, monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))  # o snapshot RGB, nunca o real
+    made = []
+
+    def factory(**kwargs):
+        harness = Harness(qapp, monkeypatch, tmp_path, **kwargs)
+        made.append(harness)
+        return harness
+
+    yield factory
+    for harness in made:
+        harness.close()
+
+
+def pill_for(flyout, key):
+    return next(p for p in flyout.findChildren(BatteryPill) if p.reading.key == key)
+
+
+# ---------- uma fonte, três telas ----------
+
+
+def test_mesma_leitura_chega_ao_icone_ao_widget_e_ao_painel(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: {"mchose_v9", "xenta", "sonix:05AC:024F"} <= app.device_ids())
+    assert wait_for(lambda: len(app.widget._statuses) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+
+    tray_levels = {key: icon.toolTip() for key, icon in app.controller._icons.items()}
+    assert "80%" in tray_levels["mchose_v9"]
+    assert "55%" in tray_levels["xenta"] and "carregando" in tray_levels["xenta"]
+    assert "61%" in tray_levels["sonix:05AC:024F"]
+    widget_levels = {s.device.id: s.device.level for s in app.widget._statuses}
+    assert widget_levels == {"mchose_v9": 80, "xenta": 55, "sonix:05AC:024F": 61}
+    panel_levels = {p.reading.key: p.reading.percent for p in app.flyout._battery_pills}
+    assert panel_levels == widget_levels  # os MESMOS dados nas três telas
+    assert [r.key for r in app.service.state.batteries] == ["mchose_v9", "xenta", "sonix:05AC:024F"]
+
+
+def test_mudanca_de_leitura_chega_as_tres_telas(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    app.base.readings = (replace(V9, percent=77), X11)
+    app.service.submit(MenuAction("refresh_batteries"))
+    assert wait_for(lambda: "77%" in app.controller._icons["mchose_v9"].toolTip())
+    assert wait_for(lambda: any(s.device.level == 77 for s in app.widget._statuses))
+    assert wait_for(lambda: pill_for(app.flyout, "mchose_v9").reading.percent == 77)
+
+
+def test_um_icone_por_aparelho_no_modo_bandeja(make_app):
+    app = make_app(readings=(V9, X11, GM2))
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 4)
+    assert app.device_ids() == {"mchose_v9", "xenta", "bt:aabbccddeeff", "sonix:05AC:024F"}
+    assert all(icon.isVisible() for icon in app.controller._icons.values())
+    assert not app.controller._placeholder.isVisible()
+
+
+def test_modo_barra_liga_o_widget_e_esconde_os_icones(make_app):
+    app = make_app(cfg=Config(mode=MODE_TASKBAR))
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    assert not any(icon.isVisible() for icon in app.controller._icons.values())
+    assert app.widget._enabled is True
+
+
+# ---------- cliques ----------
+
+
+def test_clique_no_icone_e_no_widget_abre_e_fecha_o_mesmo_painel(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    trigger = QSystemTrayIcon.ActivationReason.Trigger
+    panels = {id(app.flyout)}
+
+    app.controller._icons["mchose_v9"].activated.emit(trigger)
+    assert app.flyout.isVisible()
+    app.widget.clicked.emit()  # o widget fecha o painel que o ícone abriu
+    assert not app.flyout.isVisible()
+    app.flyout.last_hidden_at = float("-inf")
+    app.widget.clicked.emit()
+    assert app.flyout.isVisible()
+    app.controller._icons["xenta"].activated.emit(trigger)  # e o ícone fecha o do widget
+    assert not app.flyout.isVisible()
+    assert panels == {id(app.flyout)}
+    assert len(app.flyout.findChildren(BatteryPill)) == 3
+
+
+def test_clique_com_o_botao_direito_nao_abre_o_painel(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    app.controller._icons["xenta"].activated.emit(QSystemTrayIcon.ActivationReason.Context)
+    assert not app.flyout.isVisible()
+
+
+def test_sem_aparelho_o_icone_neutro_abre_o_painel(make_app):
+    app = make_app(readings=(), ak820=lambda: [])
+    app.start()
+    assert wait_for(
+        lambda: (
+            app.controller._placeholder is not None
+            and app.controller._placeholder.isVisible()
+            and "nenhum" in app.controller._placeholder.toolTip()
+        )
+    )
+    assert app.controller._icons == {}
+    app.controller._placeholder.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+    assert app.flyout.isVisible()
+    assert app.flyout.findChildren(BatteryPill) == []  # só o aviso; monitores e RGB seguem lá
+
+
+def test_painel_abre_junto_de_onde_se_clicou(make_app, monkeypatch):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    monkeypatch.setattr(QSystemTrayIcon, "geometry", lambda self: QRect(500, 570, 24, 24))
+    app.controller._icons["xenta"].activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+    assert app.flyout.isVisible()
+    from_icon = app.flyout.x()
+    assert abs((from_icon + app.flyout.width() // 2) - 512) <= 1  # centrado no ícone
+    app.flyout.hide()
+    app.flyout.last_hidden_at = float("-inf")
+    app.widget.global_rect = lambda: Rect(20, 570, 120, 600)
+    app.widget.clicked.emit()
+    assert app.flyout.isVisible()
+    assert app.flyout.x() < from_icon  # agora junto do widget, mais à esquerda
+    assert app.flyout.x() >= 8
+
+
+# ---------- sem duplicar o receptor do X11, sem o AK820 derrubar nada ----------
+
+
+def test_receptor_do_x11_nao_duplica(make_app, monkeypatch):
+    chamadas = []
+
+    def hid(backend=None, protocols=None):
+        chamadas.append(protocols)
+        return [AK820]  # o que o hid_battery devolveria só com o Sonix
+
+    monkeypatch.setattr(bu, "read_hid_devices", hid)
+    app = make_app(ak820=bu.read_ak820)
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    xentas = [k for k in app.controller._icons if k.startswith(("xenta", "sonix:1D57"))]
+    assert xentas == ["xenta"]
+    assert len([p for p in app.flyout.findChildren(BatteryPill) if "X11" in p.reading.name]) == 1
+    assert chamadas and all(c == {"sonix"} for c in chamadas)
+
+
+def test_falha_do_ak820_nao_afeta_os_outros(make_app):
+    def quebra():
+        raise OSError("hid.dll caiu")
+
+    app = make_app(ak820=quebra)
+    app.start()
+    assert wait_for(lambda: app.device_ids() == {"mchose_v9", "xenta"})
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 2)
+    assert "80%" in app.controller._icons["mchose_v9"].toolTip()
+    assert app.service.state.status_message == ""  # a falha do AK820 não vira erro do app
+
+
+def test_ak820_lento_nao_atrasa_os_outros(make_app):
+    solta = threading.Event()
+
+    def lento():
+        solta.wait(5)
+        return [AK820]
+
+    app = make_app(ak820=lento)
+    try:
+        inicio = time.monotonic()
+        app.start()
+        assert wait_for(lambda: app.device_ids() == {"mchose_v9", "xenta"}, 3)
+        assert time.monotonic() - inicio < 3
+        assert "sonix:05AC:024F" not in app.device_ids()
+        solta.set()
+        assert wait_for(lambda: "sonix:05AC:024F" in app.device_ids())
+    finally:
+        solta.set()
+
+
+# ---------- apelidos, ícones e ids ----------
+
+
+def test_apelido_e_icone_escolhido_aparecem_no_painel_e_na_bandeja(make_app):
+    cfg = Config(
+        mode=MODE_TRAY,
+        aliases={"mchose_v9": "Mouse da mesa", "xenta": "Mouse do sofá"},
+        icons={"xenta": "speaker"},
+    )
+    app = make_app(cfg=cfg)
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    v9 = pill_for(app.flyout, "mchose_v9")
+    assert v9.reading.name == "Mouse da mesa"
+    assert "Mouse da mesa" in v9.toolTip()
+    assert v9.findChild(_DeviceIcon).source == "mchose"  # sem ícone escolhido: o do leitor
+    x11 = pill_for(app.flyout, "xenta")
+    assert x11.reading.name == "Mouse do sofá"
+    assert x11.findChild(_DeviceIcon).source == "speaker"
+    assert pill_for(app.flyout, "sonix:05AC:024F").reading.name == "AJAZZ AK820 MAX"
+    assert "Mouse da mesa" in app.controller._icons["mchose_v9"].toolTip()
+    assert "Mouse do sofá" in app.controller._icons["xenta"].toolTip()
+
+
+def test_apelido_novo_salvo_nas_configuracoes_chega_ao_painel(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    novo = replace(app.cfg, aliases={"mchose_v9": "Mouse renomeado"})
+    app.cfg = novo
+    app.host._on_settings_saved(novo)
+    assert wait_for(lambda: pill_for(app.flyout, "mchose_v9").reading.name == "Mouse renomeado")
+
+
+def test_ids_sao_estaveis_entre_execucoes_e_nao_dependem_do_nome(make_app):
+    primeira = make_app()
+    primeira.start()
+    assert wait_for(lambda: len(primeira.device_ids()) == 3)
+    ids1 = primeira.device_ids()
+    primeira.close()
+
+    renomeado = tuple(replace(r, name=r.name + " (novo nome)") for r in (V9, X11))
+    segunda = make_app(readings=renomeado)
+    segunda.start()
+    assert wait_for(lambda: len(segunda.device_ids()) == 3)
+    assert segunda.device_ids() == ids1  # mesmo id, mesmo com outro nome
+
+    dois = make_app(readings=(V9, replace(V9, key="mchose_v9_b")), ak820=lambda: [])
+    dois.start()
+    assert wait_for(lambda: len(dois.device_ids()) == 2)  # mesmo nome, ids diferentes: 2 aparelhos
+
+
+# ---------- menu único ----------
+
+MENU = [
+    "Configurações",
+    "Atualizar monitores",
+    "Atualizar baterias",
+    "Tema automático",
+    "Iniciar com o Windows",
+    "Visual",
+    "",
+    "Sair",
+]
+
+
+def test_menu_e_o_mesmo_em_todos_os_icones_e_no_widget(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    menu = app.controller.menu
+    assert [a.text() for a in menu.actions()] == MENU
+    assert all(icon.contextMenu() is menu for icon in app.controller._icons.values())
+    assert app.controller._placeholder.contextMenu() is menu
+    assert app.widget._menu is menu
+
+
+def test_acoes_do_menu(make_app):
+    app = make_app()
+    submitted = []
+    real_submit = app.service.submit
+    app.service.submit = lambda action: (submitted.append(action), real_submit(action))[1]
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    acts = {a.text(): a for a in app.controller.menu.actions()}
+
+    submitted.clear()
+    acts["Atualizar monitores"].trigger()
+    acts["Atualizar baterias"].trigger()
+    assert submitted == [MenuAction("refresh_monitors"), MenuAction("refresh_batteries")]
+
+    assert acts["Tema automático"].isCheckable() and acts["Tema automático"].isChecked()
+    app.flyout._theme_btn.click()  # o botão do painel passa a mandar no tema
+    assert not acts["Tema automático"].isChecked() and app.flyout._dark is False
+    acts["Tema automático"].trigger()
+    assert acts["Tema automático"].isChecked() and app.flyout._dark is True
+
+    assert acts["Iniciar com o Windows"].isCheckable()
+    assert not acts["Iniciar com o Windows"].isChecked()
+    acts["Iniciar com o Windows"].trigger()
+    assert app.startup["writes"] == [True] and acts["Iniciar com o Windows"].isChecked()
+
+    opened = []
+    app.controller.settings_requested.connect(lambda: opened.append(1))
+    acts["Configurações"].trigger()
+    assert opened == [1]
+    assert app.host.settings.window is not None
+    app.host.settings.window.close()
+
+
+def test_erro_ao_mudar_o_iniciar_com_o_windows_aparece_no_painel(make_app):
+    app = make_app()
+
+    def recusa(enabled):
+        raise OSError("registro recusou")
+
+    app.host._startup_writer = recusa
+    app.start()
+    acts = {a.text(): a for a in app.controller.menu.actions()}
+    acts["Iniciar com o Windows"].trigger()
+    assert app.flyout.isVisible()
+    assert wait_for(lambda: "registro recusou" in app.flyout._status.text())
+    assert not acts["Iniciar com o Windows"].isChecked()
+
+
+# ---------- sem histórico na interface ----------
+
+
+def _textos(widget):
+    from PySide6.QtWidgets import QLabel
+
+    kinds = (QLabel, QPushButton, QCheckBox)
+    return [w.text() for kind in kinds for w in widget.findChildren(kind)]
+
+
+def test_nenhuma_tela_tem_historico(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    app.host.show_panel()
+    assert not any("istórico" in t for t in _textos(app.flyout))
+    app.controller.settings_requested.emit()
+    window = app.host.settings.window
+    assert window is not None
+    assert not hasattr(window, "history_check")
+    assert not any("istórico" in t for t in _textos(window))
+    assert "TrayHub" in window.windowTitle()
+    assert "BatteryHub" not in window.windowTitle()
+    assert not any("BatteryHub" in t for t in _textos(window))
+    window.close()
+
+
+# ---------- E/S nunca na thread da interface ----------
+
+
+def test_nenhuma_leitura_de_hardware_na_thread_da_interface(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    app.service.submit(MenuAction("set_all_brightness", 50))
+    app.service.submit(MenuAction("refresh_batteries"))
+    assert wait_for(lambda: len(app.manager.threads) >= 3 and len(app.base.threads) >= 2)
+    app.host.show_panel()
+    app.host._poll_batteries()
+    QTest.qWait(100)
+    for registro in (app.manager.threads, app.base.threads, app.rgb.threads, app.ak_threads):
+        assert registro
+        assert MAIN_THREAD not in registro
+
+
+def test_leitura_periodica_pede_so_ao_servico(make_app):
+    app = make_app()
+    submitted = []
+    app.service.submit = submitted.append
+    app.host._poll_batteries()
+    assert submitted == [MenuAction("refresh_batteries", "silent")]
+    assert app.host._poll.isActive()
+
+
+# ---------- Sair ----------
+
+
+def test_sair_encerra_todas_as_threads(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    threads = [app.service.worker, app.batteries.ak820.thread, app.controller._loop._thread]
+    assert all(t is not None and t.is_alive() for t in threads)
+    sair = app.controller.menu.actions()[-1]
+    assert sair.text() == "Sair"
+    sair.trigger()
+    assert wait_for(lambda: not any(t.is_alive() for t in threads), 3)
+    assert app.base.stopped is True
+    assert app.quit_calls == [1]
+    assert not app.host._server.isListening()
+    assert not app.flyout.isVisible()
+    names = {t.name for t in threading.enumerate()}
+    assert not names & {"desk-ctrl-io", "desk-ctrl-ak820", "ReadLoop"}
+    app.host.shutdown()  # repetir não quebra nada
+
+
+# ---------- instância única ----------
+
+
+def test_segunda_instancia_mostra_o_painel_da_primeira(make_app):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.controller._icons) == 3)
+    assert app.host._server.isListening()
+    name = app.host._server.serverName()
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, 'src')\n"
+        "from desk_ctrl.unified import show_running_instance\n"
+        "sys.exit(not show_running_instance(sys.argv[1]))\n"
+    )
+    with subprocess.Popen([sys.executable, "-B", "-c", script, name], cwd=ROOT) as client:
+        assert wait_for(lambda: client.poll() is not None, 10)
+        assert client.returncode == 0
+    assert wait_for(app.flyout.isVisible)
+
+
+def test_segunda_execucao_nao_sobe_nada_e_chama_a_primeira(monkeypatch):
+    chamadas = []
+
+    class Ocupado:
+        acquired = False
+
+        def release(self):
+            chamadas.append("release")
+
+    def sem_qt(*args, **kwargs):
+        raise AssertionError("a segunda instância não cria a interface")
+
+    monkeypatch.setattr(unified, "SingleInstance", Ocupado)
+    monkeypatch.setattr(unified, "show_running_instance", lambda *a: chamadas.append("mostrar"))
+    monkeypatch.setattr(unified, "QApplication", sem_qt)
+    monkeypatch.setattr(unified, "DeskCtrlService", sem_qt)
+    assert unified.run_unified() == 0
+    assert chamadas == ["mostrar"]
+
+
+def test_servidor_local_tem_nome_proprio():
+    assert INSTANCE_SERVER_NAME == "TrayHub_single_instance"
+    assert unified.INSTANCE_SERVER_NAME == INSTANCE_SERVER_NAME

@@ -14,6 +14,7 @@ from .battery_common import BatteryManager
 from .monitors_ddcci import MonitorManager, step_brightness
 from .rgb_ms_argb import COLOR_MODES, RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS, RgbController
 from .tray import AppState, MenuAction, Tray
+from .identity import APP_NAME
 from .win32_common import bind, format_win32_error
 from .windows_integration import SINGLE_INSTANCE_NAME
 
@@ -292,12 +293,11 @@ def run_tray(legacy: bool = False):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="desk-ctrl — bandeja do Windows")
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} — bandeja do Windows")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--list-monitors", action="store_true", help="listar monitores e brilho DDC/CI")
     group.add_argument("--probe-rgb", action="store_true", help="ler registradores MS-ARGB")
     group.add_argument("--probe-batteries", action="store_true", help="consultar baterias dos periféricos")
-    group.add_argument("--legacy-tray", action="store_true", help="usar o menu clássico da bandeja")
     args = parser.parse_args(argv)
     try:
         if args.list_monitors:
@@ -322,7 +322,9 @@ def main(argv=None):
                 "bluetooth": [asdict(reading) for reading in bluetooth],
             }, indent=2))
         else:
-            return run_tray(legacy=args.legacy_tray)
+            from .unified import run_unified  # import tardio: os diagnósticos não precisam do Qt
+
+            return run_unified()
     except OSError as error:
         if sys.stderr:
             print(error, file=sys.stderr)

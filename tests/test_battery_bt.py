@@ -99,8 +99,10 @@ class BluetoothTests(unittest.TestCase):
                     (child, properties(percent=90, friendly="Hands-Free Audio", container=container)),
                     (PARENT, properties(connected=True, friendly=GM2_RAW, container=CONTAINER)),
                 ])
+                # O id é o MAC quando ele aparece no nó; sem MAC (o nó AG) resta o nome.
+                key = "bt:112233445566" if child == HEADSET else "bt:thinkplus-gm2 pro"
                 self.assertEqual([(r.key, r.name, r.percent, r.connected, r.source) for r in readings],
-                                 [("bt:thinkplus-gm2 pro", "thinkplus-GM2 pro", 90, True, "bluetooth")])
+                                 [(key, "thinkplus-GM2 pro", 90, True, "bluetooth")])
 
     def test_disconnected_classic_parent_hides_cached_battery(self):
         self.assertEqual(list_connected(BTHENUM=[

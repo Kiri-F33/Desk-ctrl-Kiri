@@ -1,0 +1,46 @@
+[project]
+name = "BatteryHub"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["PySide6>=6.12,<7"]
+
+[project.optional-dependencies]
+build = ["pyinstaller==6.22.3"]
+
+[tool.ruff]
+src = ["src", "."]
+line-length = 100
+extend-exclude = [".workflow", ".venv", "build", "dist", ".claude/skills", ".colab", ".agents"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["desk_ctrl", "tools"]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/install_shortcut.py" = ["E501", "I001"]
+"src/desk_ctrl/app.py" = ["B023", "E501", "I001"]
+"src/desk_ctrl/battery_aula.py" = ["I001"]
+"src/desk_ctrl/battery_bt.py" = ["B023", "E501", "I001"]
+"src/desk_ctrl/battery_mchose.py" = ["I001"]
+"src/desk_ctrl/battery_xenta.py" = ["E501", "I001"]
+"src/desk_ctrl/monitors_ddcci.py" = ["B023", "E501", "I001"]
+"src/desk_ctrl/rgb_ms_argb.py" = ["B905", "E501", "I001"]
+"src/desk_ctrl/tray.py" = ["B905", "E501", "I001"]
+"src/desk_ctrl/ui_qt.py" = ["E501", "E731", "I001"]
+"src/desk_ctrl/win32_hid.py" = ["E501", "I001"]
+"src/desk_ctrl/windows_integration.py" = ["I001"]
+"tests/test_battery_aula.py" = ["E501", "I001"]
+"tests/test_battery_bt.py" = ["B023", "E501", "I001"]
+"tests/test_battery_mchose.py" = ["E501", "I001"]
+"tests/test_battery_xenta.py" = ["I001"]
+"tests/test_monitors_ddcci.py" = ["B023", "E402", "E501", "F401", "I001"]
+"tests/test_rgb_ms_argb.py" = ["B905", "E402", "E501", "F401", "I001"]
+"tests/test_tray_menu.py" = ["B905", "E402", "E501", "I001"]
+"tests/test_ui_qt.py" = ["B023", "B905", "E501", "I001"]
+"tests/test_windows_integration.py" = ["E402", "E501", "I001"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

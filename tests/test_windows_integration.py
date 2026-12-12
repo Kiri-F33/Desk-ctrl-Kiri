@@ -156,7 +156,7 @@ class TestShortcut(unittest.TestCase):
             pythonw.touch()
             path = install_shortcut.start_menu_shortcut_path(root)
             self.assertEqual(path.relative_to(root).parts,
-                             ("Microsoft", "Windows", "Start Menu", "Programs", "desk-ctrl.lnk"))
+                             ("Microsoft", "Windows", "Start Menu", "Programs", "TrayHub.lnk"))
             runner = Mock()
             self.assertEqual(install_shortcut.install_shortcut(path, root, runner), path)
             command, = runner.call_args.args
@@ -165,12 +165,12 @@ class TestShortcut(unittest.TestCase):
             base = str(root).replace("'", "''").replace("\u2019", "\u2019\u2019")
             for line in (
                 "$shell = New-Object -ComObject WScript.Shell",
-                f"$shortcut = $shell.CreateShortcut('{base}\\Microsoft\\Windows\\Start Menu\\Programs\\desk-ctrl.lnk')",
+                f"$shortcut = $shell.CreateShortcut('{base}\\Microsoft\\Windows\\Start Menu\\Programs\\TrayHub.lnk')",
                 f"$shortcut.TargetPath = '{base}\\.venv\\Scripts\\pythonw.exe'",
                 f"""$shortcut.Arguments = '"{base}\\src\\desk_ctrl\\__main__.py"'""",
                 f"$shortcut.WorkingDirectory = '{base}'",
                 f"$shortcut.IconLocation = '{base}\\assets\\desk-ctrl.ico,0'",
-                "$shortcut.Description = 'desk-ctrl - Brilho, baterias e RGB'",
+                "$shortcut.Description = 'TrayHub - Brilho, baterias e RGB'",
                 "$shortcut.Save()",
             ):
                 self.assertIn(line, command[-1].splitlines())

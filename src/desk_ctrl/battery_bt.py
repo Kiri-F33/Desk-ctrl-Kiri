@@ -190,14 +190,17 @@ class BluetoothBatteryReader:
             if not is_bt_le_device(instance_id):
                 name = connected_containers.get(container) or connected_macs.get(mac) or name
             name = name or instance_id
-            key = f"bt:{name.casefold()}"
-            duplicate = container in seen_containers or mac in seen_macs or key in seen_keys
+            name_key = f"bt:{name.casefold()}"
+            # O id é o MAC: renomear o aparelho no Windows não pode perder apelido nem alerta.
+            # Sem MAC (raro), o nome é o que resta.
+            key = f"bt:{mac}" if mac else name_key
+            duplicate = container in seen_containers or mac in seen_macs or name_key in seen_keys
             if container is not None:
                 seen_containers.add(container)
             if mac is not None:
                 seen_macs.add(mac)
             if not duplicate:
-                seen_keys.add(key)
+                seen_keys.add(name_key)
                 readings.append(BatteryReading(key, name, percent, "battery", True, "bluetooth"))
         return readings
 
