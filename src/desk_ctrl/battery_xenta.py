@@ -1,0 +1,163 @@
+"""Passive battery status reports from the Xenta wireless receiver."""
+
+from math import ceil
+from threading import Event, Lock, Thread
+from time import monotonic
+
+from .battery_common import BatteryReading
+from .win32_hid import (INFINITE, Win32HidDevice, close_handle, create_manual_event,
+                        enumerate_hid_collections, set_event)
+
+
+VID, PID = 0x1D57, 0xFA60
+STATUS_USAGE_PAGE = 0x000A
+ON_BATTERY, ON_POWER, CHARGING = 1, 2, 3
+TENS_MODEL, FURY_MODEL = 0x10, 0x00
+STALE_SECONDS, PROBE_WAIT_MS = 90.0, 5500
+MODEL_NAMES = {
+    0x55: "Attack Shark X11", 0x07: "Attack Shark X11 SE", 0xBE: "Attack Shark X11 Pro",
+    0x02: "Attack Shark X8 SE", 0x06: "Attack Shark X8 Plus", 0x08: "Attack Shark X8 Pro",
+    0x4E: "Attack Shark X3 Max", 0xE5: "Attack Shark V3 Pro", 0x24: "Attack Shark V6",
+    0x10: "Attack Shark X6 / R1", 0x47: "IO Nova SE", 0x00: "ARDOR GAMING Fury V2",
+}
+GENERIC_NAME = "Mouse 2.4G"
+
+
+def decode_xenta_frame(frame: bytes, product: str = "") -> tuple[int, str, int] | None:
+    if len(frame) < 5 or frame[0] != 3:
+        return None
+    model, marker, status, level = frame[1:5]
+    if model == FURY_MODEL and marker == 0x40 and status >= 0x10:
+        percent = {1: 25, 3: 50, 7: 75, 15: 100}.get(status >> 4)
+        return (percent, "battery", model) if percent is not None else None
+    if marker not in (0x40, 0x41) or level > 100:
+        return None
+    if level <= 10 and (model == TENS_MODEL or product.strip().casefold() == "ms420ds"):
+        level *= 10
+    state = {ON_BATTERY: "battery", ON_POWER: "full", CHARGING: "charging"}.get(status, "battery")
+    return level, state, model
+
+
+class XentaSpikeFilter:
+    def __init__(self):
+        self.last_unconfirmed = None
+        self.last_confirmed = None
+
+    def feed(self, percent: int, state: str, model: int) -> tuple[int, str, int] | None:
+        pair = (percent, state)
+        if pair == (100, "battery") and pair not in (self.last_unconfirmed, self.last_confirmed):
+            self.last_unconfirmed = pair
+            return None
+        self.last_unconfirmed = None
+        self.last_confirmed = pair
+        return percent, state, model
+
+
+class XentaPassiveMonitor:
+    def __init__(self, enumerator=enumerate_hid_collections, device_opener=Win32HidDevice):
+        self.enumerator = enumerator
+        self.open_device = getattr(device_opener, "open", device_opener)
+        self._lock = Lock()
+        self._stopping = Event()
+        self._thread = None
+        self._stop_handle = None
+        self._reading = None
+        self._last_seen = None
+
+    def _select(self):
+        return min(
+            (c for c in self.enumerator(VID, PID) if (c.vid, c.pid) == (VID, PID)
+             and (c.usage_page == STATUS_USAGE_PAGE or c.usage_page >= 0xFF00)
+             and c.input_len >= 5),
+            key=lambda c: c.usage_page != STATUS_USAGE_PAGE,
+            default=None,
+        )
+
+    def start(self, on_update):
+        if self._thread is not None:
+            return
+        self._stopping.clear()
+        with self._lock:
+            self._reading = self._last_seen = None
+        try:
+            self._stop_handle = create_manual_event()
+        except OSError:
+            return
+        self._thread = Thread(target=self._listen, args=(on_update,), daemon=True, name="desk-ctrl-xenta")
+        try:
+            self._thread.start()
+        except RuntimeError:
+            self.stop()
+            raise
+
+    def stop(self):
+        if self._thread is None:
+            return
+        self._stopping.set()
+        set_event(self._stop_handle)
+        if self._thread.ident is not None:
+            self._thread.join()
+        close_handle(self._stop_handle)
+        self._thread = self._stop_handle = None
+
+    @staticmethod
+    def _make_reading(percent=None, state="waiting", model=None):
+        return BatteryReading("xenta", MODEL_NAMES.get(model, GENERIC_NAME), percent,
+                              state, percent is not None, "xenta")
+
+    def _listen(self, on_update):
+        spike_filter = XentaSpikeFilter()
+        try:
+            collection = self._select()
+            if collection is None or self._stopping.is_set():
+                return
+            with self._lock:
+                self._reading = self._make_reading()
+            on_update()
+            with self.open_device(collection.path, write=False) as device:
+                while not self._stopping.is_set():
+                    frame = device.read(collection.input_len, INFINITE, stop_event=self._stop_handle)
+                    if not frame:
+                        break
+                    decoded = decode_xenta_frame(frame, collection.product)
+                    if decoded is not None and (confirmed := spike_filter.feed(*decoded)) is not None:
+                        reading = self._make_reading(*confirmed)
+                        with self._lock:
+                            now = monotonic()
+                            changed = reading != self._reading or now - self._last_seen > STALE_SECONDS
+                            self._reading, self._last_seen = reading, now
+                        if changed:
+                            on_update()
+        except OSError:
+            return
+
+    def current_reading(self, now=None) -> BatteryReading | None:
+        with self._lock:
+            reading, last_seen = self._reading, self._last_seen
+        now = monotonic() if now is None else now
+        if last_seen is not None and now - last_seen > STALE_SECONDS:
+            return BatteryReading(reading.key, reading.name, reading.percent, "standby", False, reading.source)
+        return reading
+
+    def probe(self, timeout_ms: int = PROBE_WAIT_MS) -> BatteryReading | None:
+        try:
+            collection = self._select()
+        except OSError:
+            return None
+        if collection is None:
+            return None
+        spike_filter = XentaSpikeFilter()
+        try:
+            with self.open_device(collection.path, write=False) as device:
+                deadline = monotonic() + timeout_ms / 1000
+                while (remaining := deadline - monotonic()) > 0:
+                    frame = device.read(collection.input_len, ceil(remaining * 1000))
+                    if not frame:
+                        break
+                    decoded = decode_xenta_frame(frame, collection.product)
+                    if decoded is not None and (confirmed := spike_filter.feed(*decoded)) is not None:
+                        return self._make_reading(*confirmed)
+        except OSError:
+            return self._make_reading(state="disconnected")
+        return self._make_reading()
+

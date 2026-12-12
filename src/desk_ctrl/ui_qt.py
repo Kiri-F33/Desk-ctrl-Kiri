@@ -1,0 +1,935 @@
+"""Compact Qt flyout for the Windows notification area."""
+
+from collections.abc import Iterable
+from pathlib import Path
+from time import monotonic, sleep
+import winreg
+
+from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
+    QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
+)
+
+from .battery_common import BatteryReading, format_battery_label
+from .rgb_ms_argb import COLOR_MODES, RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS
+from .tray import AppState, MenuAction, build_tooltip
+from .windows_integration import SINGLE_INSTANCE_NAME, find_icon_path, is_startup_enabled, set_startup_enabled
+
+CARD_WIDTH = 280
+DEBOUNCE_MS = 120
+OPEN_REFRESH_MS = 3500
+_SHOW_REQUEST = b"show\n"
+MODE_LABELS = dict(RGB_MODES)
+BATTERY_COLORS = {
+    True: ("#27272B", "#2E2E33", "#A1A1AA", "#F87171"),
+    False: ("#EAEAEE", "#DCDCE0", "#52525B", "#DC2626"),
+}
+
+
+def _windows_dark_theme(setting: str) -> bool:
+    path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+        value, _ = winreg.QueryValueEx(key, setting)
+    return value != 1
+
+
+def detect_windows_dark_theme() -> bool:
+    try:
+        return _windows_dark_theme("AppsUseLightTheme")
+    except OSError:
+        return True
+
+
+def detect_windows_taskbar_dark_theme() -> bool:
+    try:
+        return _windows_dark_theme("SystemUsesLightTheme")
+    except OSError:
+        return detect_windows_dark_theme()
+
+
+def build_stylesheet(dark: bool) -> str:
+    (bg, border, text, secondary, button, hover, divider, groove,
+     fill, handle, active, active_border) = (
+        ("#1C1C1F", "#2E2E33", "#F2F2F4", "#A1A1AA", "#27272B", "#323238",
+         "#2C2C32", "#3A3A40", "#E4E4E7", "#FFFFFF", "#3A3A42", "#8E8E98")
+        if dark else
+        ("#F6F6F8", "#DCDCE0", "#18181B", "#52525B", "#EAEAEE", "#DFDFE5",
+         "#E2E2E6", "#D4D4D8", "#3F3F46", "#18181B", "#D8D8E0", "#71717A")
+    )
+    link_bg, link_text, link_border, link_hover = (
+        ("#E4E4E7", "#18181B", "#FFFFFF", "#F2F2F4") if dark else
+        ("#27272A", "#F6F6F8", "#18181B", "#3F3F46")
+    )
+    low = BATTERY_COLORS[dark][3]
+    return f"""
+        QFrame#card {{
+            background-color: {bg}; border: 1px solid {border}; border-radius: 10px;
+        }}
+        QLabel, QPushButton {{ color: {text}; font-size: 12px; }}
+        QFrame#batteryPill QLabel {{ font-size: 11px; }}
+        QLabel#batteryValue, QPushButton#linkBtn, QPushButton#iconBtn {{ font-family: "Segoe UI Symbol"; }}
+        QLabel#section, QLabel#secondary {{ color: {secondary}; }}
+        QLabel#section {{ font-size: 10px; font-weight: 700; }}
+        QLabel#statusToast {{
+            background-color: {bg}; border: 1px solid {low}; color: {text};
+            border-radius: 6px; padding: 4px 8px; font-size: 11px;
+        }}
+        QFrame#divider {{ background-color: {divider}; }}
+        QPushButton {{
+            background-color: {button}; border: 1px solid transparent; border-radius: 6px;
+        }}
+        QFrame#batteryPill[lowBattery="true"] QLabel {{ color: {low}; }}
+        QFrame#batteryPill[standby="true"] QLabel {{ color: {secondary}; }}
+        QPushButton {{ padding: 2px 6px; }}
+        QPushButton:hover {{ background-color: {hover}; }}
+        QPushButton:focus {{ outline: none; }}
+        QPushButton:disabled {{ color: {secondary}; background-color: transparent; }}
+        QPushButton#linkBtn:checked {{
+            background-color: {link_bg}; color: {link_text}; border-color: {link_border};
+        }}
+        QPushButton#linkBtn:checked:hover {{ background-color: {link_hover}; }}
+        QPushButton#modeBtn, QPushButton#chipBtn, QPushButton#segBtn {{ font-size: 11px; }}
+        QPushButton#modeBtn::menu-indicator {{ image: none; width: 0; }}
+        QPushButton#iconBtn {{ min-width: 9px; }}
+        QPushButton#iconBtn[busy="true"] {{ background-color: {button}; }}
+        QFrame#segmentedBar {{ background-color: {button}; border-radius: 6px; }}
+        QPushButton#segBtn {{ padding: 1px 4px; }}
+        QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"] {{
+            background-color: {active}; border-color: {active_border};
+        }}
+        QPushButton#rgbSwatch {{ border: 2px solid transparent; border-radius: 10px; padding: 0; }}
+        QPushButton#rgbSwatch:hover,
+        QPushButton#rgbSwatch[selected="true"] {{ border-color: {active_border}; }}
+        QSlider::groove:horizontal {{ height: 4px; border-radius: 2px; background: {groove}; }}
+        QSlider::sub-page:horizontal {{ background: {fill}; border-radius: 2px; }}
+        QSlider::handle:horizontal {{
+            width: 12px; margin: -4px 0; background: {handle}; border-radius: 6px;
+        }}
+        QMenu {{ background-color: {bg}; color: {text}; border: 1px solid {border}; padding: 4px; }}
+        QMenu::item {{ padding: 5px 12px; }}
+        QMenu::item:selected {{ background-color: {hover}; }}
+        QMenu::separator {{ background: {divider}; height: 1px; margin: 3px 5px; }}
+    """
+
+
+def compute_popup_position(available_rect, popup_size, tray_rect=None, margin=8) -> QPoint:
+    left = available_rect.left() + margin
+    right = max(left, available_rect.right() - popup_size.width() - margin)
+    top = available_rect.top() + margin
+    bottom = max(top, available_rect.bottom() - popup_size.height() - margin)
+    if tray_rect is not None and not tray_rect.isEmpty():
+        x = tray_rect.center().x() - popup_size.width() // 2
+        y = top if tray_rect.bottom() <= available_rect.top() + 4 else bottom
+        return QPoint(max(left, min(x, right)), y)
+    return QPoint(right, bottom)
+
+
+def compute_tray_battery_state(batteries: Iterable[BatteryReading]) -> str:
+    state = "normal"
+    for reading in batteries:
+        if reading.state == "charging":
+            if state == "normal":
+                state = "charging"
+        elif reading.connected and reading.percent is not None:
+            if reading.percent <= 15:
+                return "critical"
+            if reading.percent <= 30:
+                state = "low"
+    return state
+
+
+def render_icon_image(size: int, color: str = "#FFFFFF", state: str = "normal") -> QImage:
+    fills = {
+        "normal": (color, 11),
+        "charging": ("#4ADE80", 11),
+        "low": ("#FBBF24", 6),
+        "critical": ("#F87171", 3),
+    }
+    if state not in fills:
+        raise ValueError(f"Invalid tray icon state: {state!r}")
+    fill, height = fills[state]
+    image = QImage(size, size, QImage.Format.Format_ARGB32)
+    image.setDotsPerMeterX(3780)
+    image.setDotsPerMeterY(3780)
+    image.fill(Qt.GlobalColor.transparent)
+    ink = QColor(color)
+    with QPainter(image) as painter:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, size > 16)
+        if size == 16:
+            # Native tray pixels, with column 10 left clear between the shapes.
+            painter.fillRect(0, 2, 1, 9, ink)
+            painter.fillRect(1, 1, 9, 1, ink)
+            painter.fillRect(1, 11, 9, 1, ink)
+            painter.fillRect(4, 12, 2, 2, ink)
+            painter.fillRect(2, 14, 6, 1, ink)
+
+            painter.fillRect(12, 1, 3, 1, ink)
+            painter.fillRect(11, 2, 5, 1, ink)
+            painter.fillRect(11, 14, 5, 1, ink)
+            painter.fillRect(11, 2, 1, 13, ink)
+            painter.fillRect(15, 2, 1, 13, ink)
+            painter.fillRect(12, 14 - height, 3, height, QColor(fill))
+            return image
+
+        painter.scale(size / 16, size / 16)
+        pen = QPen(ink, 1.0)
+        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+        painter.setPen(pen)
+
+        monitor = QPainterPath(QPointF(10, 1.5))
+        monitor.lineTo(1.5, 1.5)
+        monitor.quadTo(0.5, 1.5, 0.5, 2.5)
+        monitor.lineTo(0.5, 10.5)
+        monitor.quadTo(0.5, 11.5, 1.5, 11.5)
+        monitor.lineTo(10, 11.5)
+        painter.drawPath(monitor)
+        painter.fillRect(QRectF(4, 12, 2, 2), ink)
+        painter.fillRect(QRectF(2, 14, 6, 1), ink)
+
+        painter.fillRect(QRectF(12, 14 - height, 3, height), QColor(fill))
+        painter.fillRect(QRectF(12, 1, 3, 1), ink)
+        painter.drawRoundedRect(QRectF(11.5, 2.5, 4, 12), 0.75, 0.75)
+    return image
+
+
+def create_tray_icon(dark: bool, state: str = "normal") -> QIcon:
+    icon = QIcon()
+    for size in (16, 24, 32, 48):
+        image = render_icon_image(size, "#FFFFFF" if dark else "#18181B", state)
+        pixmap = QPixmap.fromImage(image)
+        pixmap.setDevicePixelRatio(1.0)
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def load_app_icon(dark: bool = True, icon_path: Path | None = None, state: str = "normal") -> QIcon:
+    if not dark or state != "normal":
+        return create_tray_icon(dark, state)
+    path = icon_path or find_icon_path()
+    if path.is_file():
+        icon = QIcon(str(path))
+        if not icon.isNull():
+            return icon
+    return create_tray_icon(True, "normal")
+
+
+def short_battery_name(reading: BatteryReading) -> str:
+    name = reading.name.strip()
+    name = {
+        "mchose v9 pro": "V9 Pro",
+        "attack shark x11": "X11",
+        "aula f75": "Aula F75",
+        "thinkplus-gm2 pro": "GM2 pro",
+    }.get(name.casefold(), name)
+    return name if len(name) <= 12 else name[:11].rstrip() + "…"
+
+
+def _battery_value(reading: BatteryReading) -> str:
+    if reading.state == "standby" and reading.percent is not None:
+        return f"{reading.percent}% zZ"
+    if reading.state in ("standby", "waiting", "disconnected"):
+        return "—"
+    if reading.percent is None and reading.state != "charging":
+        return "—"
+    suffix = {"charging": " ⚡\ufe0e", "full": " ✓"}.get(reading.state, "")
+    value = "—" if reading.percent is None else f"{reading.percent}%"
+    return value + suffix
+
+
+def _plain_label(text=""):
+    label = QLabel(text)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+def _clear_widgets(layout):
+    while layout.count():
+        widget = layout.takeAt(0).widget()
+        widget.hide()
+        widget.deleteLater()
+
+
+def _set_style_property(widget, name, value):
+    if widget.property(name) != value:
+        widget.setProperty(name, value)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+        widget.update()
+
+
+class _ElidedLabel(QLabel):
+    def __init__(self, text):
+        super().__init__(text)
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class _DeviceIcon(QWidget):
+    def __init__(self, source, low_battery, dark):
+        super().__init__()
+        self.source = source
+        self.low_battery = low_battery
+        self.dark = dark
+        self.setFixedSize(12, 12)
+
+    def paintEvent(self, event):
+        _, _, secondary, low = BATTERY_COLORS[self.dark]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pen = QPen(QColor(low if self.low_battery else secondary), 1.25)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        if self.source == "mchose":
+            painter.drawArc(QRectF(1.5, 1.5, 9, 9), 0, 180 * 16)
+            painter.drawRoundedRect(QRectF(1.5, 6, 2.2, 4), 0.7, 0.7)
+            painter.drawRoundedRect(QRectF(8.3, 6, 2.2, 4), 0.7, 0.7)
+        elif self.source == "xenta":
+            painter.drawRoundedRect(QRectF(3, 1, 6, 10), 3, 3)
+            painter.drawLine(QPointF(6, 3), QPointF(6, 5))
+        elif self.source == "aula":
+            painter.drawRoundedRect(QRectF(1, 3, 10, 6), 1.1, 1.1)
+            for y in (5, 7):
+                for x in (3.5, 6, 8.5):
+                    painter.drawPoint(QPointF(x, y))
+        elif self.source == "bluetooth":
+            painter.drawRoundedRect(QRectF(1, 2, 3.6, 3.2), 1.3, 1.3)
+            painter.drawRoundedRect(QRectF(7.4, 2, 3.6, 3.2), 1.3, 1.3)
+            painter.drawLine(QPointF(3.8, 5), QPointF(3.8, 10))
+            painter.drawLine(QPointF(8.2, 5), QPointF(8.2, 10))
+
+
+class BatteryPill(QFrame):
+    def __init__(self, reading: BatteryReading, dark: bool):
+        super().__init__(objectName="batteryPill", toolTip=format_battery_label(reading))
+        self.reading = reading
+        self.dark = dark
+        self._phase = 0.0
+        self.setProperty("lowBattery", reading.low_battery)
+        self.setProperty("standby", reading.state == "standby")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(5, 3, 5, 3)
+        row.setSpacing(3)
+        self._icon = _DeviceIcon(reading.source, reading.low_battery, dark)
+        row.addWidget(self._icon)
+        row.addWidget(_ElidedLabel(short_battery_name(reading)), 1)
+        value = _plain_label(_battery_value(reading))
+        value.setObjectName("batteryValue")
+        row.addWidget(value)
+
+    def set_dark(self, dark):
+        self.dark = self._icon.dark = dark
+        self._icon.update()
+        self.update()
+
+    def set_charge_phase(self, phase: float):
+        self._phase = phase
+        self.update()
+
+    def paintEvent(self, event):
+        background, border, _, low = BATTERY_COLORS[self.dark]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        outline = QPainterPath()
+        outline.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+        painter.fillPath(outline, QColor(background))
+        if self.reading.state == "charging":
+            percent = 50 if self.reading.percent is None else max(0, min(100, self.reading.percent))
+            fill_width = self.width() * percent / 100
+            if fill_width:
+                fill = QRectF(0, 0, fill_width, self.height())
+                band = min(24.0, fill_width)
+                left = (fill_width + band) * self._phase - band
+                sweep = QLinearGradient(left, 0, left + band, 0)
+                sweep.setColorAt(0, QColor(134, 239, 172, 0))
+                sweep.setColorAt(0.5, QColor(134, 239, 172, 62 if self.dark else 100))
+                sweep.setColorAt(1, QColor(134, 239, 172, 0))
+                painter.save()
+                painter.setClipPath(outline)
+                shade = QColor(34, 197, 94, 46) if self.dark else QColor(22, 163, 74, 36)
+                painter.fillRect(fill, shade)
+                painter.fillRect(fill, sweep)
+                painter.restore()
+        painter.strokePath(outline, QPen(QColor(low if self.reading.low_battery else border), 1))
+
+
+class WheelSlider(QSlider):
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y() or event.angleDelta().x()
+        if delta:
+            self.setValue(self.value() + (self.singleStep() if delta > 0 else -self.singleStep()))
+        event.accept()
+
+
+class DeskCtrlFlyout(QWidget):
+    def __init__(self, submit, on_toggle_theme=None):
+        flags = (Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
+                 | Qt.WindowType.NoDropShadowWindowHint)
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedWidth(CARD_WIDTH)
+        self.last_hidden_at = float("-inf")
+        self._submit = submit
+        self._pending_action = None
+        self._brightness_timer = QTimer(self)
+        self._brightness_timer.setSingleShot(True)
+        self._brightness_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._brightness_timer.setInterval(DEBOUNCE_MS)
+        self._brightness_timer.timeout.connect(self._flush_brightness)
+        self._charge_timer = QTimer(self, interval=33)
+        self._charge_timer.timeout.connect(self._advance_charge)
+        self._open_refresh_timer = QTimer(self, interval=OPEN_REFRESH_MS)
+        self._open_refresh_timer.timeout.connect(self._refresh_batteries_silently)
+        self._charge_phase = 0.0
+        self._dark = True
+        self._monitor_keys = None
+        self._batteries = None
+        self._battery_pills = []
+        self._charging_pills = []
+        self._sliders = {}
+        self._swatches = {}
+        self._rgb_off = False
+
+        self._card = card = QFrame(objectName="card")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(card)
+        self._body = QVBoxLayout(card)
+        self._body.setContentsMargins(12, 9, 12, 11)
+        self._body.setSpacing(5)
+
+        self._refresh_btn = QPushButton("↻", objectName="iconBtn", accessibleName="Atualizar baterias")
+        self._refresh_btn.clicked.connect(self._refresh_batteries_manually)
+        self._theme_btn = QPushButton(objectName="iconBtn")
+        if on_toggle_theme is None:
+            on_toggle_theme = lambda: self.apply_theme(not self._dark)
+        self._theme_btn.clicked.connect(on_toggle_theme)
+        self._add_header("BATERIA", self._theme_btn, self._refresh_btn)
+        self._battery_grid = QGridLayout()
+        self._battery_grid.setSpacing(5)
+        self._battery_grid.setColumnStretch(0, 1)
+        self._battery_grid.setColumnStretch(1, 1)
+        self._body.addLayout(self._battery_grid)
+        self._add_divider()
+
+        self.link = QPushButton("🔗\ufe0e", objectName="linkBtn", checkable=True,
+                                toolTip="Vincular brilho dos monitores")
+        self.link.setAccessibleName(self.link.toolTip())
+        self.link.toggled.connect(self._link_brightness)
+        self._add_header("MONITORES", self.link)
+        self._monitors = QVBoxLayout()
+        self._monitors.setSpacing(3)
+        self._body.addLayout(self._monitors)
+        self._rgb_divider = self._add_divider()
+        self._rgb_section = QWidget()
+        self._body.addWidget(self._rgb_section)
+        section = QVBoxLayout(self._rgb_section)
+        section.setContentsMargins(0, 0, 0, 0)
+        section.setSpacing(self._body.spacing())
+
+        self.mode_button = QPushButton(objectName="modeBtn", accessibleName="Modo do gabinete")
+        self._mode_menu = QMenu(self.mode_button)
+        self._mode_actions = {}
+        for key, name in RGB_MODES:
+            choice = self._mode_menu.addAction(name)
+            choice.setCheckable(True)
+            choice.triggered.connect(lambda checked=False, mode=key: submit(MenuAction("rgb_mode", mode)))
+            self._mode_actions[key] = choice
+        self.mode_button.setMenu(self._mode_menu)
+        self.off_button = QPushButton("Off", objectName="chipBtn")
+        self.off_button.clicked.connect(lambda: submit(MenuAction("rgb_on" if self._rgb_off else "rgb_off")))
+        self._add_header("GABINETE", self.mode_button, self.off_button, layout=section)
+        colors = QHBoxLayout()
+        colors.setContentsMargins(3, 2, 3, 0)
+        colors.setSpacing(0)
+        for i, (name, rgb) in enumerate(RGB_PRESETS):
+            if i:
+                colors.addStretch()
+            swatch = QPushButton(objectName="rgbSwatch", toolTip=name, accessibleName=name)
+            swatch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            swatch.setFixedSize(20, 20)
+            swatch.setStyleSheet(f"QPushButton {{ background-color: rgb{rgb}; }}")
+            swatch.clicked.connect(lambda checked=False, value=rgb: submit(MenuAction("rgb_color", value)))
+            self._swatches[rgb] = swatch
+            colors.addWidget(swatch)
+        section.addLayout(colors)
+        bar = QFrame(objectName="segmentedBar", accessibleName="Brilho do gabinete")
+        segments = QHBoxLayout(bar)
+        segments.setContentsMargins(2, 2, 2, 2)
+        segments.setSpacing(2)
+        self._rgb_brightness_buttons = {}
+        for name, level in RGB_BRIGHTNESS_LEVELS:
+            button = QPushButton(name, objectName="segBtn", accessibleName=f"Brilho do gabinete {name}")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda checked=False, value=level: submit(MenuAction("rgb_brightness", value)))
+            self._rgb_brightness_buttons[level] = button
+            segments.addWidget(button, 1)
+        section.addWidget(bar)
+        self._status = _plain_label()
+        self._status.setParent(self._card)
+        self._status.setObjectName("statusToast")
+        self._status.setWordWrap(True)
+        self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._status.hide()
+        self.apply_state(AppState())
+        self.apply_theme(self._dark)
+
+    def _add_header(self, title, *buttons, layout=None):
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        row.addWidget(QLabel(title, objectName="section"))
+        row.addStretch()
+        for button in buttons:
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            row.addWidget(button)
+        (layout if layout is not None else self._body).addLayout(row)
+
+    def _add_divider(self):
+        divider = QFrame(objectName="divider")
+        divider.setFixedHeight(1)
+        self._body.addSpacing(3)
+        self._body.addWidget(divider)
+        return divider
+
+    def _update_batteries(self, readings):
+        self._batteries = readings
+        _clear_widgets(self._battery_grid)
+        self._battery_pills.clear()
+        self._charging_pills.clear()
+        if not readings:
+            placeholder = QLabel("Nenhuma bateria detectada", objectName="secondary")
+            self._battery_grid.addWidget(placeholder, 0, 0, 1, 2)
+            placeholder.show()
+        for index, reading in enumerate(readings):
+            pill = BatteryPill(reading, self._dark)
+            self._battery_pills.append(pill)
+            if reading.state == "charging":
+                pill.set_charge_phase(self._charge_phase)
+                self._charging_pills.append(pill)
+            self._battery_grid.addWidget(pill, index // 2, index % 2)
+            pill.show()
+        self._sync_charge_timer()
+
+    def _sync_charge_timer(self):
+        if self.isVisible() and self._charging_pills:
+            if not self._charge_timer.isActive():
+                self._charge_timer.start()
+        else:
+            self._charge_timer.stop()
+
+    def _refresh_batteries_silently(self):
+        if self.isVisible() and not self._refresh_btn.property("busy"):
+            self._submit(MenuAction("refresh_batteries", "silent"))
+
+    def _refresh_batteries_manually(self):
+        if self._open_refresh_timer.isActive():
+            self._open_refresh_timer.start()
+        self._submit(MenuAction("refresh_batteries"))
+
+    def _advance_charge(self):
+        self._charge_phase = (self._charge_phase + self._charge_timer.interval() / 1500) % 1.0
+        for pill in self._charging_pills:
+            pill.set_charge_phase(self._charge_phase)
+
+    def apply_theme(self, dark):
+        self._dark = dark
+        self._theme_btn.setText("☀\ufe0e" if dark else "☾")
+        theme_label = "Usar tema claro" if dark else "Usar tema escuro"
+        self._theme_btn.setToolTip(theme_label)
+        self._theme_btn.setAccessibleName(theme_label)
+        self.setStyleSheet(build_stylesheet(dark))
+        if not self._status.isHidden():
+            self._position_status_toast()
+        for pill in self._battery_pills:
+            pill.set_dark(dark)
+
+    def _rebuild_monitors(self, monitors, keys):
+        self._monitor_keys = keys
+        _clear_widgets(self._monitors)
+        self._sliders.clear()
+        can_link = len(monitors) >= 2
+        self.link.setVisible(can_link)
+        self.link.setEnabled(can_link)
+        if not can_link:
+            self.link.setChecked(False)
+        if not monitors:
+            placeholder = QLabel("Nenhum monitor DDC/CI detectado", objectName="secondary")
+            self._monitors.addWidget(placeholder)
+            placeholder.show()
+        for monitor in monitors:
+            device = monitor.device_name
+            widget = QWidget()
+            row = QVBoxLayout(widget)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            header = QHBoxLayout()
+            header.addWidget(_ElidedLabel(monitor.friendly_name), 1)
+            percent = QLabel(objectName="secondary")
+            header.addWidget(percent)
+            row.addLayout(header)
+            slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=monitor.friendly_name)
+            slider.setRange(0, 100)
+            slider.setSingleStep(5)
+            slider.setPageStep(10)
+            slider.setFixedHeight(18)
+            slider.valueChanged.connect(lambda value, name=device: self._brightness_changed(name, value))
+            slider.sliderReleased.connect(self._flush_brightness)
+            row.addWidget(slider)
+            self._monitors.addWidget(widget)
+            widget.show()
+            self._sliders[device] = slider, percent
+
+    def _set_brightness_display(self, device, value):
+        slider, percent = self._sliders[device]
+        with QSignalBlocker(slider):
+            slider.setValue(value)
+        percent.setText(f"{slider.value()}%")
+
+    def _show_linked_brightness(self, value):
+        for device in self._sliders:
+            self._set_brightness_display(device, value)
+
+    def _set_link_visual(self, checked):
+        with QSignalBlocker(self.link):
+            self.link.setChecked(checked)
+        tooltip = "Desvincular brilho dos monitores" if checked else "Vincular brilho dos monitores"
+        self.link.setToolTip(tooltip)
+        self.link.setAccessibleName(tooltip)
+
+    def _link_brightness(self, checked):
+        self._set_link_visual(checked)
+        if checked and self._sliders:
+            first_slider, _ = next(iter(self._sliders.values()))
+            target = first_slider.value()
+            differs = any(slider.value() != target for slider, _ in self._sliders.values())
+            action = MenuAction("set_all_brightness", target)
+            self._show_linked_brightness(target)
+            if self._pending_action == action:
+                self._flush_brightness()
+            else:
+                had_pending_action = self._pending_action is not None
+                self._brightness_timer.stop()
+                self._pending_action = None
+                if differs or had_pending_action:
+                    self._submit(action)
+        elif not checked:
+            self._flush_brightness()
+
+    def _brightness_changed(self, device, value):
+        if self.link.isChecked():
+            self._show_linked_brightness(value)
+            action = MenuAction("set_all_brightness", value)
+        else:
+            self._set_brightness_display(device, value)
+            action = MenuAction("set_monitor_brightness", value, device)
+        if self._pending_action and self._pending_action.device_name != action.device_name:
+            self._flush_brightness()
+        self._pending_action = action
+        self._brightness_timer.start()
+
+    def _flush_brightness(self):
+        if self._pending_action is not None:
+            self._brightness_timer.stop()
+            action, self._pending_action = self._pending_action, None
+            self._submit(action)
+
+    def apply_state(self, state: AppState):
+        if self._batteries != state.batteries:
+            self._update_batteries(state.batteries)
+        # Keep active controls alive and ignore stale readings while editing.
+        if (not state.applying_brightness and self._pending_action is None
+                and not any(s.isSliderDown() for s, _ in self._sliders.values())):
+            keys = tuple((m.device_name, m.friendly_name) for m in state.monitors)
+            if self._monitor_keys != keys:
+                self._rebuild_monitors(state.monitors, keys)
+            if self.link.isChecked() and len({m.brightness for m in state.monitors}) > 1:
+                self._set_link_visual(False)
+            for monitor in state.monitors:
+                self._set_brightness_display(monitor.device_name, monitor.brightness)
+        busy = state.refreshing_batteries
+        _set_style_property(self._refresh_btn, "busy", busy)
+        self._refresh_btn.setText("…" if busy else "↻")
+        self._refresh_btn.setToolTip("Atualizando baterias..." if busy else "Atualizar baterias")
+        self._refresh_btn.setEnabled(not busy)
+        self._rgb_divider.setVisible(state.rgb_available)
+        self._rgb_section.setVisible(state.rgb_available)
+        self._rgb_section.setEnabled(state.rgb_available)
+        self._rgb_off = state.rgb_off
+        self.mode_button.setText(f'{MODE_LABELS.get(state.rgb_mode, "Padrão")} ▾')
+        self.mode_button.setEnabled(not state.rgb_off)
+        self.off_button.setText("On" if state.rgb_off else "Off")
+        self.off_button.setAccessibleName("Ligar gabinete" if state.rgb_off else "Desligar gabinete")
+        self._mode_actions["default"].setEnabled(state.can_restore_rgb or state.has_rgb_snapshot)
+        for key, choice in self._mode_actions.items():
+            choice.setChecked(key == state.rgb_mode)
+        _set_style_property(self.off_button, "active", state.rgb_off)
+        show_color = not state.rgb_off and state.rgb_mode in COLOR_MODES
+        for rgb, swatch in self._swatches.items():
+            _set_style_property(swatch, "selected", show_color and rgb == state.rgb_color)
+        for level, button in self._rgb_brightness_buttons.items():
+            _set_style_property(button, "selected", level == state.rgb_brightness)
+        # Propagate nested layout hints before sizing the popup, even while hidden.
+        self._rgb_section.layout().activate()
+        self._body.activate()
+        self.layout().invalidate()
+        self._status.setText(state.status_message)
+        if state.status_message:
+            self._position_status_toast()
+        self._status.setVisible(bool(state.status_message))
+
+    def _position_status_toast(self):
+        width = max(1, self._card.width() - 16)
+        height = self._status.heightForWidth(width)
+        if height < 0:
+            height = self._status.sizeHint().height()
+        self._status.setGeometry(8, max(8, self._card.height() - height - 8), width, height)
+        self._status.raise_()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self._status.isHidden():
+            self._position_status_toast()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.isVisible():
+            self._open_refresh_timer.start()
+        self._sync_charge_timer()
+
+    def hideEvent(self, event):
+        self._open_refresh_timer.stop()
+        self._charge_timer.stop()
+        self._flush_brightness()
+        self.last_hidden_at = monotonic()
+        super().hideEvent(event)
+
+
+class _StateBridge(QObject):
+    state_updated = Signal()
+
+
+class QtTrayHost(QObject):
+    def __init__(self, app, service, startup_reader=is_startup_enabled,
+                 startup_writer=set_startup_enabled, instance_server_name=None):
+        super().__init__()
+        self.app = app
+        self.service = service
+        self._theme_override: bool | None = None
+        self._startup_reader = startup_reader
+        self._startup_writer = startup_writer
+        self.flyout = DeskCtrlFlyout(service.submit, self.toggle_theme)
+        self._tray_icon_key: tuple[bool, str] | None = None
+        self.tray = QSystemTrayIcon(self)
+        self.menu = QMenu()
+        self.menu.addAction("Atualizar monitores", lambda: service.submit(MenuAction("refresh_monitors")))
+        self.menu.addAction("Atualizar baterias", lambda: service.submit(MenuAction("refresh_batteries")))
+        self._auto_theme_action = self.menu.addAction("Tema automático (Windows)", self.use_auto_theme)
+        self._auto_theme_action.setCheckable(True)
+        self._startup_action = self.menu.addAction("Iniciar com o Windows")
+        self._startup_action.setCheckable(True)
+        self._startup_action.triggered.connect(self._toggle_startup)
+        self.menu.aboutToShow.connect(self._sync_startup)
+        self._sync_startup()
+        self.menu.addSeparator()
+        self.menu.addAction("Sair", self.quit)
+        # Qt opens the attached menu on native Context activation.
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._on_activated)
+        self._last_battery_refresh = float("-inf")
+        self._started = False
+        self._bridge = _StateBridge(self)
+        self._bridge.state_updated.connect(self.refresh_state, Qt.ConnectionType.QueuedConnection)
+        scheme_changed = getattr(app.styleHints(), "colorSchemeChanged", None)
+        if scheme_changed is not None:
+            scheme_changed.connect(self._on_system_theme_changed)
+        self.apply_theme()
+        self.refresh_state()
+        self._instance_server = None
+        if instance_server_name is not None:
+            server = QLocalServer(self)
+            QLocalServer.removeServer(instance_server_name)
+            if not server.listen(instance_server_name):
+                raise OSError(server.errorString())
+            server.newConnection.connect(self._accept_instance_requests)
+            self._instance_server = server
+
+    @Slot()
+    def _sync_startup(self):
+        with QSignalBlocker(self._startup_action):
+            self._startup_action.setChecked(bool(self._startup_reader()))
+
+    @Slot(bool)
+    def _toggle_startup(self, checked):
+        try:
+            self._startup_writer(checked)
+        except OSError as error:
+            self.service.report_error(error)
+            self.show_flyout()
+        finally:
+            self._sync_startup()
+
+    @Slot()
+    def _accept_instance_requests(self):
+        while self._instance_server.hasPendingConnections():
+            socket = self._instance_server.nextPendingConnection()
+            socket.readyRead.connect(self._read_instance_request)
+            socket.disconnected.connect(socket.deleteLater)
+            self._read_instance_request(socket)
+            if socket.state() == QLocalSocket.LocalSocketState.UnconnectedState:
+                socket.deleteLater()
+
+    @Slot()
+    def _read_instance_request(self, socket=None):
+        if socket is None:
+            socket = self.sender()
+        if socket.bytesAvailable() >= len(_SHOW_REQUEST):
+            request = socket.read(len(_SHOW_REQUEST))
+            socket.disconnectFromServer()
+            if request == _SHOW_REQUEST:
+                self.show_flyout()
+
+    @Slot()
+    def _on_system_theme_changed(self):
+        if self._theme_override is None:
+            self.apply_theme()
+
+    @Slot()
+    def toggle_theme(self):
+        self._theme_override = not self.flyout._dark
+        self.apply_theme()
+
+    @Slot()
+    def use_auto_theme(self):
+        self._theme_override = None
+        self.apply_theme()
+
+    @Slot()
+    def apply_theme(self):
+        dark = detect_windows_dark_theme() if self._theme_override is None else self._theme_override
+        self.flyout.apply_theme(dark)
+        self.menu.setStyleSheet(build_stylesheet(dark))
+        icon = load_app_icon(True, state="normal")
+        self.app.setWindowIcon(icon)
+        self.flyout.setWindowIcon(icon)
+        self._update_tray_icon(self.service.state)
+        self._auto_theme_action.setChecked(self._theme_override is None)
+
+    def _update_tray_icon(self, state: AppState):
+        key = (detect_windows_taskbar_dark_theme(), compute_tray_battery_state(state.batteries))
+        if key != self._tray_icon_key:
+            self.tray.setIcon(create_tray_icon(key[0], key[1]))
+            self._tray_icon_key = key
+
+    @Slot()
+    def refresh_state(self):
+        state = self.service.state
+        old_pos = self.flyout.pos()
+        old_height = self.flyout.height()
+        self.flyout.apply_state(state)
+        self._update_tray_icon(state)
+        self.tray.setToolTip(build_tooltip(state))
+        if self.flyout.isVisible():
+            # Commit layout changes before measuring the new popup height.
+            self.flyout.layout().activate()
+            self.flyout.adjustSize()
+            height_change = old_height - self.flyout.height()
+            if height_change:
+                top = self.flyout.screen().availableGeometry().top() + 8
+                self.flyout.move(old_pos.x(), max(top, old_pos.y() + height_change))
+
+    def position_flyout(self):
+        self.flyout.adjustSize()
+        tray_rect = self.tray.geometry()
+        anchor = QCursor.pos() if tray_rect.isEmpty() else tray_rect.center()
+        screen = self.app.screenAt(anchor) or self.app.primaryScreen()
+        self.flyout.move(compute_popup_position(screen.availableGeometry(), self.flyout.size(), tray_rect))
+
+    def _on_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.toggle_flyout()
+
+    def toggle_flyout(self):
+        if self.flyout.isVisible():
+            self.flyout.hide()
+            return
+        if monotonic() - self.flyout.last_hidden_at > 0.25:
+            self.show_flyout()
+
+    def show_flyout(self):
+        was_visible = self.flyout.isVisible()
+        if not was_visible:
+            self.refresh_state()
+            self.position_flyout()
+            self.flyout.show()
+        self.flyout.raise_()
+        self.flyout.activateWindow()
+        if not was_visible:
+            now = monotonic()
+            if now - self._last_battery_refresh >= 3:
+                self._last_battery_refresh = now
+                self.service.submit(MenuAction("refresh_batteries"))
+
+    def start(self):
+        self._started = True
+        self.service.start(self._bridge.state_updated.emit)
+        self.tray.show()
+
+    def stop(self):
+        if self._instance_server is not None:
+            self._instance_server.close()
+        self.flyout.hide()
+        self.tray.hide()
+        if self._started:
+            self._started = False
+            self.service.stop()
+
+    @Slot()
+    def quit(self):
+        self.stop()
+        self.app.quit()
+
+
+def notify_existing_instance(server_name: str = SINGLE_INSTANCE_NAME, timeout_ms: int = 500) -> bool:
+    deadline = monotonic() + max(0, timeout_ms) / 1000
+    socket = QLocalSocket()
+    while True:
+        socket.connectToServer(server_name)
+        if (socket.state() == QLocalSocket.LocalSocketState.ConnectedState
+                or socket.waitForConnected(max(0, int((deadline - monotonic()) * 1000)))):
+            break
+        socket.abort()
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        # The first process may have acquired the mutex before opening its pipe.
+        sleep(min(0.025, remaining))
+    if socket.write(_SHOW_REQUEST) != len(_SHOW_REQUEST):
+        socket.abort()
+        return False
+    while socket.bytesToWrite():
+        if not socket.waitForBytesWritten(max(0, int((deadline - monotonic()) * 1000))):
+            socket.abort()
+            return False
+    socket.disconnectFromServer()
+    return True
+
+
+def run_qt_tray(service):
+    app = QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    host = QtTrayHost(app, service, instance_server_name=SINGLE_INSTANCE_NAME)
+    try:
+        host.start()
+        return app.exec()
+    finally:
+        host.stop()
