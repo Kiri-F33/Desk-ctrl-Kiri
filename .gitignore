@@ -8,21 +8,3 @@ build/
 dist/
 *.tmp
 *.log
-
-# Ferramentas e anotações pessoais de desenvolvimento
-.agent/
-.agents/
-.claude/
-.colab/
-.fluxo/
-.fluxo-*/
-.workflow/
-.mcp.json
-.gitignore.cerebro
-AGENTS.md
-CLAUDE.md
-GEMINI.md
-ETAPAS.md
-docs/batteryhub/
-tools/provas/
-tools/conferir_barra.py
