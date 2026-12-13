@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from desk_ctrl.display_settings import (
     ALL_MONITORS,
     SDR_LEVEL,
+    UPDATE_INTERVAL_MS,
     VCP_BRIGHTNESS,
     DisplaySettings,
     Hotkey,
@@ -140,7 +141,7 @@ class Automation(QObject):
         self.idle_paused = False
         self.dimmed: dict[str, int] | None = None  # brilho de antes da inatividade
 
-        self._flush_timer = self._single(0, self._flush)  # o intervalo vem das opções
+        self._flush_timer = self._single(UPDATE_INTERVAL_MS, self._flush)
         self._known_timer = self._single(SAVE_KNOWN_MS, self._write_known)
         self._event_timer = self._single(0, self._after_event)
         self._schedule_timer = QTimer(self)
@@ -444,7 +445,7 @@ class Automation(QObject):
     def _flush(self) -> None:
         levels, self._pending = self._pending, {}
         if levels:
-            self._flush_timer.start(self._settings().update_interval_ms)
+            self._flush_timer.start()
             self._service.submit(MenuAction("set_levels", (levels, "instant")))
 
     def turn_off(self) -> None:

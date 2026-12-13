@@ -87,19 +87,13 @@ from desk_ctrl.settings_rows import (
     spin,
 )
 from desk_ctrl.title_bar import paint_title_bar
+from desk_ctrl.translucenttb import settings_paths
 from desk_ctrl.visual import VISUAL_LABELS
 
 THEME_CHOICES = (
     ("system", "Preferências do sistema (padrão)"),
     ("dark", "Escuro"),
     ("light", "Claro"),
-)
-RATE_CHOICES = (
-    (120, "Imediato (recomendado)"),
-    (250, "Curto (250 ms)"),
-    (500, "Médio (500 ms)"),
-    (1000, "Longo (1 segundo)"),
-    (2000, "Muito longo (2 segundos)"),
 )
 OFF_CHOICES = (
     ("software", "Sinal do Windows (padrão)"),
@@ -301,6 +295,13 @@ class HubSettingsWindow(QWidget):
         page.card("Tema", "", self.theme)
         self.visual = combo([(key, VISUAL_LABELS[key]) for key in VISUALS], self._config.visual)
         page.card("Visual do widget", "Aparência na barra de tarefas.", self.visual)
+        self.follow_glass = Switch(self._config.follow_translucenttb)
+        card = page.card(
+            "Painel segue o TranslucentTB",
+            "O fundo do painel fica de vidro, com o efeito que você escolheu para a barra.",
+            self.follow_glass,
+        )
+        card.setVisible(bool(settings_paths()))  # sem o TranslucentTB, não faria diferença
         page.section("Sobre")
         button = QPushButton("Abrir no GitHub")
         button.setMinimumHeight(CONTROL_HEIGHT)
@@ -501,12 +502,6 @@ class HubSettingsWindow(QWidget):
     def _advanced_page(self) -> Page:
         s = self._base
         page = Page("Avançado", "Só mexa aqui se algo não estiver funcionando bem.")
-        self.rate = combo(RATE_CHOICES, s.update_interval_ms)
-        page.card(
-            "Intervalo entre as mudanças de brilho",
-            "Vale para o painel, a roda do mouse e os atalhos. Aumente só se o monitor piscar.",
-            self.rate,
-        )  # fmt: skip
         self.check_on_open = Switch(s.check_on_open)
         page.card(
             "Reler o brilho ao abrir o painel",
@@ -666,6 +661,7 @@ class HubSettingsWindow(QWidget):
             alert_threshold=self.threshold.value(),
             visual=self.visual.currentData(),
             show_asleep=self.asleep.isChecked(),
+            follow_translucenttb=self.follow_glass.isChecked(),
             aliases=aliases,
             icons=icons,
         )
@@ -684,7 +680,6 @@ class HubSettingsWindow(QWidget):
         return replace(
             self._base,
             theme=self.theme.currentData(),
-            update_interval_ms=self.rate.currentData(),
             check_on_open=self.check_on_open.isChecked(),
             off_action=self.off_action.currentData(),
             scroll_enabled=self.scroll_enabled.isChecked(),

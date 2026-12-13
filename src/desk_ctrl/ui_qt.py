@@ -13,7 +13,11 @@ from PySide6.QtWidgets import (
     QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
+from .backdrop import default_meter
 from .battery_common import BatteryReading, format_battery_label
+from .display_settings import UPDATE_INTERVAL_MS
+from .glass import apply_effect
+from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
 from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
 from .taskbar import Rect
 from .taskbar_focus import CLOSE_FOREGROUND, CLOSE_TOGGLE, POLL_MS as INPUT_POLL_MS, BarKeeper, default_focus
@@ -21,14 +25,14 @@ from .tray import AppState, MenuAction
 from .wheel import WheelSteps
 from .windows_integration import SINGLE_INSTANCE_NAME
 
-CARD_WIDTH = 280
-DEBOUNCE_MS = 120
+CARD_WIDTH = 300
+DEBOUNCE_MS = UPDATE_INTERVAL_MS
 OPEN_REFRESH_MS = 3500
 _SHOW_REQUEST = b"show\n"
 _QUIT_REQUEST = b"quit\n"
 BATTERY_COLORS = {
-    True: ("#27272B", "#2E2E33", "#A1A1AA", "#F87171"),
-    False: ("#EAEAEE", "#DCDCE0", "#52525B", "#DC2626"),
+    True: ("#27272B", "#34343A", "#A1A1AA", "#F87171"),
+    False: ("#FFFFFF", "#DCDCE0", "#52525B", "#DC2626"),
 }
 
 
@@ -46,34 +50,53 @@ def detect_windows_dark_theme() -> bool:
         return True
 
 
-def build_stylesheet(dark: bool) -> str:
-    (bg, border, text, secondary, button, hover, divider, groove,
+PANEL_INK = {  # texto e texto fraco de cada tema, por cima do vidro
+    True: ((242, 242, 244), (161, 161, 170)),
+    False: ((24, 24, 27), (82, 82, 91)),
+}
+
+
+def _rgba(color) -> str:
+    return "rgba({}, {}, {}, {})".format(*color)
+
+
+def build_stylesheet(dark: bool, glass=None) -> str:
+    (bg, border, text, secondary, button, hover, separator, groove,
      fill, handle, active, active_border) = (
-        ("#1C1C1F", "#2E2E33", "#F2F2F4", "#A1A1AA", "#27272B", "#323238",
-         "#2C2C32", "#3A3A40", "#E4E4E7", "#FFFFFF", "#3A3A42", "#8E8E98")
+        ("#1C1C1F", "#34343A", "#F2F2F4", "#A1A1AA", "#34343A", "#404047",
+         "#2C2C32", "#46464D", "#E4E4E7", "#FFFFFF", "#4A4A53", "#8E8E98")
         if dark else
-        ("#F6F6F8", "#DCDCE0", "#18181B", "#52525B", "#EAEAEE", "#DFDFE5",
+        ("#F0F0F3", "#DCDCE0", "#18181B", "#52525B", "#E6E6EB", "#DADAE0",
          "#E2E2E6", "#D4D4D8", "#3F3F46", "#18181B", "#D8D8E0", "#71717A")
     )
     link_bg, link_text, link_border, link_hover = (
         ("#E4E4E7", "#18181B", "#FFFFFF", "#F2F2F4") if dark else
         ("#27272A", "#F6F6F8", "#18181B", "#3F3F46")
     )
-    low = BATTERY_COLORS[dark][3]
+    block, block_border, _, low = BATTERY_COLORS[dark]
+    card, card_border, radius, title = bg, border, 10, secondary
+    if glass is not None:
+        card, title = _rgba(glass.tint), text
+        if glass.surface is not None:
+            block, radius = _rgba(glass.surface), 8  # 8: o canto que o Windows recorta
+            card_border = block_border = _rgba(GLASS_BORDER_DARK if dark else GLASS_BORDER_LIGHT)
     return f"""
         QFrame#card {{
-            background-color: {bg}; border: 1px solid {border}; border-radius: 10px;
+            background-color: {card}; border: 1px solid {card_border}; border-radius: {radius}px;
         }}
         QLabel, QPushButton {{ color: {text}; font-size: 12px; }}
         QFrame#batteryPill QLabel {{ font-size: 11px; }}
         QLabel#batteryValue, QPushButton#linkBtn, QPushButton#iconBtn {{ font-family: "Segoe UI Symbol"; }}
         QLabel#section, QLabel#secondary {{ color: {secondary}; }}
-        QLabel#section {{ font-size: 10px; font-weight: 700; }}
+        QLabel#section {{ color: {title}; font-size: 12px; font-weight: 600; }}
+        QLabel#blockTitle {{ font-weight: 600; }}
+        QFrame#block {{
+            background-color: {block}; border: 1px solid {block_border}; border-radius: 8px;
+        }}
         QLabel#statusToast {{
             background-color: {bg}; border: 1px solid {low}; color: {text};
             border-radius: 6px; padding: 4px 8px; font-size: 11px;
         }}
-        QFrame#divider {{ background-color: {divider}; }}
         QPushButton {{
             background-color: {button}; border: 1px solid transparent; border-radius: 6px;
         }}
@@ -104,7 +127,7 @@ def build_stylesheet(dark: bool) -> str:
         QMenu {{ background-color: {bg}; color: {text}; border: 1px solid {border}; padding: 4px; }}
         QMenu::item {{ padding: 5px 12px; }}
         QMenu::item:selected {{ background-color: {hover}; }}
-        QMenu::separator {{ background: {divider}; height: 1px; margin: 3px 5px; }}
+        QMenu::separator {{ background: {separator}; height: 1px; margin: 3px 5px; }}
     """
 
 
@@ -309,6 +332,7 @@ class BatteryPill(QFrame):
         super().__init__(objectName="batteryPill", toolTip=format_battery_label(reading))
         self.reading = reading
         self.dark = dark
+        self.surface = None  # fundo sobre o vidro; None: o do tema
         self._phase = 0.0
         self.setProperty("lowBattery", reading.low_battery)
         self.setProperty("standby", reading.state == "standby")
@@ -322,8 +346,9 @@ class BatteryPill(QFrame):
         value.setObjectName("batteryValue")
         row.addWidget(value)
 
-    def set_dark(self, dark):
+    def set_look(self, dark, surface):
         self.dark = self._icon.dark = dark
+        self.surface = surface
         self._icon.update()
         self.update()
 
@@ -337,7 +362,7 @@ class BatteryPill(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         outline = QPainterPath()
         outline.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
-        painter.fillPath(outline, QColor(background))
+        painter.fillPath(outline, QColor(*self.surface) if self.surface else QColor(background))
         if self.reading.state == "charging":
             percent = 50 if self.reading.percent is None else max(0, min(100, self.reading.percent))
             fill_width = self.width() * percent / 100
@@ -461,25 +486,26 @@ class WheelSlider(QSlider):
 
 
 class LevelRow(QWidget):
-    """Nome, valor e controle de um brilho; a roda vale na linha toda, não só no trilho."""
+    """Rótulo, controle e valor numa linha; a roda vale na linha toda, não só no trilho."""
 
-    def __init__(self, name, label=None):
+    def __init__(self, label, accessible_name):
         super().__init__()
-        column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        header = QHBoxLayout()
-        self.name = _ElidedLabel(name)
-        header.addWidget(self.name, 1)
-        self.percent = QLabel(objectName="secondary")
-        header.addWidget(self.percent)
-        column.addLayout(header)
-        self.slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=label or name)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        caption = QLabel(label, objectName="secondary")
+        caption.setFixedWidth(38)
+        row.addWidget(caption)
+        self.slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=accessible_name)
         self.slider.setRange(0, 100)
         self.slider.setSingleStep(5)
         self.slider.setPageStep(10)
-        self.slider.setFixedHeight(18)
-        column.addWidget(self.slider)
+        self.slider.setFixedHeight(22)
+        row.addWidget(self.slider, 1)
+        self.percent = QLabel("100%")
+        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.percent.setFixedWidth(34)
+        row.addWidget(self.percent)
 
     def wheelEvent(self, event):
         self.slider.wheelEvent(event)
@@ -488,6 +514,25 @@ class LevelRow(QWidget):
         with QSignalBlocker(self.slider):
             self.slider.setValue(value)
         self.percent.setText(f"{self.slider.value()}%")
+
+
+class Block(QFrame):
+    """Um quadro do painel; o de cada monitor tem o nome em cima."""
+
+    def __init__(self, title=""):
+        super().__init__(objectName="block")
+        self.rows = QVBoxLayout(self)
+        self.rows.setContentsMargins(12, 8, 12, 8)
+        self.rows.setSpacing(4)
+        self.title = _ElidedLabel(title)
+        self.title.setObjectName("blockTitle")
+        self.rows.addWidget(self.title)  # ganha o pai antes de aparecer ou sumir
+        self.title.setVisible(bool(title))
+        self.wheel_row = None  # quem responde à roda sobre o nome e as margens
+
+    def wheelEvent(self, event):
+        if self.wheel_row is not None:
+            self.wheel_row.wheelEvent(event)
 
 
 def _as_rect(rect) -> Rect:
@@ -521,6 +566,11 @@ class DeskCtrlFlyout(QWidget):
         self._open_refresh_timer = QTimer(self, interval=OPEN_REFRESH_MS)
         self._open_refresh_timer.timeout.connect(self._refresh_batteries_silently)
         self.anchor_finder = lambda: None  # retângulo do widget da barra
+        self.glass_finder = None  # ver `glass.panel_glass`; None: sem vidro
+        self._meter = default_meter()
+        self._behind = None  # cores do que está atrás do painel, medidas antes de abrir
+        self._glass = None
+        self._opening = False
         self._focus = focus if focus is not None else default_focus()
         self._keeper = BarKeeper(self._focus, self._keeper_close)
         self._close_reason = None
@@ -535,7 +585,8 @@ class DeskCtrlFlyout(QWidget):
         self._charging_pills = []
         self._sliders = {}
         self._sdr_rows = {}
-        self._monitor_rows = []  # (linha, rótulo do nome, nome)
+        self._group_sdr = None  # SDR do quadro único, se o primeiro monitor não tem HDR
+        self._monitor_rows = []  # (quadro, rótulo do nome, nome)
         self._rgb_off = False
 
         self._card = card = QFrame(objectName="card")
@@ -545,8 +596,8 @@ class DeskCtrlFlyout(QWidget):
         outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         outer.addWidget(card)
         self._body = QVBoxLayout(card)
-        self._body.setContentsMargins(12, 9, 12, 11)
-        self._body.setSpacing(5)
+        self._body.setContentsMargins(12, 10, 12, 12)
+        self._body.setSpacing(6)
 
         self._refresh_btn = QPushButton("↻", objectName="iconBtn", accessibleName="Atualizar baterias")
         self._refresh_btn.clicked.connect(self._refresh_batteries_manually)
@@ -560,28 +611,28 @@ class DeskCtrlFlyout(QWidget):
                                                accessibleName="Configurações")
             self.settings_button.clicked.connect(on_settings)
             header.append(self.settings_button)
-        self._add_header("BATERIA", *header)
+        self._add_header("Baterias", *header)
         self._battery_grid = QGridLayout()
-        self._battery_grid.setSpacing(5)
+        self._battery_grid.setSpacing(6)
         self._battery_grid.setColumnStretch(0, 1)
         self._battery_grid.setColumnStretch(1, 1)
         self._body.addLayout(self._battery_grid)
-        self._add_divider()
+        self._body.addSpacing(6)
 
         self.link = QPushButton("🔗\ufe0e", objectName="linkBtn", checkable=True,
                                 toolTip="Vincular brilho dos monitores")
         self.link.setAccessibleName(self.link.toolTip())
         self.link.toggled.connect(self._link_brightness)
-        self._add_header("MONITORES", self.link)
+        self._add_header("Monitores", self.link)
         self._monitors = QVBoxLayout()
-        self._monitors.setSpacing(3)
+        self._monitors.setSpacing(6)
         self._body.addLayout(self._monitors)
-        self._rgb_divider = self._add_divider()
         self._rgb_section = QWidget()
         self._body.addWidget(self._rgb_section)
         section = QVBoxLayout(self._rgb_section)
-        section.setContentsMargins(0, 0, 0, 0)
+        section.setContentsMargins(0, 6, 0, 0)
         section.setSpacing(self._body.spacing())
+        lights = Block()
 
         self.mode_button = QPushButton(objectName="modeBtn", accessibleName="Modo do gabinete")
         self._mode_menu = QMenu(self.mode_button)
@@ -589,12 +640,13 @@ class DeskCtrlFlyout(QWidget):
         self._rgb_modes = ()
         self._fill_modes(RGB_MODES)
         self.mode_button.setMenu(self._mode_menu)
-        self.off_button = QPushButton("Off", objectName="chipBtn")
+        self.off_button = QPushButton("Desligar", objectName="chipBtn")
         self.off_button.clicked.connect(lambda: submit(MenuAction("rgb_on" if self._rgb_off else "rgb_off")))
-        self._add_header("GABINETE", self.mode_button, self.off_button, layout=section)
+        self._add_header("Gabinete", self.mode_button, self.off_button, layout=section)
         self.color_bar = ColorBar()
         self.color_bar.picked.connect(lambda rgb: submit(MenuAction("rgb_color", rgb)))
-        section.addWidget(self.color_bar)
+        section.addWidget(lights)
+        lights.rows.addWidget(self.color_bar)
         self._rgb_bar = bar = QFrame(objectName="segmentedBar", accessibleName="Brilho do gabinete")
         segments = QHBoxLayout(bar)
         segments.setContentsMargins(2, 2, 2, 2)
@@ -607,12 +659,12 @@ class DeskCtrlFlyout(QWidget):
             button.clicked.connect(lambda checked=False, value=level: submit(MenuAction("rgb_brightness", value)))
             self._rgb_brightness_buttons[level] = button
             segments.addWidget(button, 1)
-        section.addWidget(bar)
+        lights.rows.addWidget(bar)
         self.rival_button = QPushButton("A ASUS está controlando as luzes. Assumir", objectName="chipBtn")
         self.rival_button.setToolTip("Pausa o serviço de luzes da ASUS. O Windows vai pedir permissão.")
         self.rival_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.rival_button.clicked.connect(lambda: submit(MenuAction("rgb_take_over")))
-        section.addWidget(self.rival_button)
+        lights.rows.addWidget(self.rival_button)
         self._status = _plain_label()
         self._status.setParent(self._card)
         self._status.setObjectName("statusToast")
@@ -646,13 +698,6 @@ class DeskCtrlFlyout(QWidget):
             row.addWidget(button)
         (layout if layout is not None else self._body).addLayout(row)
 
-    def _add_divider(self):
-        divider = QFrame(objectName="divider")
-        divider.setFixedHeight(1)
-        self._body.addSpacing(3)
-        self._body.addWidget(divider)
-        return divider
-
     def _update_batteries(self, readings):
         self._batteries = readings
         _clear_widgets(self._battery_grid)
@@ -665,6 +710,7 @@ class DeskCtrlFlyout(QWidget):
             placeholder.show()
         for index, reading in enumerate(readings):
             pill = BatteryPill(reading, self._dark)
+            pill.surface = self._glass.surface if self._glass else None
             self._battery_pills.append(pill)
             if reading.state == "charging":
                 pill.set_charge_phase(self._charge_phase)
@@ -694,20 +740,29 @@ class DeskCtrlFlyout(QWidget):
         for pill in self._charging_pills:
             pill.set_charge_phase(self._charge_phase)
 
+    def _update_glass(self):
+        """Procura o efeito para a tela como está agora e o liga atrás da janela."""
+        if self.glass_finder is None:
+            return None
+        hwnd = int(self.winId())
+        glass = self.glass_finder(hwnd, self._dark, *PANEL_INK[self._dark], self._behind)
+        # Nada ligado antes nem agora: não há o que desfazer na janela.
+        if (glass or self._glass) and not apply_effect(hwnd, glass) and glass and glass.surface:
+            return None  # o Windows recusou o vidro: fica o fundo normal
+        return glass
+
     def apply_theme(self, dark):
         self._dark = dark
+        self._glass = self._update_glass() if self._opening or self.isVisible() else None
         self._theme_btn.setText("☀\ufe0e" if dark else "☾")
         theme_label = "Usar tema claro" if dark else "Usar tema escuro"
         self._theme_btn.setToolTip(theme_label)
         self._theme_btn.setAccessibleName(theme_label)
-        self.setStyleSheet(build_stylesheet(dark))
+        self.setStyleSheet(build_stylesheet(dark, self._glass))
         if not self._status.isHidden():
             self._position_status_toast()
         for pill in self._battery_pills:
-            pill.set_dark(dark)
-
-    def set_update_interval(self, interval_ms):
-        self._brightness_timer.setInterval(interval_ms)
+            pill.set_look(dark, self._glass.surface if self._glass else None)
 
     def break_link(self):
         if self.link.isChecked():
@@ -718,6 +773,7 @@ class DeskCtrlFlyout(QWidget):
         _clear_widgets(self._monitors)
         self._sliders.clear()
         self._sdr_rows.clear()
+        self._group_sdr = None
         self._monitor_rows.clear()
         can_link = len(monitors) >= 2
         self.link.setVisible(can_link)
@@ -731,33 +787,42 @@ class DeskCtrlFlyout(QWidget):
             placeholder.show()
         for monitor in monitors:
             device = monitor.device_name
-            row = LevelRow(monitor.friendly_name)
+            block = Block(monitor.friendly_name)
+            row = LevelRow("Brilho", f"Brilho de {monitor.friendly_name}")
             row.slider.valueChanged.connect(
                 lambda value, name=device: self._brightness_changed(name, value))
             row.slider.sliderReleased.connect(self._flush_brightness)
-            self._monitors.addWidget(row)
-            row.show()
+            block.rows.addWidget(row)
+            block.wheel_row = row
             self._sliders[device] = row.slider, row.percent
-            self._monitor_rows.append((row, row.name, monitor.friendly_name))
+            self._monitor_rows.append((block, block.title, monitor.friendly_name))
             if monitor.sdr is not None:
-                several = len(monitors) > 1
-                name = f"SDR · {monitor.friendly_name}" if several else "Brilho SDR"
-                row = LevelRow(name, f"Brilho SDR de {monitor.friendly_name}")
-                row.setToolTip("Brilho do que não é HDR, com o HDR do Windows ligado")
-                row.slider.valueChanged.connect(
-                    lambda value, name=device: self._sdr_changed(name, value))
-                row.slider.sliderReleased.connect(self._flush_brightness)
-                self._monitors.addWidget(row)
-                row.show()
-                self._sdr_rows[device] = row
+                self._sdr_rows[device] = self._sdr_row(block, device, monitor.friendly_name)
+            self._monitors.addWidget(block)
+            block.show()
+        if self._sdr_rows and monitors[0].sdr is None:
+            first = self._monitor_rows[0][0]
+            self._group_sdr = self._sdr_row(first, next(iter(self._sdr_rows)), "todos")
         self._show_linked_rows()
 
+    def _sdr_row(self, block, device, name):
+        row = LevelRow("SDR", f"Brilho SDR de {name}")
+        row.setToolTip("Brilho do que não é HDR, com o HDR do Windows ligado")
+        row.slider.valueChanged.connect(lambda value: self._sdr_changed(device, value))
+        row.slider.sliderReleased.connect(self._flush_brightness)
+        block.rows.addWidget(row)
+        return row
+
     def _show_linked_rows(self):
-        """Vinculados, os monitores viram um controle só."""
+        """Vinculados, os monitores viram um quadro só."""
         linked = self.link.isChecked()
-        for index, (row, label, name) in enumerate(self._monitor_rows):
-            row.setVisible(index == 0 or not linked)
+        for index, (block, label, name) in enumerate(self._monitor_rows):
+            block.setVisible(index == 0 or not linked)
             label.setText("Todos os monitores" if linked else name)
+        if self._group_sdr is not None:
+            self._group_sdr.setVisible(linked)
+        for block, *_ in self._monitor_rows:
+            block.rows.activate()
         self._monitors.invalidate()  # a altura nova vale já, mesmo com o painel fechado
         self._body.activate()
         self._card.updateGeometry()
@@ -806,12 +871,24 @@ class DeskCtrlFlyout(QWidget):
         self._queue_level(action)
 
     def _sdr_changed(self, device, value):
+        devices = list(self._sdr_rows) if self.link.isChecked() else [device]
+        for name in devices:
+            self._show_sdr(name, value)
+        # todos na fila antes do primeiro envio: saem juntos
+        self._pending.update({("set_sdr", d): MenuAction("set_sdr", value, d) for d in devices})
+        self._start_sending()
+
+    def _show_sdr(self, device, value):
         self._sdr_rows[device].show_value(value)
-        self._queue_level(MenuAction("set_sdr", value, device))
+        if self._group_sdr is not None and device == next(iter(self._sdr_rows)):
+            self._group_sdr.show_value(value)
 
     def _queue_level(self, action):
         """O primeiro valor sai na hora; os seguintes, um por intervalo; o último sempre sai."""
         self._pending[action.kind, action.device_name] = action
+        self._start_sending()
+
+    def _start_sending(self):
         if not self._brightness_timer.isActive():
             self._send_interval()
 
@@ -828,6 +905,7 @@ class DeskCtrlFlyout(QWidget):
     def _editing(self):
         sliders = [slider for slider, _ in self._sliders.values()]
         sliders += [row.slider for row in self._sdr_rows.values()]
+        sliders += [self._group_sdr.slider] if self._group_sdr is not None else []
         return any(slider.isSliderDown() for slider in sliders)
 
     def apply_state(self, state: AppState):
@@ -851,20 +929,19 @@ class DeskCtrlFlyout(QWidget):
             for monitor in state.monitors:
                 self._set_brightness_display(monitor.device_name, monitor.brightness)
                 if monitor.sdr is not None:
-                    self._sdr_rows[monitor.device_name].show_value(monitor.sdr)
+                    self._show_sdr(monitor.device_name, monitor.sdr)
         busy = state.refreshing_batteries
         _set_style_property(self._refresh_btn, "busy", busy)
         self._refresh_btn.setText("…" if busy else "↻")
         self._refresh_btn.setToolTip("Atualizando baterias..." if busy else "Atualizar baterias")
         self._refresh_btn.setEnabled(not busy)
-        self._rgb_divider.setVisible(state.rgb_available)
         self._rgb_section.setVisible(state.rgb_available)
         self._rgb_section.setEnabled(state.rgb_available)
         self._rgb_off = state.rgb_off
         self._fill_modes(state.rgb_modes)
         self.mode_button.setText(f'{dict(state.rgb_modes).get(state.rgb_mode, "Modo")} ▾')
         self.mode_button.setEnabled(not state.rgb_off)
-        self.off_button.setText("On" if state.rgb_off else "Off")
+        self.off_button.setText("Ligar" if state.rgb_off else "Desligar")
         self.off_button.setAccessibleName("Ligar gabinete" if state.rgb_off else "Desligar gabinete")
         self._mode_actions["default"].setEnabled(state.can_restore_rgb or state.has_rgb_snapshot)
         for key, choice in self._mode_actions.items():
@@ -913,6 +990,12 @@ class DeskCtrlFlyout(QWidget):
         """Mostra sem tomar o foco e mantém a barra em auto-ocultar levantada."""
         self._keeper.remember_foreground()
         self._close_reason = None
+        if self.glass_finder is not None or self._glass is not None:
+            # Antes de aparecer: depois, a captura da tela pegaria o próprio painel.
+            self._behind = self._meter(self.screen(), self.geometry()) if self._meter else None
+            self._opening = True
+            self.apply_theme(self._dark)
+            self._opening = False
         self.show()
         self._keeper.opened(int(self.winId()))
         self._input_timer.start()

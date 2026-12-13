@@ -57,6 +57,7 @@ from desk_ctrl.display_settings import (
     load_display_settings,
     save_display_settings,
 )
+from desk_ctrl.glass import panel_glass
 from desk_ctrl.hub_settings import HubSettingsOpener
 from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME
 from desk_ctrl.overlay import LevelOverlay
@@ -163,6 +164,7 @@ class UnifiedApp(QObject):
         self.widget.set_menu(self.controller.menu)
         self.widget.clicked.connect(self._on_widget_clicked)
         self.flyout.anchor_finder = self.widget.global_rect
+        self.flyout.glass_finder = self._find_glass
         self.widget.scrolled.connect(self._on_scroll)
         self._wheel = TrayWheel(lambda: cursor_over(self.controller.icon_rects()))
         self._wheel.scrolled.connect(self._on_scroll, Qt.ConnectionType.QueuedConnection)
@@ -294,7 +296,6 @@ class UnifiedApp(QObject):
     def _apply_display(self) -> None:
         """Leva as opções de monitor atuais para o painel, o menu e a roda do mouse."""
         display = self.display
-        self.flyout.set_update_interval(display.update_interval_ms)
         self.flyout.scroll_step = display.scroll_panel_amount
         self.screens_off_action.setVisible(display.off_action != "none")
         automatic = display.idle_enabled or (display.schedule_enabled and bool(display.schedule))
@@ -303,6 +304,9 @@ class UnifiedApp(QObject):
             self.pause_action.setChecked(False)
         self._wheel.set_enabled(self._started and display.scroll_enabled)
         self.apply_theme()
+
+    def _find_glass(self, *args):
+        return panel_glass(*args) if self._config.follow_translucenttb else None
 
     def _detected_monitors(self) -> tuple:
         """Todos os monitores, com o nome original e também os escondidos do painel."""

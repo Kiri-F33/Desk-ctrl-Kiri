@@ -1,10 +1,10 @@
 # Desk-ctrl
 
-Brilho dos monitores, bateria dos periféricos sem fio e luzes do gabinete num painel pequeno, ao lado do relógio do Windows 11.
+Um painel pequeno, ao lado do relógio do Windows 11, para o brilho dos monitores, a bateria dos aparelhos sem fio e as luzes do gabinete.
 
-| Escuro | Claro |
-| :---: | :---: |
-| ![Painel escuro](assets/preview-dark.png) | ![Painel claro](assets/preview-light.png) |
+| Escuro | Claro | Com o TranslucentTB |
+| :---: | :---: | :---: |
+| ![Painel escuro](assets/preview-dark.png) | ![Painel claro](assets/preview-light.png) | ![Painel de vidro](assets/preview-glass.png) |
 
 ## Instalar
 
@@ -13,17 +13,33 @@ Brilho dos monitores, bateria dos periféricos sem fio e luzes do gabinete num p
 
 O instalador ainda não tem assinatura digital. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**.
 
-O app aparece no Menu Iniciar e em **Configurações do Windows → Aplicativos → Aplicativos instalados**, onde também se desinstala. Suas configurações só são apagadas se você confirmar.
+Para remover, use **Configurações do Windows → Aplicativos → Aplicativos instalados**. Suas configurações só são apagadas se você confirmar.
+
+## Como usar
+
+- **Clique no widget** da barra de tarefas para abrir o painel.
+- **Gire a roda do mouse** sobre o widget para mudar o brilho de todos os monitores, ou sobre um controle do painel para mudar só aquele.
+- **Clique na corrente**, ao lado de "Monitores", para controlar todos juntos.
+- **Clique na engrenagem** para abrir as Configurações.
 
 ## O que faz
 
-- **Baterias:** porcentagem de cada aparelho num widget na barra de tarefas, aviso de bateria baixa, apelidos e ícones.
-- **Monitores:** brilho de cada um ou de todos juntos, contraste, volume e entrada de vídeo.
-- **Brilho automático:** por horário, pelo sol ou com o PC parado. Nada muda sozinho até você configurar.
-- **Gabinete:** cor, efeito e brilho das luzes.
-- **Atalhos:** teclas globais e roda do mouse sobre o widget.
+**Monitores**
+- Brilho de cada um ou de todos juntos, e o brilho SDR quando o HDR do Windows está ligado.
+- Contraste, volume e entrada de vídeo, nos monitores que aceitam.
+- Brilho automático por horário, pelo sol ou com o PC parado. Nada muda sozinho até você configurar.
+- Atalhos de teclado que funcionam em qualquer programa.
 
-Clique no widget para abrir o painel e na engrenagem para abrir as Configurações.
+**Baterias**
+- Porcentagem de cada aparelho na barra de tarefas e aviso de bateria baixa.
+- Apelidos e ícones à sua escolha.
+
+**Gabinete**
+- Cor, efeito e brilho das luzes.
+
+**Aparência**
+- Tema claro, escuro ou igual ao do Windows.
+- Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
 
 ![Configurações](assets/preview-settings.png)
 
@@ -88,4 +104,4 @@ Para pedir suporte a um aparelho, abra uma issue com o modelo, o VID/PID (aparec
 
 ## Licença e créditos
 
-[GNU GPL v3](LICENSE). O projeto parte do [desk-ctrl](https://github.com/patrickfgod/desk-ctrl), de Patrick, e traz ideias do [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) e do BatteryHub. Os avisos completos estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[GNU GPL v3](LICENSE). O projeto parte do [desk-ctrl](https://github.com/patrickfgod/desk-ctrl), de Patrick, e traz ideias do [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) e do BatteryHub. O [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) é um programa à parte: o Desk-ctrl só lê a configuração dele. Os avisos completos estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -783,3 +783,11 @@ def test_monitor_ligado_com_a_janela_aberta_aparece(qapp):
     assert opener.window is not first and len(opener.window.monitor_rows) == 2
     assert opener.window.nav.currentRow() == 3
     opener.window.close()
+
+
+def test_seguir_o_translucenttb_e_salvo(qapp):
+    made = window()
+    assert made.window.follow_glass.isChecked()
+    made.window.follow_glass.setChecked(False)
+    made.window.apply_now()
+    assert made.config[-1].follow_translucenttb is False

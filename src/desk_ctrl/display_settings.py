@@ -20,7 +20,7 @@ OVERLAYS = ("safe", "aggressive", "disabled")
 SPEEDS = ("instant", "very_fast", "fast", "normal", "slow", "very_slow")
 HOTKEY_ACTIONS = ("offset", "set", "cycle", "off")
 SUN_EVENTS = ("", "dawn", "sunrise", "noon", "sunset", "dusk")  # "" = horário fixo
-UPDATE_INTERVALS_MS = (120, 250, 500, 1000, 2000)
+UPDATE_INTERVAL_MS = 120  # entre dois envios seguidos, para o monitor acompanhar
 ALL_MONITORS = "all"
 SKIP_REAPPLY = ("#DEL41D9#",)  # travam se o brilho é reaplicado ao acordar (lista do Twinkle Tray)
 
@@ -92,7 +92,6 @@ class Hotkey:
 @dataclass
 class DisplaySettings:
     theme: str = "system"
-    update_interval_ms: int = 120
     brightness_at_startup: bool = False
     scroll_enabled: bool = True
     scroll_amount: int = 2
@@ -137,7 +136,7 @@ _LIMITS = {
 }  # fmt: skip
 _CHOICES = {
     "theme": THEMES, "off_action": OFF_ACTIONS, "schedule_speed": SPEEDS,
-    "update_interval_ms": UPDATE_INTERVALS_MS, "sun": SUN_EVENTS, "action": HOTKEY_ACTIONS,
+    "sun": SUN_EVENTS, "action": HOTKEY_ACTIONS,
 }  # fmt: skip
 _ITEM_TYPES = {
     "schedule": ScheduleItem, "hotkeys": Hotkey, "calibration": CalibrationPoint,

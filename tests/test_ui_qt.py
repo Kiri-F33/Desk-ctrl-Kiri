@@ -169,10 +169,10 @@ class TestFlyout(unittest.TestCase):
         self.host.deleteLater()
 
     def test_sections_and_battery_pills(self):
-        self.assertEqual((self.flyout.minimumWidth(), self.flyout.maximumWidth()), (280, 280))
+        self.assertEqual((self.flyout.minimumWidth(), self.flyout.maximumWidth()), (ui_qt.CARD_WIDTH, ui_qt.CARD_WIDTH))
         self.flyout.ensurePolished()
         self.flyout.adjustSize()
-        self.assertLessEqual(self.flyout.minimumSizeHint().width(), 280)
+        self.assertLessEqual(self.flyout.minimumSizeHint().width(), ui_qt.CARD_WIDTH)
         flags = self.flyout.windowFlags()
         self.assertEqual(self.flyout.windowType(), Qt.WindowType.Tool)
         self.assertTrue(flags & Qt.WindowType.FramelessWindowHint)
@@ -235,7 +235,7 @@ class TestFlyout(unittest.TestCase):
 
     def test_interval_sends_while_moving_instead_of_waiting_for_a_pause(self):
         slider, _ = self.flyout._sliders["lg"]
-        self.flyout.set_update_interval(60)
+        self.flyout._brightness_timer.setInterval(60)
         loop, values = QEventLoop(), iter(range(1, 41))
         timer = QTimer(interval=10)
 
@@ -278,6 +278,25 @@ class TestFlyout(unittest.TestCase):
         self.flyout._brightness_timer.stop()
         self.wheel(row, 120)
         self.service.submit.assert_called_once_with(MenuAction("set_sdr", 45, "lg"))
+        self.assertFalse(self.flyout._monitor_rows[0][0].isHidden())
+
+    def test_linked_block_moves_the_sdr_of_every_hdr_monitor(self):
+        only_second = (MONITORS[0], replace(MONITORS[1], sdr=60))
+        self.flyout.apply_state(replace(STATE, monitors=only_second))
+        group = self.flyout._group_sdr
+        self.assertTrue(group.isHidden())
+        self.flyout.link.click()
+        self.assertEqual((group.isHidden(), group.slider.value()), (False, 60))
+        both = tuple(replace(m, sdr=30, brightness=74) for m in MONITORS)
+        self.flyout.apply_state(replace(STATE, monitors=both))
+        self.assertIsNone(self.flyout._group_sdr)
+        self.assertTrue(self.flyout.link.isChecked())
+        self.flyout._brightness_timer.stop()
+        self.service.submit.reset_mock()
+        self.wheel(self.flyout._sdr_rows["lg"], 120)
+        self.assertEqual([c.args[0] for c in self.service.submit.call_args_list],
+                         [MenuAction("set_sdr", 35, "lg"), MenuAction("set_sdr", 35, "samsung")])
+        self.flyout.link.click()
         self.flyout.apply_state(STATE)
         self.assertEqual(self.flyout._sdr_rows, {})
 
@@ -443,16 +462,16 @@ class TestFlyout(unittest.TestCase):
         height = card.height()
         card.apply_state(replace(STATE, rgb_available=False))
         card.adjustSize()
-        self.assertEqual(card.width(), 280)
+        self.assertEqual(card.width(), ui_qt.CARD_WIDTH)
         self.assertLess(card.height(), height)
-        self.assertTrue(card._rgb_divider.isHidden() and card._rgb_section.isHidden())
+        self.assertTrue(card._rgb_section.isHidden())
         self.assertTrue(card._status.isHidden())
         self.assertTrue(card.link.isEnabled() and card._refresh_btn.isEnabled())
         controls = [card.mode_button, card.off_button, card.color_bar,
                     *card._rgb_brightness_buttons.values()]
         self.assertFalse(any(button.isEnabled() for button in controls))
         card.apply_state(STATE)
-        self.assertFalse(card._rgb_divider.isHidden() or card._rgb_section.isHidden())
+        self.assertFalse(card._rgb_section.isHidden())
         self.assertTrue(all(button.isEnabled() for button in controls))
 
     def test_rgb_controls_and_status(self):
@@ -498,7 +517,7 @@ class TestFlyout(unittest.TestCase):
         self.flyout.apply_state(replace(STATE, rgb_mode="breathing", rgb_off=True, rgb_brightness=3))
         self.assertEqual(mode_button.text(), mode_text)
         self.assertFalse(mode_button.isEnabled())
-        self.assertEqual(off.text(), "On")
+        self.assertEqual(off.text(), "Ligar")
         self.assertEqual(off.accessibleName(), "Ligar gabinete")
         self.assertTrue(off.property("active"))
         off.click()
@@ -542,8 +561,8 @@ class TestFlyout(unittest.TestCase):
                 self.flyout.apply_theme(dark)
                 self.flyout.adjustSize()
                 self.qt.processEvents()
-                self.assertEqual(self.flyout.width(), 280)
-                self.assertLessEqual(self.flyout.minimumSizeHint().width(), 280)
+                self.assertEqual(self.flyout.width(), ui_qt.CARD_WIDTH)
+                self.assertLessEqual(self.flyout.minimumSizeHint().width(), ui_qt.CARD_WIDTH)
                 for pill in self.flyout.findChildren(ui_qt.BatteryPill):
                     label = pill.findChild(ui_qt._ElidedLabel)
                     self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
@@ -591,7 +610,7 @@ class TestFlyout(unittest.TestCase):
                 self.flyout.adjustSize()
                 self.qt.processEvents()
                 label = pill.findChild(ui_qt._ElidedLabel)
-                self.assertEqual(self.flyout.width(), 280)
+                self.assertEqual(self.flyout.width(), ui_qt.CARD_WIDTH)
                 self.assertEqual(label.text(), "Aula F75")
                 self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
                 value = pill.findChild(QLabel, "batteryValue")
