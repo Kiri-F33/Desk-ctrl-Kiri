@@ -251,19 +251,21 @@ class Row(Card):
 class Expander(QFrame):
     """Cartão que guarda as opções que dependem dele.
 
-    Com um `switch`, elas só aparecem com ele ligado; sem, abrem e fecham no clique.
+    Com um `switch`, elas só aparecem com ele ligado; sem, abrem e fecham no clique. Com
+    `fixed`, ficam sempre à vista.
     """
 
     def __init__(
-        self, title: str, hint: str = "", switch: Switch | None = None, nested: bool = False
-    ) -> None:
+        self, title: str, hint: str = "", switch: Switch | None = None, nested: bool = False,
+        fixed: bool = False,
+    ) -> None:  # fmt: skip
         super().__init__()
         self.setObjectName("row" if nested else "card")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.arrow = None
-        if switch is None:
+        if switch is None and not fixed:
             self.arrow = named(QPushButton(), "expandArrow")
             self.arrow.setCheckable(True)
             self.arrow.setFixedSize(CONTROL_HEIGHT, CONTROL_HEIGHT)
@@ -277,9 +279,10 @@ class Expander(QFrame):
         outer.addWidget(self.header)
         outer.addWidget(self.body)  # ganha o pai antes de aparecer ou sumir
         control = switch or self.arrow
-        control.toggled.connect(self._show_body)
-        self._show_body(control.isChecked())
-        if switch is None:
+        if control is not None:
+            control.toggled.connect(self._show_body)
+            self._show_body(control.isChecked())
+        if self.arrow is not None:
             self.header.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _show_body(self, on: bool) -> None:
@@ -613,13 +616,27 @@ class CalibrationRow(QWidget):
         return CalibrationPoint(self.input.value(), self.output.value())
 
 
+KIND_LABELS = {
+    "ddc": "DDC/CI",
+    "wmi": "Tela do notebook (WMI)",
+    "studio": "Apple Studio Display (USB)",
+    "sdr": "Só brilho SDR",
+}
+BRIGHTNESS_CODE_CHOICES = (
+    (0, "Automático"),
+    (0x10, "0x10 (padrão)"),
+    (0x13, "0x13 (luz de fundo)"),
+    (0x6B, "0x6B (luz de fundo branca)"),
+)
+
+
 class MonitorRow(Expander):
-    """Tudo de um monitor num cartão que abre; o que quase ninguém muda fica em "Avançado"."""
+    """Tudo de um monitor num cartão sempre aberto; o que quase ninguém muda fica em "Avançado"."""
 
     edited = Signal()  # um ponto de calibração entrou ou saiu
 
     def __init__(self, monitor: MonitorInfo, prefs: MonitorPrefs, send, detect) -> None:
-        super().__init__(prefs.name or monitor.friendly_name)
+        super().__init__(prefs.name or monitor.friendly_name, fixed=True)
         self.monitor = monitor
         self._prefs = prefs
         self.name = QLineEdit(prefs.name)
@@ -653,10 +670,20 @@ class MonitorRow(Expander):
             self.skip,
         )
         self.advanced.add(
-            "Controlar o brilho SDR",
-            "Só faz diferença com o HDR do Windows ligado.",
+            "Brilho SDR no controle principal",
+            "Com o HDR do Windows ligado, o painel mostra só o brilho SDR, sem o da tela.",
             self.sdr_main,
         )
+        self.code = combo(BRIGHTNESS_CODE_CHOICES, prefs.brightness_code)
+        if self.code.currentData() != prefs.brightness_code:  # escrito à mão no arquivo
+            self.code.addItem(f"0x{prefs.brightness_code:02X}", prefs.brightness_code)
+            self.code.setCurrentIndex(self.code.count() - 1)
+        if monitor.kind == "ddc":
+            self.advanced.add(
+                "Código do brilho",
+                "Troque só se o controle do painel não mudar o brilho deste monitor.",
+                self.code,
+            )
         self.advanced.add(
             "Calibração",
             "Para quando dois monitores só combinam nas pontas: diz qual brilho real corresponde "
@@ -670,8 +697,8 @@ class MonitorRow(Expander):
         self.advanced.add_widget(self.calibration, padded=True)
         self.advanced.add(
             "Detalhes",
-            f"{monitor.friendly_name} · {monitor.device_name} · DDC/CI · Faixa de "
-            f"{monitor.min_brightness} a {monitor.max_brightness}"
+            f"{monitor.friendly_name} · {monitor.device_name} · {KIND_LABELS[monitor.kind]}"
+            f" · Faixa de {monitor.min_brightness} a {monitor.max_brightness}"
             + (" · Monitor principal" if monitor.is_primary else ""),
         )
 
@@ -697,6 +724,7 @@ class MonitorRow(Expander):
             max=self.high.value(),
             sdr_main=self.sdr_main.isChecked(),
             skip_reapply=self.skip.isChecked(),
+            brightness_code=self.code.currentData(),
             calibration=self.calibration.values(),
         )
 
@@ -726,7 +754,8 @@ class LiveSlider(QWidget):
 
     def _moved(self, value: int) -> None:
         self.label.setText(str(value))
-        self._timer.start()
+        if not self._timer.isActive():  # acompanha o arrasto, sem esperar a mão parar
+            self._timer.start()
 
     def set_value(self, value: int) -> None:
         if self.slider.isSliderDown() or self._timer.isActive():

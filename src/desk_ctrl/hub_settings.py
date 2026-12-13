@@ -95,11 +95,11 @@ THEME_CHOICES = (
     ("light", "Claro"),
 )
 RATE_CHOICES = (
-    (120, "Imediato"),
-    (250, "Rápido (250 ms)"),
-    (500, "Normal (500 ms)"),
-    (1000, "Lento (1 segundo)"),
-    (2000, "Muito lento (2 segundos)"),
+    (120, "Imediato (recomendado)"),
+    (250, "Curto (250 ms)"),
+    (500, "Médio (500 ms)"),
+    (1000, "Longo (1 segundo)"),
+    (2000, "Muito longo (2 segundos)"),
 )
 OFF_CHOICES = (
     ("software", "Sinal do Windows (padrão)"),
@@ -352,11 +352,9 @@ class HubSettingsWindow(QWidget):
                 row.name.textChanged.connect(
                     lambda _text, r=row: self.order.rename(r.monitor.monitor_id, r.shown_name())
                 )
-            else:
-                row.arrow.setChecked(True)  # um monitor só: nada a escolher antes
             page.body.addWidget(row)
         if not self.monitor_rows:
-            page.body.addWidget(note("Nenhum monitor com controle de brilho (DDC/CI) detectado."))
+            page.body.addWidget(note("Nenhum monitor com controle de brilho detectado."))
         return page
 
     def _features_edited(self) -> None:
@@ -505,7 +503,8 @@ class HubSettingsWindow(QWidget):
         page = Page("Avançado", "Só mexa aqui se algo não estiver funcionando bem.")
         self.rate = combo(RATE_CHOICES, s.update_interval_ms)
         page.card(
-            "Intervalo ao arrastar o brilho", "Aumente se o monitor piscar enquanto você arrasta.",
+            "Intervalo entre as mudanças de brilho",
+            "Vale para o painel, a roda do mouse e os atalhos. Aumente só se o monitor piscar.",
             self.rate,
         )  # fmt: skip
         self.check_on_open = Switch(s.check_on_open)

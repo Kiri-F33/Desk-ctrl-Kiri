@@ -22,6 +22,7 @@ HOTKEY_ACTIONS = ("offset", "set", "cycle", "off")
 SUN_EVENTS = ("", "dawn", "sunrise", "noon", "sunset", "dusk")  # "" = horário fixo
 UPDATE_INTERVALS_MS = (120, 250, 500, 1000, 2000)
 ALL_MONITORS = "all"
+SKIP_REAPPLY = ("#DEL41D9#",)  # travam se o brilho é reaplicado ao acordar (lista do Twinkle Tray)
 
 VCP_BRIGHTNESS = 0x10
 VCP_CONTRAST = 0x12
@@ -67,6 +68,7 @@ class MonitorPrefs:
     sdr_main: bool = False  # com HDR, o controle principal mexe no brilho SDR
     skip_reapply: bool = False
     calibration: list[CalibrationPoint] = field(default_factory=list)
+    brightness_code: int = 0  # código VCP do brilho; 0 = automático
 
 
 @dataclass
@@ -122,13 +124,14 @@ class DisplaySettings:
     disable_on_lock: bool = False
 
     def prefs(self, monitor_id: str) -> MonitorPrefs:
-        return self.monitors.get(monitor_id) or MonitorPrefs()
+        saved = self.monitors.get(monitor_id)
+        return saved or MonitorPrefs(skip_reapply=any(m in monitor_id for m in SKIP_REAPPLY))
 
 
 _LIMITS = {
     "min": (0, 99), "max": (1, 100), "brightness": (0, 100), "idle_brightness": (0, 100),
     "order": (0, 999), "scroll_amount": (1, 25), "scroll_panel_amount": (1, 25),
-    "input": (0, 100), "output": (0, 100), "power_off_value": (4, 5),
+    "input": (0, 100), "output": (0, 100), "power_off_value": (4, 5), "brightness_code": (0, 255),
     "idle_seconds": (5, 24 * 3600), "event_delay_s": (0, 120), "target": (0, SDR_LEVEL),
     "value": (-65535, 65535), "latitude": (-90, 90), "longitude": (-180, 180),
 }  # fmt: skip

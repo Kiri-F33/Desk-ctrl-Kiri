@@ -18,6 +18,10 @@ U32 = ct.c_uint32
 P = ct.POINTER
 QDC_ONLY_ACTIVE_PATHS = 2
 VCP_BRIGHTNESS = 0x10
+# Modelos que usam outro código para o brilho (lista do Twinkle Tray) e, para os demais, os
+# códigos tentados quando o monitor não aceita o normal.
+BRIGHTNESS_CODES = {"FUS087C": 0x6B, "FUS06AB": 0x13}
+OTHER_BRIGHTNESS_CODES = (0x13, 0x6B)
 
 
 class MONITORINFOEXW(ct.Structure):
@@ -82,6 +86,8 @@ class MonitorInfo:
     min_brightness: int
     max_brightness: int
     monitor_id: str = field(default="", compare=False)  # estável entre reinícios
+    sdr: int | None = None  # brilho SDR, quando o HDR do Windows está ligado
+    kind: str = "ddc"  # quem muda o brilho: "ddc", "wmi" (notebook), "studio" (Apple) ou "sdr"
 
 
 def clamp_brightness(value: int) -> int:
@@ -90,6 +96,12 @@ def clamp_brightness(value: int) -> int:
 
 def step_brightness(current: int, delta: int) -> int:
     return clamp_brightness(current + delta)
+
+
+def monitor_model(device_path: str) -> str:
+    r"""`\\\\?\\DISPLAY#GSM5CEA#…` -> `GSM5CEA`."""
+    parts = device_path.split("#")
+    return parts[1].upper() if len(parts) > 2 else ""
 
 
 def is_virtual_monitor(friendly_name: str, device_path: str = "", description: str = "") -> bool:
@@ -174,19 +186,21 @@ class Win32DdcCiBackend:
         finally:
             self.destroy(count, items)
 
-    def read(self, handle):
+    def read(self, handle, code=0):
+        """`code`: 0 para o caminho normal; outro número lê só esse código VCP."""
         low, value, high = U32(), U32(), U32()
-        if not self.get(handle, low, value, high):
+        if code or not self.get(handle, low, value, high):
             low.value = 0
-            if not self.get_vcp(handle, VCP_BRIGHTNESS, None, value, high):
+            if not self.get_vcp(handle, code or VCP_BRIGHTNESS, None, value, high):
                 raise format_win32_error("GetVCPFeatureAndVCPFeatureReply")
         if high.value <= low.value:
             raise OSError("Faixa de brilho inválida")
         return low.value, value.value, high.value
 
-    def write(self, handle, raw):
-        if not self.set(handle, raw) and not self.set_vcp(handle, VCP_BRIGHTNESS, raw):
-            raise format_win32_error("SetVCPFeature")
+    def write(self, handle, raw, code=0):
+        if code or not self.set(handle, raw):
+            if not self.set_vcp(handle, code or VCP_BRIGHTNESS, raw):
+                raise format_win32_error("SetVCPFeature")
 
 
 class MonitorManager:
@@ -196,6 +210,9 @@ class MonitorManager:
         self._sleep = sleep
         self._friendly_names: dict[str, str] = {}
         self._known_ddc_devices: set[str] = set()
+        self._tried: set[str] = set()
+        # Por monitor: (mínimo, máximo, código). Com isso, mudar o brilho é uma escrita só.
+        self._ranges: dict[tuple[str, int], tuple[int, int, int]] = {}
 
     def _retry(self, operation, enabled):
         try:
@@ -206,42 +223,82 @@ class MonitorManager:
             self._sleep(self.retry_delay)
         return operation()
 
-    def _brightness(self, device, physical, percent):
-        low, raw, high = self.backend.read(physical)
+    def _code(self, path):
+        """Código de brilho obrigatório deste monitor; 0 deixa o Windows e o padrão decidirem."""
+        return BRIGHTNESS_CODES.get(monitor_model(path), 0)
+
+    def _read(self, path, physical):  # `path`: o mesmo texto guardado em `_tried`
+        code = self._code(path)
+        if code:
+            return (*self.backend.read(physical, code), code)
+        try:
+            return (*self.backend.read(physical), 0)
+        except OSError as error:
+            if path in self._tried:  # a busca é lenta: só na primeira vez
+                raise
+            for other in OTHER_BRIGHTNESS_CODES:
+                try:
+                    return (*self.backend.read(physical, other), other)
+                except OSError:
+                    continue
+            raise error
+
+    def _brightness(self, device, key, physical, percent):
+        known = self._ranges.pop(key, None)  # se algo falhar, a próxima tentativa lê de novo
+        if percent is None or known is None:
+            if known is not None and known[2]:
+                low, raw, high = self.backend.read(physical, known[2])
+                code = known[2]
+            else:
+                low, raw, high, code = self._read(key[0], physical)
+        else:
+            low, high, code = known
         self._known_ddc_devices.add(device)
         if percent is None:
             value = clamp_brightness(round(100 * (raw - low) / (high - low)))
         else:
             value = clamp_brightness(percent)
-            self.backend.write(physical, low + round(value * (high - low) / 100))
+            target = low + round(value * (high - low) / 100)
+            if code:
+                self.backend.write(physical, target, code)
+            else:
+                self.backend.write(physical, target)
+        self._ranges[key] = low, high, code
         return value, low, high
+
+    def _controlled_elsewhere(self, path):
+        """True para as telas que não são mudadas por DDC/CI (ver `DisplayManager`)."""
+        return False
 
     def _visit(self, device_name=None, percent=None):
         result = []
         for handle, device, primary, name, path in self.backend.displays():
             if device_name is not None and device_name != device:
                 continue
-            if is_virtual_monitor(name, path):
+            if is_virtual_monitor(name, path) or self._controlled_elsewhere(path):
                 continue
             if name:
                 self._friendly_names[device] = name
-            retry_open = device == device_name or device in self._known_ddc_devices
+            first = (path or device) not in self._tried  # o 1º contato costuma falhar: vale insistir
+            retry_open = first or device == device_name or device in self._known_ddc_devices
             try:
                 with ExitStack() as stack:
                     items = self._retry(
                         lambda: stack.enter_context(self.backend.physical(handle)), retry_open
                     )
-                    for item in items:
+                    for index, item in enumerate(items):
                         description = item.szPhysicalMonitorDescription
                         if is_virtual_monitor(name, path, description):
                             continue
                         if name or description:
                             self._friendly_names[device] = name or description
-                        retry_brightness = percent is not None or device in self._known_ddc_devices
+                        retry_brightness = (first or percent is not None
+                                            or device in self._known_ddc_devices)
+                        key = (path or device, index)
                         physical = item.hPhysicalMonitor
                         try:
                             value, low, high = self._retry(
-                                lambda: self._brightness(device, physical, percent), retry_brightness
+                                lambda: self._brightness(device, key, physical, percent), retry_brightness
                             )
                         except OSError:
                             continue
@@ -249,6 +306,8 @@ class MonitorManager:
                                                   primary, value, low, high, path or device))
             except OSError:
                 continue
+            finally:
+                self._tried.add(path or device)
         return result
 
     def list_monitors(self):

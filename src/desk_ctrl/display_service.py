@@ -33,8 +33,11 @@ from desk_ctrl.monitors_ddcci import (
     P,
     Win32DdcCiBackend,
     clamp_brightness,
+    is_virtual_monitor,
 )
+from desk_ctrl.studio_display import StudioDisplays, is_apple
 from desk_ctrl.win32_common import bind, format_win32_error
+from desk_ctrl.wmi_brightness import InternalPanels, instance_key
 
 # (passo em %, espera em s entre passos) de cada velocidade de transição
 TRANSITIONS = {
@@ -70,8 +73,15 @@ class _AdvancedColorInfo(ct.Structure):
                 ("bits", U32)]  # fmt: skip
 
 
+class _AdvancedColorInfo2(ct.Structure):
+    """Windows 11 24H2: separa HDR de "gerenciar cores automaticamente", que não tem brilho SDR."""
+
+    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("flags", U32), ("encoding", U32),
+                ("bits", U32), ("mode", U32)]  # fmt: skip
+
+
 class FullBackend(Win32DdcCiBackend):
-    """O backend do desk-ctrl com VCP genérico, lista de recursos e brilho SDR."""
+    """O backend do desk-ctrl com VCP genérico, lista de recursos, brilho SDR e telas sem DDC/CI."""
 
     def __init__(self):
         super().__init__()
@@ -85,6 +95,26 @@ class FullBackend(Win32DdcCiBackend):
             user.DisplayConfigSetDeviceInfo, w.LONG, P(DISPLAYCONFIG_DEVICE_INFO_HEADER)
         )
         self.post = bind(user.PostMessageW, w.BOOL, w.HWND, w.UINT, w.WPARAM, w.LPARAM)
+        self.panels = InternalPanels()
+        self.studio = StudioDisplays()
+        self._studio_paths: dict[str, str] = {}  # caminho da tela -> caminho USB
+
+    def special_levels(self, paths: list[str]) -> dict[str, tuple[str, int]]:
+        """Telas que não usam DDC/CI: caminho -> (tipo, brilho em %)."""
+        internal = self.panels.levels()
+        found = {p: ("wmi", internal[k]) for p in paths if (k := instance_key(p)) in internal}
+        if apple := sorted(p for p in paths if is_apple(p) and p not in found):
+            self._studio_paths = dict(zip(apple, self.studio.paths(), strict=False))
+            for path, usb in self._studio_paths.items():
+                with suppress(OSError):  # outro monitor da Apple, ou sem o cabo USB
+                    found[path] = "studio", self.studio.read(usb)
+        return found
+
+    def write_special(self, kind: str, path: str, percent: int) -> None:
+        if kind == "studio":
+            self.studio.write(self._studio_paths[path], percent)
+        else:
+            self.panels.write(path, percent)
 
     def read_vcp(self, handle, code: int) -> tuple[int, int]:
         value, high = U32(), U32()
@@ -133,8 +163,14 @@ class FullBackend(Win32DdcCiBackend):
         target = self._target(device)
         if target is None:
             return None
-        color = self._request(9, _AdvancedColorInfo(), target)
-        if self.device(color.header) or not color.flags & 2:  # bit 1: HDR ligado
+        newer = self._request(15, _AdvancedColorInfo2(), target)
+        if not self.device(newer.header):
+            hdr = newer.mode == 2
+        else:
+            color = self._request(9, _AdvancedColorInfo(), target)
+            # bit 1: cores avançadas ligadas; bit 2: só a gama ampla, sem HDR
+            hdr = not self.device(color.header) and color.flags & 0b110 == 0b010
+        if not hdr:
             return None
         white = self._request(11, _SdrWhiteLevel(), target)
         if self.device(white.header):
@@ -213,33 +249,90 @@ class DisplayManager(MonitorManager):
         super().__init__(backend or FullBackend(), **kwargs)
         self._settings = settings
         self.detected: tuple[MonitorInfo, ...] = ()  # todos, com nome original e ocultos
+        self._special: dict[str, tuple[str, int]] = {}  # telas sem DDC/CI, pelo caminho
 
-    def _sdr_main(self, monitor: MonitorInfo, prefs: MonitorPrefs) -> int | None:
-        return self.backend.read_sdr(monitor.device_name) if prefs.sdr_main else None
+    def _code(self, path: str) -> int:
+        return self._settings().prefs(path).brightness_code or super()._code(path)
+
+    def _controlled_elsewhere(self, path: str) -> bool:
+        return path in self._special
+
+    def _scan(self) -> tuple[MonitorInfo, ...]:
+        """Todos os monitores com algum controle de brilho, seja qual for a tecnologia."""
+        screens = [s for s in self.backend.displays() if not is_virtual_monitor(s[3], s[4])]
+        self._special = self.backend.special_levels([path for *_, path in screens])
+        self._ranges.clear()  # outro monitor pode ter entrado no lugar, ou o código mudou
+        found = super().list_monitors()
+        answered = {m.device_name for m in found}
+        for _handle, device, primary, name, path in screens:
+            if device in answered:
+                continue
+            kind, level = self._special.get(path, ("sdr", None))
+            if level is None:  # sem nenhum controle, mas com HDR ligado: sobra o brilho SDR
+                level = self.backend.read_sdr(device)
+            if level is not None:
+                label = name or ("Tela do notebook" if kind == "wmi" else device)
+                found.append(
+                    MonitorInfo(device, label, primary, level, 0, 100, path or device, kind=kind)
+                )
+        found.sort(key=lambda m: (not m.is_primary, m.friendly_name.casefold(), m.device_name))
+        return tuple(found)
+
+    def _uses_sdr(self, monitor: MonitorInfo) -> bool:
+        """O controle principal deste monitor, agora, é o brilho SDR?"""
+        if monitor.kind == "sdr":
+            return True
+        prefs = self._settings().prefs(monitor.monitor_id)
+        return prefs.sdr_main and self.backend.read_sdr(monitor.device_name) is not None
 
     def _shown(self, monitor: MonitorInfo) -> MonitorInfo:
         prefs = self._settings().prefs(monitor.monitor_id)
-        sdr = self._sdr_main(monitor, prefs)
-        value = from_hardware(monitor.brightness, prefs) if sdr is None else sdr
-        return replace(monitor, friendly_name=prefs.name or monitor.friendly_name, brightness=value)
+        sdr = self.backend.read_sdr(monitor.device_name)
+        value = from_hardware(monitor.brightness, prefs)
+        if sdr is not None and (prefs.sdr_main or monitor.kind == "sdr"):
+            value, sdr = sdr, None  # um controle só: o principal já é o SDR
+        return replace(
+            monitor, friendly_name=prefs.name or monitor.friendly_name, brightness=value, sdr=sdr
+        )
 
     def list_monitors(self):
         settings = self._settings()
-        self.detected = tuple(super().list_monitors())
+        self.detected = self._scan()
         visible = [m for m in self.detected if not settings.prefs(m.monitor_id).hidden]
         visible.sort(key=lambda m: settings.prefs(m.monitor_id).order)  # estável: empate = original
         return [self._shown(m) for m in visible]
 
+    def quick_update(self, monitors) -> tuple[MonitorInfo, ...] | None:
+        """Relê só o que o Windows responde na hora; None se for preciso procurar tudo de novo."""
+        settings = self._settings()
+        if any(m.kind == "sdr" or settings.prefs(m.monitor_id).sdr_main for m in monitors):
+            return None
+        special = {}
+        if any(m.kind != "ddc" for m in monitors):  # teclas de brilho do notebook
+            special = self.backend.special_levels([m.monitor_id for m in monitors])
+        updated = []
+        for m in monitors:
+            level = m.brightness
+            if m.monitor_id in special:
+                level = from_hardware(special[m.monitor_id][1], settings.prefs(m.monitor_id))
+            updated.append(
+                replace(m, brightness=level, sdr=self.backend.read_sdr(m.device_name))
+            )
+        return tuple(updated)
+
     def _find(self, device_name: str) -> MonitorInfo | None:
         if not self.detected:
-            self.detected = tuple(super().list_monitors())
+            self.detected = self._scan()
         return next((m for m in self.detected if m.device_name == device_name), None)
 
     def set_monitor_brightness(self, device_name: str, percent: int) -> int:
         monitor = self._find(device_name)
         prefs = self._settings().prefs(monitor.monitor_id) if monitor else MonitorPrefs()
-        if monitor is not None and self._sdr_main(monitor, prefs) is not None:
+        if monitor is not None and self._uses_sdr(monitor):
             self.backend.write_sdr(device_name, percent)
+        elif monitor is not None and monitor.kind != "ddc":
+            level = to_hardware(percent, prefs)
+            self.backend.write_special(monitor.kind, monitor.monitor_id, level)
         else:
             super().set_monitor_brightness(device_name, to_hardware(percent, prefs))
         return clamp_brightness(percent)
@@ -248,7 +341,7 @@ class DisplayManager(MonitorManager):
         applied = {}
         settings = self._settings()
         if not self.detected:
-            self.detected = tuple(super().list_monitors())
+            self.detected = self._scan()
         for monitor in self.detected:
             if settings.prefs(monitor.monitor_id).hidden:
                 continue
@@ -296,7 +389,7 @@ class DisplayManager(MonitorManager):
 DISPLAY_ACTIONS = frozenset({
     "refresh_monitors", "set_monitor_brightness", "set_all_brightness", "step_monitor_brightness",
     "step_all_brightness", "set_levels", "set_feature", "step_feature", "refresh_features",
-    "screens_off", "detect_capabilities", "restore_known",
+    "screens_off", "detect_capabilities", "restore_known", "set_sdr", "refresh_levels",
 })  # fmt: skip
 
 
@@ -331,6 +424,8 @@ class DisplayService(DeskCtrlService):
             code, value = action.value
             self.manager.write_feature(action.device_name, code, value)
             self._store_feature(action.device_name, code, value)
+        elif kind == "refresh_levels":
+            self._refresh_levels()
         elif kind == "step_feature":
             self._step_feature(action)
         elif kind == "restore_known":
@@ -348,6 +443,10 @@ class DisplayService(DeskCtrlService):
             super()._execute(action)
 
     def _execute_display(self, action) -> bool:
+        if action.kind == "set_sdr":
+            self.manager.write_feature(action.device_name, SDR_LEVEL, action.value)
+            self._store_feature(action.device_name, SDR_LEVEL, action.value)
+            return True
         if action.kind != "set_levels":
             return False
         levels, speed = action.value
@@ -375,6 +474,22 @@ class DisplayService(DeskCtrlService):
                 for f in self.state.features
             )
         )
+        if code == SDR_LEVEL:  # o mesmo valor aparece no painel
+            self._update(
+                monitors=tuple(
+                    m if m.device_name != device
+                    else replace(m, brightness=value) if m.sdr is None
+                    else replace(m, sdr=value)
+                    for m in self.state.monitors
+                )
+            )  # fmt: skip
+
+    def _refresh_levels(self) -> None:
+        monitors = self.manager.quick_update(self.state.monitors)
+        if monitors is None:
+            monitors = tuple(self.manager.list_monitors())
+        if not self._brightness_actions_pending:  # pedido novo a caminho: a leitura já é velha
+            self._update(monitors=monitors)
 
     def _targets(self, device: str | None) -> list[str]:
         return [m.device_name for m in self.state.monitors if device in (None, m.device_name)]
@@ -422,7 +537,7 @@ class DisplayService(DeskCtrlService):
                 nxt = min(target, now + step) if target > now else max(target, now - step)
                 if nxt != now:
                     try:
-                        self.manager.set_monitor_brightness(device, nxt)
+                        self._set_monitor_brightness(device, nxt)
                     except OSError as exc:
                         errors.append(str(exc))
                         nxt = target

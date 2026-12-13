@@ -226,11 +226,60 @@ class TestFlyout(unittest.TestCase):
         slider.setValue(82)
         self.host.refresh_state()
         self.assertEqual((slider.value(), label.text()), (82, "82%"))
-        self.service.submit.assert_not_called()
+        # o primeiro valor sai na hora; o último, ao soltar, sem esperar o intervalo
+        self.service.submit.assert_called_once_with(MenuAction("set_monitor_brightness", 80, "lg"))
         slider.setSliderDown(False)
-        self.service.submit.assert_called_once_with(MenuAction("set_monitor_brightness", 82, "lg"))
+        self.service.submit.assert_called_with(MenuAction("set_monitor_brightness", 82, "lg"))
         self.wait_for_debounce()
-        self.assertEqual(self.service.submit.call_count, 1)
+        self.assertEqual(self.service.submit.call_count, 2)
+
+    def test_interval_sends_while_moving_instead_of_waiting_for_a_pause(self):
+        slider, _ = self.flyout._sliders["lg"]
+        self.flyout.set_update_interval(60)
+        loop, values = QEventLoop(), iter(range(1, 41))
+        timer = QTimer(interval=10)
+
+        def move():
+            value = next(values, None)
+            loop.quit() if value is None else slider.setValue(value)
+
+        timer.timeout.connect(move)
+        timer.start()
+        loop.exec()  # uns 400 ms sem nunca parar mais que 10 ms
+        sent = [c.args[0].value for c in self.service.submit.call_args_list]
+        self.assertEqual(sent[0], 1)
+        self.assertTrue(4 <= len(sent) <= 12, sent)
+        self.wait_for_debounce()
+        self.assertEqual(self.service.submit.call_args.args[0].value, 40)
+
+    def test_wheel_works_on_the_whole_row_and_adds_small_turns(self):
+        slider, label = self.flyout._sliders["lg"]
+        row = self.flyout._monitor_rows[0][0]
+        self.wheel(row, 120)
+        self.assertEqual(slider.value(), 79)
+        for _ in range(3):
+            self.wheel(row, 30)
+        self.assertEqual(slider.value(), 79)  # roda livre: ainda não deu um dente
+        self.wheel(row, 30)
+        self.assertEqual(label.text(), "84%")
+        self.wheel(row, -240)
+        self.assertEqual(slider.value(), 74)
+
+    def test_sdr_control_appears_only_with_hdr_on(self):
+        self.assertEqual(self.flyout._sdr_rows, {})
+        hdr = (replace(MONITORS[0], sdr=40), MONITORS[1])
+        self.flyout.apply_state(replace(STATE, monitors=hdr))
+        row = self.flyout._sdr_rows["lg"]
+        self.assertEqual((row.slider.value(), row.percent.text()), (40, "40%"))
+        self.service.submit.reset_mock()
+        self.flyout.link.click()  # vincular junta os brilhos, não o SDR
+        self.assertFalse(row.isHidden())
+        self.service.submit.reset_mock()
+        self.flyout._brightness_timer.stop()
+        self.wheel(row, 120)
+        self.service.submit.assert_called_once_with(MenuAction("set_sdr", 45, "lg"))
+        self.flyout.apply_state(STATE)
+        self.assertEqual(self.flyout._sdr_rows, {})
 
 
     def test_wheel_coalesces_and_clamps(self):
@@ -240,9 +289,10 @@ class TestFlyout(unittest.TestCase):
         self.wheel(slider, 120)
         self.host.refresh_state()
         self.assertEqual(label.text(), "79%")
-        self.service.submit.assert_not_called()
+        self.assertEqual(self.service.submit.call_count, 1)
         self.wait_for_debounce()
-        self.service.submit.assert_called_once_with(MenuAction("set_monitor_brightness", 79, "lg"))
+        self.assertEqual(self.service.submit.call_count, 2)
+        self.service.submit.assert_called_with(MenuAction("set_monitor_brightness", 79, "lg"))
         slider.setValue(98)
         self.wheel(slider, 120)
         self.assertEqual(label.text(), "100%")
@@ -258,17 +308,17 @@ class TestFlyout(unittest.TestCase):
         self.wheel(second, 120)
         self.flyout.link.click()
         self.assertEqual((first.value(), second.value()), (74, 74))
-        self.service.submit.assert_called_once_with(MenuAction("set_all_brightness", 74))
-        self.assertFalse(self.flyout._brightness_timer.isActive())
+        self.assertEqual([c.args[0] for c in self.service.submit.call_args_list],
+                         [MenuAction("set_monitor_brightness", 61, "samsung"),
+                          MenuAction("set_all_brightness", 74)])
         self.wheel(first, -120)
         self.wheel(first, -120)
         self.host.refresh_state()
         self.assertEqual((first.value(), second.value(), second_label.text()), (64, 64, "64%"))
         self.flyout.link.click()
         self.assertEqual(self.service.submit.call_args.args, (MenuAction("set_all_brightness", 64),))
-        self.assertFalse(self.flyout._brightness_timer.isActive())
         self.wait_for_debounce()
-        self.assertEqual(self.service.submit.call_count, 2)
+        self.assertEqual(self.service.submit.call_count, 3)
 
     def test_linked_monitors_become_one_control(self):
         resized = []
@@ -371,7 +421,9 @@ class TestFlyout(unittest.TestCase):
                     expected_writes = [("all", 74)]
                     if linked_edit:
                         expected_writes.append(("all", 69))
-                    self.assertEqual(writes, expected_writes + [("lg", 90)])
+                    # com a fila cheia, o 74 pode ser pulado: o 69 já veio por cima
+                    wanted = expected_writes + [("lg", 90)]
+                    self.assertIn(writes, (wanted, wanted[-2:]))
                 finally:
                     service.stop()
                     flyout.deleteLater()
@@ -461,7 +513,7 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(self.flyout._status.isHidden())
         labels = [label.text() for label in self.flyout.findChildren(QLabel)]
         self.assertIn("Nenhuma bateria detectada", labels)
-        self.assertIn("Nenhum monitor DDC/CI detectado", labels)
+        self.assertIn("Nenhum monitor com controle de brilho", labels)
         self.flyout.apply_state(AppState(has_rgb_snapshot=True))
         self.assertTrue(modes[1].isEnabled())
 
@@ -716,7 +768,7 @@ class TestFlyout(unittest.TestCase):
                     if finish_write.wait(3):
                         if write_fails:
                             raise OSError("DDC write failed")
-                        monitors = (replace(MONITORS[0], brightness=value - 1), MONITORS[1])
+                        monitors = (replace(MONITORS[0], brightness=value), MONITORS[1])
 
                 batteries = Mock(refresh_on_demand=Mock(side_effect=refresh),
                                  current_readings=Mock(return_value=()))
@@ -740,7 +792,7 @@ class TestFlyout(unittest.TestCase):
                     slider.setSliderDown(True)
                     slider.setValue(82)
                     slider.setSliderDown(False)
-                    self.assertIsNone(host.flyout._pending_action)
+                    self.assertFalse(host.flyout._pending)
                     self.assertTrue(service.state.applying_brightness)
 
                     finish_refresh.set()
@@ -753,7 +805,7 @@ class TestFlyout(unittest.TestCase):
                     finish_write.set()
                     self.assertTrue(settled.wait(2))
                     self.qt.processEvents()
-                    final = 74 if write_fails else 81
+                    final = 74 if write_fails else 82
                     self.assertEqual((slider.value(), label.text()), (final, f"{final}%"))
                     self.assertEqual(service.state.status_message, "DDC write failed" if write_fails else "")
                 finally:

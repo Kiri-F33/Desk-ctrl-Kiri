@@ -11,7 +11,7 @@ import sys
 import threading
 
 from .battery_common import BatteryManager
-from .monitors_ddcci import MonitorManager, step_brightness
+from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
 from .rgb_aura import AuraController, AutoRgb
 from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_PRESETS, RgbController
 from .tray import AppState, MenuAction
@@ -23,8 +23,18 @@ APP_USER_MODEL_ID = "DeskCtrl.Tray"
 
 BRIGHTNESS_WRITE_ACTIONS = frozenset({
     "set_monitor_brightness", "set_all_brightness",
-    "step_monitor_brightness", "step_all_brightness", "set_levels",
+    "step_monitor_brightness", "step_all_brightness", "set_levels", "set_sdr",
 })
+
+
+def _covers(later, action, device):
+    """`later` deixa sem efeito o que `action` faria no monitor `device`?"""
+    if action.kind == "set_sdr" or later.kind == "set_sdr":
+        return later.kind == action.kind and later.device_name == device
+    if later.kind == "set_levels":
+        return device in later.value[0]
+    return (later.kind == "set_all_brightness"
+            or (later.kind == "set_monitor_brightness" and later.device_name == device))
 
 
 class DeskCtrlService:
@@ -39,6 +49,7 @@ class DeskCtrlService:
         self._closing = threading.Event()
         self._battery_refresh_active = 0
         self._brightness_actions_pending = 0
+        self._applied = {}  # brilho gravado na ação atual, por monitor
         self.worker = threading.Thread(target=self._run, name="desk-ctrl-io", daemon=True)
 
     @property
@@ -143,11 +154,16 @@ class DeskCtrlService:
                              rgb_blocked=self._rgb_blocked())
             return
 
+        done = False
+        self._applied = {}
         try:
-            if kind == "set_monitor_brightness":
+            if self._superseded(action):
+                pass
+            elif kind == "set_monitor_brightness":
                 self._set_monitor_brightness(action.device_name, action.value)
             elif kind == "set_all_brightness":
                 applied = self.manager.set_all_brightness(action.value)
+                self._applied = dict.fromkeys(applied, clamp_brightness(action.value))
                 missing = [m.friendly_name for m in self.state.monitors if m.device_name not in applied]
                 if missing:
                     raise OSError(f"Monitor indisponível: {', '.join(missing)}")
@@ -167,10 +183,19 @@ class DeskCtrlService:
                     raise OSError(", ".join(errors))
             elif kind != "refresh_monitors" and not self._execute_display(action):
                 raise ValueError(kind)
+            done = True
         finally:
             monitors = None
             try:
-                monitors = tuple(self.manager.list_monitors())
+                # Depois de gravar, o valor já é conhecido. Reler custa uns 60 ms por monitor, e
+                # muitos ainda respondem o brilho antigo: o controle pularia para trás.
+                if not done or kind not in BRIGHTNESS_WRITE_ACTIONS or not self.state.monitors:
+                    monitors = tuple(self.manager.list_monitors())
+                else:
+                    monitors = tuple(
+                        replace(m, brightness=self._applied.get(m.device_name, m.brightness))
+                        for m in self.state.monitors
+                    )
             finally:
                 with self._lock:
                     if kind in BRIGHTNESS_WRITE_ACTIONS and self._brightness_actions_pending > 0:
@@ -186,9 +211,24 @@ class DeskCtrlService:
         """Ações extras de brilho (ver `display_service`); True se tratou a ação."""
         return False
 
+    def _superseded(self, action):
+        """Já há um pedido mais novo na fila para os mesmos monitores: este nem precisa sair."""
+        if action.kind not in BRIGHTNESS_WRITE_ACTIONS or action.kind.startswith("step_"):
+            return False
+        if action.kind == "set_all_brightness":
+            devices = [m.device_name for m in self.state.monitors]
+        elif action.kind == "set_levels":
+            devices = list(action.value[0])
+        else:
+            devices = [action.device_name]
+        with self._queue.mutex:
+            later = [a for a in self._queue.queue if a and a.kind in BRIGHTNESS_WRITE_ACTIONS]
+        return bool(devices) and all(any(_covers(a, action, d) for a in later) for d in devices)
+
     def _set_monitor_brightness(self, device_name, value):
         try:
             self.manager.set_monitor_brightness(device_name, value)
+            self._applied[device_name] = clamp_brightness(value)
         except OSError as error:
             if device_name:
                 message = str(error)

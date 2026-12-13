@@ -555,7 +555,7 @@ def test_nenhuma_leitura_de_hardware_na_thread_da_interface(make_app):
     assert wait_for(lambda: len(app.controller._icons) == 3)
     app.service.submit(MenuAction("set_all_brightness", 50))
     app.service.submit(MenuAction("refresh_batteries"))
-    assert wait_for(lambda: len(app.manager.threads) >= 3 and len(app.base.threads) >= 2)
+    assert wait_for(lambda: len(app.manager.threads) >= 2 and len(app.base.threads) >= 2)
     app.host.show_panel()
     app.host._poll_batteries()
     QTest.qWait(100)

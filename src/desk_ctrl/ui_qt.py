@@ -18,6 +18,7 @@ from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
 from .taskbar import Rect
 from .taskbar_focus import CLOSE_FOREGROUND, CLOSE_TOGGLE, POLL_MS as INPUT_POLL_MS, BarKeeper, default_focus
 from .tray import AppState, MenuAction
+from .wheel import WheelSteps
 from .windows_integration import SINGLE_INSTANCE_NAME
 
 CARD_WIDTH = 280
@@ -447,12 +448,46 @@ class ColorBar(QWidget):
 
 
 class WheelSlider(QSlider):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._wheel = WheelSteps()
+
     def wheelEvent(self, event):
-        delta = event.angleDelta().y() or event.angleDelta().x()
-        if delta:
+        steps = self._wheel.add(event.angleDelta().y() or event.angleDelta().x())
+        if steps:
             step = getattr(self.window(), "scroll_step", self.singleStep())
-            self.setValue(self.value() + (step if delta > 0 else -step))
+            self.setValue(self.value() + steps * step)
         event.accept()
+
+
+class LevelRow(QWidget):
+    """Nome, valor e controle de um brilho; a roda vale na linha toda, não só no trilho."""
+
+    def __init__(self, name, label=None):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        header = QHBoxLayout()
+        self.name = _ElidedLabel(name)
+        header.addWidget(self.name, 1)
+        self.percent = QLabel(objectName="secondary")
+        header.addWidget(self.percent)
+        column.addLayout(header)
+        self.slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=label or name)
+        self.slider.setRange(0, 100)
+        self.slider.setSingleStep(5)
+        self.slider.setPageStep(10)
+        self.slider.setFixedHeight(18)
+        column.addWidget(self.slider)
+
+    def wheelEvent(self, event):
+        self.slider.wheelEvent(event)
+
+    def show_value(self, value):
+        with QSignalBlocker(self.slider):
+            self.slider.setValue(value)
+        self.percent.setText(f"{self.slider.value()}%")
 
 
 def _as_rect(rect) -> Rect:
@@ -475,12 +510,12 @@ class DeskCtrlFlyout(QWidget):
         self.setFixedWidth(CARD_WIDTH)
         self.last_hidden_at = float("-inf")
         self._submit = submit
-        self._pending_action = None
+        self._pending = {}  # brilho escolhido e ainda não enviado: (tipo, monitor) -> ação
         self._brightness_timer = QTimer(self)
         self._brightness_timer.setSingleShot(True)
         self._brightness_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._brightness_timer.setInterval(DEBOUNCE_MS)
-        self._brightness_timer.timeout.connect(self._flush_brightness)
+        self._brightness_timer.timeout.connect(self._send_interval)
         self._charge_timer = QTimer(self, interval=33)
         self._charge_timer.timeout.connect(self._advance_charge)
         self._open_refresh_timer = QTimer(self, interval=OPEN_REFRESH_MS)
@@ -499,6 +534,7 @@ class DeskCtrlFlyout(QWidget):
         self._battery_pills = []
         self._charging_pills = []
         self._sliders = {}
+        self._sdr_rows = {}
         self._monitor_rows = []  # (linha, rótulo do nome, nome)
         self._rgb_off = False
 
@@ -681,6 +717,7 @@ class DeskCtrlFlyout(QWidget):
         self._monitor_keys = keys
         _clear_widgets(self._monitors)
         self._sliders.clear()
+        self._sdr_rows.clear()
         self._monitor_rows.clear()
         can_link = len(monitors) >= 2
         self.link.setVisible(can_link)
@@ -689,33 +726,30 @@ class DeskCtrlFlyout(QWidget):
             self.link.setChecked(False)
         if not monitors:
             placeholder = QLabel("Procurando monitores…" if self._finding[0]
-                                 else "Nenhum monitor DDC/CI detectado", objectName="secondary")
+                                 else "Nenhum monitor com controle de brilho", objectName="secondary")
             self._monitors.addWidget(placeholder)
             placeholder.show()
         for monitor in monitors:
             device = monitor.device_name
-            widget = QWidget()
-            row = QVBoxLayout(widget)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(0)
-            header = QHBoxLayout()
-            name = _ElidedLabel(monitor.friendly_name)
-            header.addWidget(name, 1)
-            percent = QLabel(objectName="secondary")
-            header.addWidget(percent)
-            row.addLayout(header)
-            slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=monitor.friendly_name)
-            slider.setRange(0, 100)
-            slider.setSingleStep(5)
-            slider.setPageStep(10)
-            slider.setFixedHeight(18)
-            slider.valueChanged.connect(lambda value, name=device: self._brightness_changed(name, value))
-            slider.sliderReleased.connect(self._flush_brightness)
-            row.addWidget(slider)
-            self._monitors.addWidget(widget)
-            widget.show()
-            self._sliders[device] = slider, percent
-            self._monitor_rows.append((widget, name, monitor.friendly_name))
+            row = LevelRow(monitor.friendly_name)
+            row.slider.valueChanged.connect(
+                lambda value, name=device: self._brightness_changed(name, value))
+            row.slider.sliderReleased.connect(self._flush_brightness)
+            self._monitors.addWidget(row)
+            row.show()
+            self._sliders[device] = row.slider, row.percent
+            self._monitor_rows.append((row, row.name, monitor.friendly_name))
+            if monitor.sdr is not None:
+                several = len(monitors) > 1
+                name = f"SDR · {monitor.friendly_name}" if several else "Brilho SDR"
+                row = LevelRow(name, f"Brilho SDR de {monitor.friendly_name}")
+                row.setToolTip("Brilho do que não é HDR, com o HDR do Windows ligado")
+                row.slider.valueChanged.connect(
+                    lambda value, name=device: self._sdr_changed(name, value))
+                row.slider.sliderReleased.connect(self._flush_brightness)
+                self._monitors.addWidget(row)
+                row.show()
+                self._sdr_rows[device] = row
         self._show_linked_rows()
 
     def _show_linked_rows(self):
@@ -754,16 +788,11 @@ class DeskCtrlFlyout(QWidget):
             first_slider, _ = next(iter(self._sliders.values()))
             target = first_slider.value()
             differs = any(slider.value() != target for slider, _ in self._sliders.values())
-            action = MenuAction("set_all_brightness", target)
             self._show_linked_brightness(target)
-            if self._pending_action == action:
-                self._flush_brightness()
-            else:
-                had_pending_action = self._pending_action is not None
-                self._brightness_timer.stop()
-                self._pending_action = None
-                if differs or had_pending_action:
-                    self._submit(action)
+            had_pending_action = bool(self._pending)
+            self._pending = {k: a for k, a in self._pending.items() if a.kind == "set_sdr"}
+            if differs or had_pending_action:
+                self._submit(MenuAction("set_all_brightness", target))
         elif not checked:
             self._flush_brightness()
 
@@ -774,19 +803,35 @@ class DeskCtrlFlyout(QWidget):
         else:
             self._set_brightness_display(device, value)
             action = MenuAction("set_monitor_brightness", value, device)
-        if self._pending_action and self._pending_action.device_name != action.device_name:
+        self._queue_level(action)
+
+    def _sdr_changed(self, device, value):
+        self._sdr_rows[device].show_value(value)
+        self._queue_level(MenuAction("set_sdr", value, device))
+
+    def _queue_level(self, action):
+        """O primeiro valor sai na hora; os seguintes, um por intervalo; o último sempre sai."""
+        self._pending[action.kind, action.device_name] = action
+        if not self._brightness_timer.isActive():
+            self._send_interval()
+
+    def _send_interval(self):
+        if self._pending:
+            self._brightness_timer.start()
             self._flush_brightness()
-        self._pending_action = action
-        self._brightness_timer.start()
 
     def _flush_brightness(self):
-        if self._pending_action is not None:
-            self._brightness_timer.stop()
-            action, self._pending_action = self._pending_action, None
+        pending, self._pending = self._pending, {}
+        for action in pending.values():
             self._submit(action)
 
+    def _editing(self):
+        sliders = [slider for slider, _ in self._sliders.values()]
+        sliders += [row.slider for row in self._sdr_rows.values()]
+        return any(slider.isSliderDown() for slider in sliders)
+
     def apply_state(self, state: AppState):
-        dragging = any(s.isSliderDown() for s, _ in self._sliders.values())
+        dragging = self._editing()
         finding = (state.finding_monitors, state.finding_batteries)
         # Arrastando, nada muda de tamanho: o controle sairia de baixo do mouse.
         if not dragging and (
@@ -795,9 +840,9 @@ class DeskCtrlFlyout(QWidget):
             self._finding = (self._finding[0], finding[1])
             self._update_batteries(state.batteries)
         # Keep active controls alive and ignore stale readings while editing.
-        if (not state.applying_brightness and self._pending_action is None
+        if (not state.applying_brightness and not self._pending
                 and not dragging):
-            keys = tuple((m.device_name, m.friendly_name) for m in state.monitors)
+            keys = tuple((m.device_name, m.friendly_name, m.sdr is None) for m in state.monitors)
             if self._monitor_keys != keys or self._finding[0] != finding[0]:
                 self._finding = (finding[0], self._finding[1])
                 self._rebuild_monitors(state.monitors, keys)
@@ -805,6 +850,8 @@ class DeskCtrlFlyout(QWidget):
                 self._set_link_visual(False)
             for monitor in state.monitors:
                 self._set_brightness_display(monitor.device_name, monitor.brightness)
+                if monitor.sdr is not None:
+                    self._sdr_rows[monitor.device_name].show_value(monitor.sdr)
         busy = state.refreshing_batteries
         _set_style_property(self._refresh_btn, "busy", busy)
         self._refresh_btn.setText("…" if busy else "↻")
@@ -909,6 +956,7 @@ class DeskCtrlFlyout(QWidget):
         reason, self._close_reason = self._close_reason, None
         self._keeper.closed(reason)
         self._flush_brightness()
+        self._brightness_timer.stop()
         self.last_hidden_at = monotonic()
         super().hideEvent(event)
 

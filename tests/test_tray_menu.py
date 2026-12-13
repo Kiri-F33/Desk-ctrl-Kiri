@@ -64,7 +64,7 @@ class TrayTests(unittest.TestCase):
 
 
     def test_brightness_pending_survives_read_failure_until_last_write_and_clears_on_stop(self):
-        manager = Mock()
+        manager = Mock(set_all_brightness=Mock(return_value={"a": 80, "b": 80}))
         manager.list_monitors.side_effect = [OSError("DDC unavailable"), MONITORS]
         service = DeskCtrlService(manager, Mock(), Mock())
         service.submit(MenuAction("step_monitor_brightness", 10, "a"))
@@ -147,9 +147,11 @@ class TrayTests(unittest.TestCase):
         self.assertEqual([c.args for c in manager.set_monitor_brightness.call_args_list],
                          [("a", 84), ("b", 66)])
         self.assertEqual(results[5][1].status_message, "busy")
+        manager.list_monitors.assert_called_once()  # gravar não obriga a reler
+        stepped = (replace(MONITORS[0], brightness=84), replace(MONITORS[1], brightness=66))
         self.assertEqual([state.refreshing_batteries for _, state in results],
                          [False, True, False, False, False, False, False])
-        self.assertEqual(service.state, AppState(MONITORS, True, "Azul", can_restore_rgb=True,
+        self.assertEqual(service.state, AppState(stepped, True, "Azul", can_restore_rgb=True,
                                                 rgb_mode="static"))
         batteries.start.assert_called_once()
         batteries.stop.assert_called_once()

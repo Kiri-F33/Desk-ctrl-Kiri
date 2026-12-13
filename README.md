@@ -34,7 +34,9 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 | Dispositivo | Como funciona |
 | --- | --- |
 | Monitores externos | DDC/CI, o controle pelo cabo de vídeo. Se o monitor não aparecer, ligue o DDC/CI no menu dele. |
-| Tela de notebook | Ainda não tem suporte. |
+| Brilho SDR | Com o HDR do Windows ligado, o painel ganha um controle a mais. |
+| Tela de notebook (em teste) | Pelo Windows (WMI). Feito sem um notebook para testar: conte como foi. |
+| Apple Studio Display (em teste) | Pelo cabo USB. Também falta testar num de verdade. |
 | Aparelhos Bluetooth | Quando o Windows informa a bateria. |
 | MCHOSE V9 PRO | Receptor 2,4 GHz `291D:385D` |
 | Attack Shark X11 | Receptor 2,4 GHz `1D57:FA60` |

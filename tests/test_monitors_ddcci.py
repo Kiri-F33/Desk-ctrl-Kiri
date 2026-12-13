@@ -66,7 +66,35 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([(m.device_name, m.brightness) for m in result], [("b", 40), ("a", 40)])
         self.assertEqual(self.b.open.call_count, 4)
         self.assertEqual(self.b.destroy.call_count, 4)
-        self.assertEqual([c.args[:2] for c in self.b.get_vcp.call_args_list], [(1, 16), (2, 16), (6, 16)])
+        # o que não responde é tentado com os outros códigos, duas vezes, só na primeira busca
+        asked = [c.args[:2] for c in self.b.get_vcp.call_args_list]
+        self.assertEqual(asked, [(1, 16), (2, 16)] + [(6, 16), (6, 19), (6, 107)] * 2)
+        self.b.get_vcp.reset_mock()
+        self.manager.list_monitors()
+        asked = [c.args[:2] for c in self.b.get_vcp.call_args_list]
+        self.assertEqual(asked, [(1, 16), (2, 16), (6, 16)])
+
+    def test_known_monitor_is_written_without_reading_again(self):
+        self.manager.list_monitors()
+        self.b.read = Mock()
+        for value in (10, 50):
+            self.manager.set_monitor_brightness("a", value)
+        self.b.read.assert_not_called()
+        self.assertEqual([c.args for c in self.b.set_vcp.call_args_list], [(1, 16, 20), (1, 16, 100)])
+
+    def test_model_and_fallback_brightness_codes(self):
+        path = r"\\?\DISPLAY#FUS087C#5&1&0&UID1#{x}"
+        self.assertEqual(d.monitor_model(path), "FUS087C")
+        self.b.displays.return_value = [(1, "a", True, "Fujitsu", path), (2, "b", False, "Velho", "")]
+
+        def read(handle, code, kind, value, high):
+            value.value, high.value = 30, 60
+            return (handle, code) in ((1, 0x10), (1, 0x6B), (2, 0x13))
+
+        self.b.get_vcp.side_effect = read
+        self.assertEqual([m.brightness for m in self.manager.list_monitors()], [50, 50])
+        self.manager.set_all_brightness(100)
+        self.assertEqual([c.args for c in self.b.set_vcp.call_args_list], [(1, 0x6B, 60), (2, 0x13, 60)])
 
     def test_write(self):
         self.assertEqual(self.manager.set_monitor_brightness("a", 120), 100)
@@ -96,15 +124,16 @@ class MonitorTests(unittest.TestCase):
         self.manager.set_monitor_brightness("a", 65)
         original_read = self.b.read
 
-        def read(handle):
+        def read(handle, code=0):
             if handle == 1 and self.b.read.call_count == 1:
                 raise OSError("DDC busy")
-            return original_read(handle)
+            return original_read(handle, code)
 
         self.b.read = Mock(side_effect=read)
         self.assertEqual([m.device_name for m in self.manager.list_monitors()], ["b", "a"])
-        self.assertEqual(self.b.read.call_args_list, [call(1), call(1), call(2), call(6)])
-        self.sleep.assert_called_once_with(0.1)
+        self.assertEqual(self.b.read.call_args_list,
+                         [call(1), call(1), call(2)] + [call(6), call(6, 19), call(6, 107)] * 2)
+        self.assertEqual(self.sleep.call_count, 2)
 
     def test_persistent_write_uses_best_available_monitor_label(self):
         for name, description, expected in (("Samsung", "", "Samsung"),

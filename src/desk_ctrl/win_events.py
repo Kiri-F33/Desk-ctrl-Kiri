@@ -15,6 +15,8 @@ from PySide6.QtCore import QKeyCombination, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QKeySequence
 from PySide6.QtWidgets import QWidget
 
+from desk_ctrl.wheel import WheelSteps
+
 WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_HOTKEY = 0x007E, 0x0218, 0x0312
 WM_WTSSESSION_CHANGE, WTS_LOCK, WTS_UNLOCK = 0x02B1, 7, 8
 PBT_RESUME = (7, 18)  # RESUMESUSPEND, RESUMEAUTOMATIC
@@ -261,11 +263,12 @@ class TrayWheel(QObject):
     uma olhada na posição do cursor, quatro vezes por segundo.
     """
 
-    scrolled = Signal(int)  # +1 para cima, -1 para baixo
+    scrolled = Signal(int)  # dentes da roda: positivo para cima
 
     def __init__(self, hover: Callable[[], bool]) -> None:
         super().__init__()
         self._hover = hover
+        self._steps = WheelSteps()
         self._hook = None
         self._timer = QTimer(self)
         self._timer.setInterval(250)
@@ -303,8 +306,8 @@ class TrayWheel(QObject):
     def _on_mouse(self, code: int, kind: int, data: int) -> int:
         if code == 0 and kind == WM_MOUSEWHEEL and self._hover():
             delta = ct.c_short(_MouseData.from_address(data).mouseData >> 16).value
-            if delta:
-                self.scrolled.emit(1 if delta > 0 else -1)
+            if steps := self._steps.add(delta):
+                self.scrolled.emit(steps)
         return self._user32.CallNextHookEx(None, code, kind, data)
 
 

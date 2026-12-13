@@ -319,9 +319,9 @@ class UnifiedApp(QObject):
         self.automation.turn_off()
 
     @Slot(int)
-    def _on_scroll(self, direction: int) -> None:
+    def _on_scroll(self, steps: int) -> None:
         if self.display.scroll_enabled:
-            self.automation.scroll(direction)
+            self.automation.scroll(steps)
 
     @Slot(str, int)
     def _show_overlay(self, text: str, value: int) -> None:
@@ -425,8 +425,9 @@ class UnifiedApp(QObject):
     def show_panel(self, anchor: QRect | None = None) -> None:
         was_visible = self.flyout.isVisible()
         if not was_visible:
-            if self.display.check_on_open:
-                self.service.submit(MenuAction("refresh_monitors"))
+            # Reler por DDC/CI é lento e fica por escolha; HDR e notebook respondem na hora.
+            reread = "refresh_monitors" if self.display.check_on_open else "refresh_levels"
+            self.service.submit(MenuAction(reread))
             self._config = self._config_provider()  # apelidos editados fora entram ao abrir
             self.refresh_state()
             self.position_panel(anchor)

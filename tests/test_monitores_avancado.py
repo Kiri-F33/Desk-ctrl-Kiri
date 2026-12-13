@@ -51,6 +51,8 @@ class Backend:
             self.vcp[screen, 0x12] = [50, 100]
             self.vcp[screen, 0xD6] = [1, 5]
         self.sdr = {}
+        self.special = {}
+        self.reads = 0
         self.off = 0
         self.writes = []
 
@@ -62,12 +64,22 @@ class Backend:
     def physical(self, handle):
         yield [SimpleNamespace(hPhysicalMonitor=handle, szPhysicalMonitorDescription="")]
 
-    def read(self, handle):
-        return 0, self.vcp[handle, 0x10][0], 100
+    def special_levels(self, paths):
+        return {p: v for p, v in self.special.items() if p in paths}
 
-    def write(self, handle, raw):
+    def write_special(self, kind, path, percent):
+        self.writes.append((path, percent))
+        self.special[path] = kind, percent
+
+    def read(self, handle, code=0x10):
+        self.reads += 1
+        if (handle, code) not in self.vcp:
+            raise OSError("sem suporte")
+        return 0, self.vcp[handle, code][0], 100
+
+    def write(self, handle, raw, code=0x10):
         self.writes.append((handle, raw))
-        self.vcp[handle, 0x10][0] = raw
+        self.vcp[handle, code][0] = raw
 
     def read_vcp(self, handle, code):
         if (handle, code) not in self.vcp:
@@ -263,12 +275,74 @@ def test_transicao_anda_em_passos_e_chega():
 
 def test_transicao_para_quando_chega_outro_pedido():
     made = service()
+    later = MenuAction("set_monitor_brightness", 10, "D1")
+    made.real._sleep_s = lambda s: made.real.submit(later)  # chega no meio da transição
     made.real.submit(MenuAction("set_levels", ({"D1": 100}, "very_slow")))
-    made.real.submit(MenuAction("set_monitor_brightness", 10, "D1"))
     for _ in range(2):
         made.real._execute(made.real._queue.get_nowait())
-    assert made.backend.writes[0] == (1, 41) and made.backend.writes[-1] == (1, 10)
-    assert len(made.backend.writes) == 2
+    assert made.backend.writes == [(1, 41), (1, 42), (1, 10)]
+    assert made.levels()["id-1"] == 10
+
+
+def test_pedido_vencido_nao_vai_ao_monitor():
+    made = service()
+    reads = made.backend.reads
+    for value in (10, 20, 30):
+        made.real.submit(MenuAction("set_monitor_brightness", value, "D1"))
+    made.real.submit(MenuAction("set_levels", ({"D2": 5}, "instant")))
+    while not made.real._queue.empty():
+        made.real._execute(made.real._queue.get_nowait())
+    assert made.backend.writes == [(1, 30), (2, 5)]
+    assert made.levels() == {"id-1": 30, "id-2": 5} and not made.state.applying_brightness
+    assert made.backend.reads == reads  # gravar não relê
+
+
+def test_sdr_no_painel_vai_junto_com_os_recursos():
+    made = service()
+    assert all(m.sdr is None for m in made.state.monitors)
+    made.backend.sdr["D1"] = 60
+    made.run(MenuAction("refresh_levels"))
+    assert [m.sdr for m in made.state.monitors] == [60, None]
+    made.run(MenuAction("refresh_features"))
+    made.run(MenuAction("set_sdr", 25, "D1"))
+    assert made.backend.sdr["D1"] == 25 and made.state.monitors[0].sdr == 25
+    assert any(f.code == ds.SDR_LEVEL and f.value == 25 for f in made.state.features)
+    made.run(MenuAction("set_feature", (ds.SDR_LEVEL, 70), "D1"))
+    assert made.state.monitors[0].sdr == 70 and made.levels()["id-1"] == 40
+
+
+def test_telas_sem_ddc():
+    made = service()
+    del made.backend.vcp[1, 0x10], made.backend.vcp[2, 0x10]
+    made.backend.special["id-1"] = "wmi", 35  # notebook
+    made.backend.sdr["D2"] = 80  # só HDR
+    made.run(MenuAction("refresh_monitors"))
+    assert [(m.kind, m.brightness, m.sdr) for m in made.state.monitors] == [
+        ("wmi", 35, None), ("sdr", 80, None),
+    ]  # fmt: skip
+    made.run(MenuAction("set_all_brightness", 50))
+    assert made.backend.special["id-1"] == ("wmi", 50) and made.backend.sdr["D2"] == 50
+    assert made.levels() == {"id-1": 50, "id-2": 50}
+    made.backend.sdr.clear()
+    made.backend.special["id-1"] = "wmi", 65  # tecla de brilho do teclado
+    made.run(MenuAction("refresh_levels"))
+    assert made.levels() == {"id-1": 65}  # sem HDR, o outro não tem mais controle
+
+
+def test_modelo_que_nao_aceita_reaplicar():
+    path = r"\\?\DISPLAY#DEL41D9#5&1#{x}"
+    assert DisplaySettings().prefs(path).skip_reapply
+    assert not DisplaySettings(monitors={path: MonitorPrefs()}).prefs(path).skip_reapply
+
+
+def test_codigo_de_brilho_escolhido():
+    s = DisplaySettings(monitors={"id-1": MonitorPrefs(brightness_code=0x6B)})
+    made = Service(s)
+    made.backend.vcp[1, 0x6B] = [20, 100]
+    made.run(MenuAction("refresh_monitors"))
+    assert made.levels()["id-1"] == 20
+    made.run(MenuAction("set_monitor_brightness", 90, "D1"))
+    assert made.backend.vcp[1, 0x6B][0] == 90 and made.backend.vcp[1, 0x10][0] == 40
 
 
 def test_desligar_telas():
@@ -403,7 +477,8 @@ def test_atalhos_somam_percorrem_e_miram_um_monitor(qapp):
         robot.auto.on_hotkey(0)
     robot.auto._flush()
     assert robot.levels() == {"id-1": 70, "id-2": 70} and broken
-    assert sum(a.kind == "set_levels" for a in robot.service.actions) == 1  # um envio só
+    # o primeiro sai na hora; os dois seguintes, juntos
+    assert sum(a.kind == "set_levels" for a in robot.service.actions) == 2
     assert robot.service.backend.vcp[2, 0x12][0] == 20
     seen = []
     for _ in range(3):
@@ -579,12 +654,13 @@ def test_mudar_a_ordem_nao_mexe_nos_cartoes_e_o_nome_acompanha(qapp):
     assert w.order.item(1).text() == "Mesa" == w.monitor_rows[0].title.text()
 
 
-def test_cartao_do_monitor_abre_no_clique(qapp):
+def test_cartao_do_monitor_fica_sempre_aberto(qapp):
     w = window().window
-    row = w.monitor_rows[0]
-    assert not row.name.isVisibleTo(row)
+    for row in w.monitor_rows:
+        assert row.arrow is None and row.name.isVisibleTo(row)
     w.nav.setCurrentRow(w.pages["Monitores"])
     w.show()
+    row = w.monitor_rows[0]
     QTest.mouseClick(row.header, Qt.MouseButton.LeftButton)
     assert row.name.isVisibleTo(row)
     w.close()

@@ -27,7 +27,6 @@ from desk_ctrl.win_events import SystemQueries, parse_keys
 
 SCHEDULE_TICK_MS = 10_000
 WATCH_TICK_MS = 1_000
-COALESCE_MS = 60  # vários passos seguidos viram uma escrita só
 SAVE_KNOWN_MS = 3_000
 
 
@@ -141,7 +140,7 @@ class Automation(QObject):
         self.idle_paused = False
         self.dimmed: dict[str, int] | None = None  # brilho de antes da inatividade
 
-        self._flush_timer = self._single(COALESCE_MS, self._flush)
+        self._flush_timer = self._single(0, self._flush)  # o intervalo vem das opções
         self._known_timer = self._single(SAVE_KNOWN_MS, self._write_known)
         self._event_timer = self._single(0, self._after_event)
         self._schedule_timer = QTimer(self)
@@ -422,11 +421,12 @@ class Automation(QObject):
         if not relative and hotkey.target in (0x12, 0x62, SDR_LEVEL):
             self.overlay.emit(hotkey_text(hotkey), value)
 
-    def scroll(self, direction: int) -> None:
+    def scroll(self, steps: int) -> None:
+        """`steps`: dentes da roda, positivo para cima."""
         settings = self._settings()
         if settings.scroll_invert:
-            direction = -direction
-        self.adjust([m.device_name for m in self._monitors()], direction * settings.scroll_amount)
+            steps = -steps
+        self.adjust([m.device_name for m in self._monitors()], steps * settings.scroll_amount)
 
     def adjust(self, devices: list[str], value: int, relative: bool = True) -> None:
         """Muda o brilho somando pedidos rápidos, para o monitor não ficar para trás."""
@@ -437,12 +437,14 @@ class Automation(QObject):
             base = self._recent.get(device, current[device]) if relative else 0
             self._recent[device] = self._pending[device] = max(0, min(100, base + value))
         if self._pending:
-            self._flush_timer.start()
             self.overlay.emit("Brilho", self._pending[next(reversed(self._pending))])
+            if not self._flush_timer.isActive():  # o primeiro passo sai na hora
+                self._flush()
 
     def _flush(self) -> None:
         levels, self._pending = self._pending, {}
         if levels:
+            self._flush_timer.start(self._settings().update_interval_ms)
             self._service.submit(MenuAction("set_levels", (levels, "instant")))
 
     def turn_off(self) -> None:

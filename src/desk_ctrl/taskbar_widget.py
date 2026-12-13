@@ -41,6 +41,7 @@ from desk_ctrl.visual import (
     metrics_for,
     theme_colors,
 )
+from desk_ctrl.wheel import WheelSteps
 
 # (janela do widget, janela da barra, x, y, largura, altura) -> encaixou?
 Embedder = Callable[[int, int, int, int, int, int], bool]
@@ -110,7 +111,7 @@ class TaskbarWidget(QWidget):
     """
 
     clicked = Signal()
-    scrolled = Signal(int)  # roda do mouse: +1 para cima, -1 para baixo
+    scrolled = Signal(int)  # roda do mouse: dentes, positivo para cima
 
     def __init__(
         self,
@@ -121,6 +122,7 @@ class TaskbarWidget(QWidget):
         visual: str = DEFAULT_VISUAL,
         redraw: Redrawer = redraw_window,
     ) -> None:
+        self._steps = WheelSteps()
         super().__init__(
             None,
             Qt.WindowType.Tool
@@ -327,9 +329,8 @@ class TaskbarWidget(QWidget):
         super().leaveEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:
-        delta = event.angleDelta().y()
-        if delta:
-            self.scrolled.emit(1 if delta > 0 else -1)
+        if steps := self._steps.add(event.angleDelta().y()):
+            self.scrolled.emit(steps)
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
