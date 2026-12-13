@@ -16,13 +16,13 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from desk_ctrl.battery import ICON_KINDS
-from desk_ctrl.identity import DATA_DIR_NAME
+from desk_ctrl.identity import DATA_DIR_NAME, OLD_APP_NAME
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 MODE_TRAY = "tray"
 MODE_TASKBAR = "taskbar"
-MODES = (MODE_TRAY, MODE_TASKBAR)
+MODES = (MODE_TASKBAR,)  # "tray" saiu: quem tinha essa escolha volta ao widget
 
 VISUAL_MODERNO = "moderno"
 VISUAL_CLASSICO = "classico"
@@ -56,7 +56,15 @@ def app_dir() -> Path:
 # O Python da Microsoft Store redireciona %APPDATA% para dentro do pacote dele; o .exe grava no
 # %APPDATA% real. Ao abrir, o .exe copia de lá os dados que ainda não tem.
 STORE_PYTHON_DATA_GLOB = f"PythonSoftwareFoundation.Python.*/LocalCache/Roaming/{DATA_DIR_NAME}"
-MIGRATED_FILES = ("config.json", "historico.csv", "cores.json", "tsv-importado.txt")
+MIGRATED_FILES = (
+    "config.json",
+    "monitores.json",
+    "ultimo-brilho.json",
+    "rgb_aura.json",
+    "historico.csv",
+    "cores.json",
+    "tsv-importado.txt",
+)
 
 
 def store_python_dirs(local_appdata: Path | None = None) -> list[Path]:
@@ -100,6 +108,12 @@ def migrate_store_python_data(
                 # não tiver criado o arquivo dele no destino.
                 continue
     return copied
+
+
+def migrate_old_name_data() -> list[str]:
+    """Copia as configurações da pasta do nome anterior; a pasta antiga fica como está."""
+    target = app_dir()
+    return migrate_store_python_data(target, [target.with_name(OLD_APP_NAME)])
 
 
 def config_path() -> Path:

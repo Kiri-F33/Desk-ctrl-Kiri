@@ -22,6 +22,10 @@ def main(argv: list[str] | None = None) -> int:
         from desk_ctrl.unified import run_unified
 
         return run_unified()
+    if "--quit" in args:
+        from desk_ctrl.unified import quit_running_instance
+
+        return quit_running_instance()
     list_devices()
     return 0
 

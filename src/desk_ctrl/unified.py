@@ -1,8 +1,8 @@
 """App de bandeja unificado: painel do desk-ctrl + bandeja do BatteryHub, numa fonte de bateria só.
 
 - Painel: `DeskCtrlFlyout` (BATERIA, MONITORES, GABINETE), sem histórico em lugar nenhum.
-- Bandeja: `TrayController` (um ícone por aparelho) ou `TaskbarWidget`, conforme `Config.mode`.
-  Clique esquerdo em qualquer um abre/fecha o mesmo painel, junto de onde se clicou.
+- Barra de tarefas: `TaskbarWidget`. O `TrayController` só mostra ícone nos avisos do Windows e
+  quando não há aparelho (o widget some). Clique esquerdo abre/fecha o mesmo painel.
 - Bateria: quem lê o hardware é o `DeskCtrlService`/`UnifiedBatteries`. O `TrayController`
   recebe um `reader` que só devolve o que já foi lido (nada de E/S na interface nem num
   segundo laço); quando o estado muda, `refresh_now` o faz reler esse cache.
@@ -13,17 +13,28 @@ from __future__ import annotations
 import sys
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from time import monotonic
 
-from PySide6.QtCore import QObject, QRect, QSignalBlocker, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QCursor
+from PySide6.QtCore import (
+    QLibraryInfo,
+    QObject,
+    QRect,
+    Qt,
+    QTimer,
+    QTranslator,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import QAction, QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
 from desk_ctrl import autostart
-from desk_ctrl.app import DeskCtrlService, set_app_user_model_id
+from desk_ctrl.app import set_app_user_model_id
 from desk_ctrl.app_icon import app_icon
+from desk_ctrl.automation import Automation
 from desk_ctrl.battery_unified import (
     FIRST_READ_WAIT_S,
     Ak820Source,
@@ -35,25 +46,36 @@ from desk_ctrl.config import (
     MODE_TASKBAR,
     Config,
     load_config,
+    migrate_old_name_data,
     migrate_store_python_data,
     reread_config,
     save_config,
 )
+from desk_ctrl.display_service import DisplayService
+from desk_ctrl.display_settings import (
+    DisplaySettings,
+    load_display_settings,
+    save_display_settings,
+)
+from desk_ctrl.hub_settings import HubSettingsOpener
 from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME
-from desk_ctrl.settings_window import SettingsOpener
+from desk_ctrl.overlay import LevelOverlay
 from desk_ctrl.single_instance import SingleInstance
 from desk_ctrl.taskbar_widget import TaskbarWidget
 from desk_ctrl.tray import MenuAction
 from desk_ctrl.tray_hub import TrayController
 from desk_ctrl.ui_qt import (
+    _QUIT_REQUEST,
     _SHOW_REQUEST,
     DeskCtrlFlyout,
     _StateBridge,
+    area_without_taskbar,
     build_stylesheet,
     compute_popup_position,
     detect_windows_dark_theme,
     notify_existing_instance,
 )
+from desk_ctrl.win_events import SystemWindow, TrayWheel, cursor_over
 
 REOPEN_GUARD_S = 0.25  # o clique que fecha o popup não pode reabri-lo
 OPEN_REFRESH_GAP_S = 3.0
@@ -81,7 +103,7 @@ class UnifiedApp(QObject):
     def __init__(
         self,
         app: QApplication,
-        service: DeskCtrlService,
+        service: DisplayService,
         *,
         config_provider: Callable[[], Config] = load_config,
         config_saver: Callable[[Config], None] = save_config,
@@ -92,6 +114,10 @@ class UnifiedApp(QObject):
         widget: TaskbarWidget | None = None,
         dark_detector: Callable[[], bool] = detect_windows_dark_theme,
         clock: Callable[[], float] = time.monotonic,
+        display_loader: Callable[[], DisplaySettings] = load_display_settings,
+        display_saver: Callable[[DisplaySettings], None] = save_display_settings,
+        system_window: SystemWindow | None = None,
+        queries=None,
     ) -> None:
         super().__init__()
         self.app = app
@@ -101,7 +127,8 @@ class UnifiedApp(QObject):
         self._startup_writer = startup_writer
         self._dark_detector = dark_detector
         self._clock = clock
-        self._theme_override: bool | None = None
+        self._display_saver = display_saver
+        self.display = display_loader()
         self._started = False
         self._closed = False
         self._last_readings: tuple = ()
@@ -111,8 +138,21 @@ class UnifiedApp(QObject):
         self._bridge = _StateBridge(self)
         self._bridge.state_updated.connect(self.refresh_state, Qt.ConnectionType.QueuedConnection)
 
-        self.flyout = DeskCtrlFlyout(service.submit, self.toggle_theme)
+        self.automation = Automation(
+            service, lambda: self.display, window=system_window, queries=queries
+        )
+        self.automation.hotkeys_refused.connect(self._on_hotkeys_refused)
+        self.overlay = LevelOverlay()
+        self.automation.overlay.connect(self._show_overlay)
+        self.flyout = DeskCtrlFlyout(
+            service.submit,
+            self.toggle_theme,
+            on_settings=self.open_settings,
+        )
+        self._panel_place: tuple[QRect, QRect | None] | None = None  # área útil e âncora
+        self.automation.link_broken.connect(self.flyout.break_link)
         self.flyout.setWindowTitle(APP_NAME)
+        self.flyout.resized.connect(self._place_panel)
 
         self.controller = HubTrayController(
             config_provider, reader=self._read_devices, clock=clock, config_saver=config_saver
@@ -122,19 +162,33 @@ class UnifiedApp(QObject):
         self.widget = widget if widget is not None else TaskbarWidget(visual=self.controller.visual)
         self.widget.set_menu(self.controller.menu)
         self.widget.clicked.connect(self._on_widget_clicked)
+        self.flyout.anchor_finder = self.widget.global_rect
+        self.widget.scrolled.connect(self._on_scroll)
+        self._wheel = TrayWheel(lambda: cursor_over(self.controller.icon_rects()))
+        self._wheel.scrolled.connect(self._on_scroll, Qt.ConnectionType.QueuedConnection)
         self.controller.statuses_changed.connect(self.widget.set_statuses)
         self.controller.mode_changed.connect(self._on_mode_changed)
         self.controller.visual_changed.connect(self.widget.set_visual)
 
-        self.settings = SettingsOpener(
+        self.settings = HubSettingsOpener(
             config_provider,
             on_saved=self._on_settings_saved,
+            load_display=lambda: self.display,
             autostart_state=startup_reader,
+            monitors=self._detected_monitors,
+            read_features=lambda: service.submit(MenuAction("refresh_features")),
+            send_feature=lambda monitor, code, value: service.submit(
+                MenuAction("set_feature", (code, value), monitor.device_name)
+            ),
+            save=config_saver,
+            save_display=display_saver,
+            apply_autostart=startup_writer,
+            detect=lambda device: service.submit(MenuAction("detect_capabilities", None, device)),
             devices=self.controller.known_statuses,
             reload=config_reload,
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
-        self.controller.settings_requested.connect(self.settings.open)
+        self.controller.settings_requested.connect(self.open_settings)
         self.controller.statuses_changed.connect(self._on_statuses)
         self._build_menu()
 
@@ -146,6 +200,7 @@ class UnifiedApp(QObject):
         if scheme_changed is not None:
             scheme_changed.connect(self._on_system_theme_changed)
         app.aboutToQuit.connect(self.shutdown)
+        app.focusChanged.connect(self._on_focus_changed)
 
         self._server: QLocalServer | None = None
         if server_name is not None:
@@ -156,7 +211,7 @@ class UnifiedApp(QObject):
             server.newConnection.connect(self._accept_instance_requests)
             self._server = server
 
-        self.apply_theme()
+        self._apply_display()
         self.refresh_state()
 
     # -- bateria: uma fonte só --
@@ -187,86 +242,105 @@ class UnifiedApp(QObject):
     # -- menu único (o mesmo em todos os ícones e no widget) --
 
     def _build_menu(self) -> None:
+        """Só o que se usa sem abrir nada; o resto mora nas Configurações e no painel."""
         menu = self.controller.menu
-        visual = next(a for a in menu.actions() if a.menu() is not None)
         quit_action = menu.actions()[-1]
-        self.refresh_monitors_action = menu.addAction("Atualizar monitores")
-        self.refresh_monitors_action.triggered.connect(self._refresh_monitors)
-        self.refresh_batteries_action = menu.addAction("Atualizar baterias")
-        self.refresh_batteries_action.triggered.connect(self._refresh_batteries)
-        self.auto_theme_action = menu.addAction("Tema automático")
-        self.auto_theme_action.setCheckable(True)
-        self.auto_theme_action.triggered.connect(self.use_auto_theme)
-        self.startup_action = menu.addAction("Iniciar com o Windows")
-        self.startup_action.setCheckable(True)
-        self.startup_action.triggered.connect(self._toggle_startup)
-        for action in (
-            self.refresh_monitors_action,
-            self.refresh_batteries_action,
-            self.auto_theme_action,
-            self.startup_action,
-        ):
-            menu.removeAction(action)
-            menu.insertAction(visual, action)  # antes de "Visual"; "Sair" fica por último
+        self.screens_off_action = QAction("Desligar as telas", menu)
+        self.screens_off_action.triggered.connect(self._screens_off)
+        self.pause_action = QAction("Pausar brilho automático", menu)
+        self.pause_action.setCheckable(True)
+        self.pause_action.toggled.connect(self.automation.set_schedule_paused)
+        self.pause_action.toggled.connect(self.automation.set_idle_paused)
+        menu.insertActions(quit_action, [self.screens_off_action, self.pause_action])
         menu.insertSeparator(quit_action)
-        menu.aboutToShow.connect(self._sync_startup)
-        self._sync_startup()
-
-    @Slot()
-    def _refresh_monitors(self) -> None:
-        self.service.submit(MenuAction("refresh_monitors"))
-
-    @Slot()
-    def _refresh_batteries(self) -> None:
-        self.service.submit(MenuAction("refresh_batteries"))
-
-    @Slot()
-    def _sync_startup(self) -> None:
-        with QSignalBlocker(self.startup_action):
-            self.startup_action.setChecked(bool(self._startup_reader()))
-
-    @Slot(bool)
-    def _toggle_startup(self, checked: bool) -> None:
-        try:
-            self._startup_writer(checked)
-        except OSError as error:
-            self.service.report_error(error)
-            self.show_panel()
-        finally:
-            self._sync_startup()
 
     # -- tema --
 
     @Slot()
     def _on_system_theme_changed(self) -> None:
-        if self._theme_override is None:
+        if self.display.theme == "system":
             self.apply_theme()
 
     @Slot()
     def toggle_theme(self) -> None:
-        self._theme_override = not self.flyout._dark
-        self.apply_theme()
+        self._set_theme("light" if self.flyout._dark else "dark")
 
-    @Slot()
-    def use_auto_theme(self) -> None:
-        self._theme_override = None
+    def _set_theme(self, theme: str) -> None:
+        self.display = replace(self.display, theme=theme)
+        self.settings.set_theme(theme)
+        try:
+            self._display_saver(self.display)
+        except OSError as error:  # vale nesta sessão, mas não foi gravado
+            self.service.report_error(error)
         self.apply_theme()
 
     @Slot()
     def apply_theme(self) -> None:
-        dark = self._dark_detector() if self._theme_override is None else self._theme_override
+        theme = self.display.theme
+        dark = self._dark_detector() if theme == "system" else theme == "dark"
+        scheme = Qt.ColorScheme.Dark if dark else Qt.ColorScheme.Light
+        self.app.styleHints().setColorScheme(  # janelas e campos nativos acompanham
+            Qt.ColorScheme.Unknown if theme == "system" else scheme
+        )
         self.flyout.apply_theme(dark)
+        self.overlay.set_style(build_stylesheet(dark))
         self.controller.menu.setStyleSheet(build_stylesheet(dark))
-        icon = app_icon()
+        icon = app_icon(dark)
         self.app.setWindowIcon(icon)
         self.flyout.setWindowIcon(icon)
-        self.auto_theme_action.setChecked(self._theme_override is None)
+
+    # -- opções de monitor --
+
+    def _apply_display(self) -> None:
+        """Leva as opções de monitor atuais para o painel, o menu e a roda do mouse."""
+        display = self.display
+        self.flyout.set_update_interval(display.update_interval_ms)
+        self.flyout.scroll_step = display.scroll_panel_amount
+        self.screens_off_action.setVisible(display.off_action != "none")
+        automatic = display.idle_enabled or (display.schedule_enabled and bool(display.schedule))
+        self.pause_action.setVisible(automatic)
+        if not automatic:  # sem o item no menu, não haveria como tirar a pausa
+            self.pause_action.setChecked(False)
+        self._wheel.set_enabled(self._started and display.scroll_enabled)
+        self.apply_theme()
+
+    def _detected_monitors(self) -> tuple:
+        """Todos os monitores, com o nome original e também os escondidos do painel."""
+        return getattr(self.service.manager, "detected", ()) or self.service.state.monitors
+
+    @Slot()
+    def open_settings(self) -> None:
+        self.flyout.hide()
+        self.settings.open()
+
+    @Slot()
+    def _screens_off(self) -> None:
+        self.flyout.hide()
+        self.automation.turn_off()
+
+    @Slot(int)
+    def _on_scroll(self, direction: int) -> None:
+        if self.display.scroll_enabled:
+            self.automation.scroll(direction)
+
+    @Slot(str, int)
+    def _show_overlay(self, text: str, value: int) -> None:
+        if not self.flyout.isVisible() and self.automation.may_show_overlay():
+            self.overlay.show_level(text, value)
+
+    @Slot(list)
+    def _on_hotkeys_refused(self, keys: list[str]) -> None:
+        self.controller.show_message(
+            "Atalho em uso", f"Outro programa já usa: {', '.join(keys)}. Escolha outras teclas."
+        )
 
     # -- estado -> painel --
 
     @Slot()
     def refresh_state(self) -> None:
         state = self.service.state
+        self.automation.on_state()
+        self.settings.update_state(state)
         if state.batteries != self._last_readings:
             self._last_readings = state.batteries
             self.controller.refresh_now()  # ícones, widget e alertas leem os MESMOS dados
@@ -274,24 +348,28 @@ class UnifiedApp(QObject):
             state,
             batteries=display_readings(state.batteries, self._config.aliases, self._config.icons),
         )
-        old_pos = self.flyout.pos()
-        old_height = self.flyout.height()
         self.flyout.apply_state(shown)
         if self.flyout.isVisible():
-            self.flyout.layout().activate()
-            self.flyout.adjustSize()
-            height_change = old_height - self.flyout.height()
-            if height_change:
-                top = self.flyout.screen().availableGeometry().top() + 8
-                self.flyout.move(old_pos.x(), max(top, old_pos.y() + height_change))
+            self._place_panel()
 
     def _on_statuses(self, *_args) -> None:
         self.settings.update_devices()
 
+    def _on_focus_changed(self, _old, new) -> None:
+        self.automation.suspend_hotkeys(isinstance(new, QKeySequenceEdit))
+
     def _on_mode_changed(self, mode: str) -> None:
         self.widget.set_enabled(mode == MODE_TASKBAR)
 
-    def _on_settings_saved(self, cfg: Config) -> None:
+    def _on_settings_saved(self, cfg: Config | None, display: DisplaySettings) -> None:
+        old, self.display = self.display, display
+        if display != old:
+            self._apply_display()
+            self.automation.settings_changed()
+        if display.monitors != old.monitors:
+            self.service.submit(MenuAction("refresh_monitors"))  # nomes, ordem e limites
+        if cfg is None:  # só as opções de monitor mudaram
+            return
         self._config = cfg
         self.controller.set_visual(cfg.visual, persist=False)  # já gravado pela janela
         self.controller.reapply()
@@ -318,29 +396,43 @@ class UnifiedApp(QObject):
 
     def toggle_panel(self, anchor: QRect | None = None) -> None:
         if self.flyout.isVisible():
-            self.flyout.hide()
+            self.flyout.close_panel()
             return
         # `last_hidden_at` é medido pelo painel com este mesmo relógio.
         if monotonic() - self.flyout.last_hidden_at > REOPEN_GUARD_S:
             self.show_panel(anchor)
 
     def position_panel(self, anchor: QRect | None) -> None:
-        self.flyout.adjustSize()
         point = anchor.center() if anchor is not None and not anchor.isEmpty() else QCursor.pos()
         screen = self.app.screenAt(point) or self.app.primaryScreen()
-        self.flyout.move(
-            compute_popup_position(screen.availableGeometry(), self.flyout.size(), anchor)
-        )
+        # A barra que sabemos medir é a do monitor principal.
+        taskbar = self.widget.taskbar() if screen == self.app.primaryScreen() else None
+        area = area_without_taskbar(screen.geometry(), screen.availableGeometry(), taskbar)
+        self._panel_place = area, anchor
+        self._place_panel()
+
+    @Slot()
+    def _place_panel(self) -> None:
+        """Tamanho e lugar num passo só: em dois, o painel pula na tela quando muda de altura."""
+        if self._panel_place is None:
+            return
+        area, anchor = self._panel_place
+        size = self.flyout.fitted_size()
+        target = QRect(compute_popup_position(area, size, anchor), size)
+        if target != self.flyout.geometry():
+            self.flyout.setGeometry(target)
 
     def show_panel(self, anchor: QRect | None = None) -> None:
         was_visible = self.flyout.isVisible()
         if not was_visible:
+            if self.display.check_on_open:
+                self.service.submit(MenuAction("refresh_monitors"))
             self._config = self._config_provider()  # apelidos editados fora entram ao abrir
             self.refresh_state()
             self.position_panel(anchor)
-            self.flyout.show()
+            self.flyout.open_panel()
+            self.service.submit(MenuAction("rgb_check"))
         self.flyout.raise_()
-        self.flyout.activateWindow()
         if not was_visible:
             now = self._clock()
             if now - self._last_battery_refresh >= OPEN_REFRESH_GAP_S:
@@ -364,11 +456,13 @@ class UnifiedApp(QObject):
     def _read_instance_request(self, socket: QLocalSocket | None = None) -> None:
         if socket is None:
             socket = self.sender()
-        if socket.bytesAvailable() >= len(_SHOW_REQUEST):
+        if socket.bytesAvailable() >= len(_SHOW_REQUEST):  # os dois pedidos têm o mesmo tamanho
             request = socket.read(len(_SHOW_REQUEST))
             socket.disconnectFromServer()
             if request == _SHOW_REQUEST:
                 self.show_panel()
+            elif request == _QUIT_REQUEST:
+                self.controller.quit()
 
     # -- ciclo de vida --
 
@@ -376,6 +470,8 @@ class UnifiedApp(QObject):
         self._started = True
         self.service.start(self._bridge.state_updated.emit)
         self.controller.start()
+        self.automation.start()
+        self._wheel.set_enabled(self.display.scroll_enabled)
         self._arm_poll()
 
     def shutdown(self) -> None:
@@ -384,6 +480,9 @@ class UnifiedApp(QObject):
             return
         self._closed = True
         self._poll.stop()
+        self._wheel.set_enabled(False)
+        self.automation.stop()
+        self.overlay.hide()
         if self._server is not None:
             self._server.close()
         self.flyout.hide()
@@ -391,6 +490,22 @@ class UnifiedApp(QObject):
         if self._started:
             self._started = False
             self.service.stop()  # também para o X11 passivo e a thread do AK820
+
+
+def quit_running_instance(wait_s: float = 10.0) -> int:
+    """Fecha a instância que já roda e espera ela terminar (instalador e desinstalador)."""
+    limit = monotonic() + wait_s
+    asked = False
+    while True:
+        instance = SingleInstance()
+        if instance.acquired:
+            instance.release()
+            return 0
+        if monotonic() > limit:
+            return 1
+        if not asked:
+            asked = notify_existing_instance(INSTANCE_SERVER_NAME, 1000, _QUIT_REQUEST)
+        time.sleep(0.1)
 
 
 def run_unified() -> int:
@@ -401,16 +516,30 @@ def run_unified() -> int:
         return 0
     try:
         set_app_user_model_id(APP_USER_MODEL_ID)
+        migrate_old_name_data()
+        with suppress(OSError):  # registro recusado: o app abre do mesmo jeito
+            autostart.migrate_old_name()
         if getattr(sys, "frozen", False):
             try:
                 migrate_store_python_data()
             except OSError:
                 pass  # sem os dados do Python da Store o app começa do zero, mas abre
+            with suppress(OSError):
+                autostart.point_to_this_app()
         app = QApplication(sys.argv[:1])
         app.setQuitOnLastWindowClosed(False)
         app.setWindowIcon(app_icon())
+        translator = QTranslator(app)  # botões padrão do Qt (Sim, Não, Cancelar)
+        if translator.load(
+            "qtbase_pt_BR", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+        ):
+            app.installTranslator(translator)
         batteries = UnifiedBatteries(ak820=Ak820Source(interval_s=lambda: load_config().interval_s))
-        host = UnifiedApp(app, DeskCtrlService(batteries=batteries))
+        # A cada comando o serviço lê as opções que o app tem na memória, não o arquivo.
+        host: UnifiedApp | None = None
+        initial = load_display_settings()
+        service = DisplayService(lambda: host.display if host else initial, batteries=batteries)
+        host = UnifiedApp(app, service, system_window=SystemWindow())
         try:
             host.start()
             return app.exec()

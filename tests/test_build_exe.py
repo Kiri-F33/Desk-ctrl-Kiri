@@ -13,10 +13,10 @@ def _load():
 
 def test_argumentos_do_pyinstaller():
     build = _load()
-    args = build.pyinstaller_args(ROOT, ROOT / "build" / "TrayHub.ico")
-    assert args[0].endswith("TrayHub.pyw")
+    args = build.pyinstaller_args(ROOT, build.ICON, ROOT / "build" / "versao.txt")
+    assert args[0].endswith("Desk-ctrl.pyw")
     assert "--windowed" in args and "--noconfirm" in args
-    assert args[args.index("--name") + 1] == "TrayHub"
+    assert args[args.index("--name") + 1] == "Desk-ctrl"
     assert args[args.index("--paths") + 1] == str(ROOT / "src")
     assert "--exclude-module=PySide6.QtWebEngineCore" in args
     # Os módulos Qt que o app usa não podem ser excluídos.
@@ -24,6 +24,29 @@ def test_argumentos_do_pyinstaller():
     assert not any(m.endswith(used) for m in build.EXCLUDED_MODULES)
 
 
+def test_versao_e_a_mesma_em_todo_lugar(tmp_path):
+    import tomllib
+
+    from desk_ctrl.identity import APP_VERSION
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert project["version"] == APP_VERSION
+    text = _load().version_file(tmp_path / "v.txt").read_text(encoding="utf-8")
+    compile(text, "v.txt", "eval")
+    assert APP_VERSION in text
+
+
+def test_instalador_usa_os_nomes_do_app():
+    from desk_ctrl import aura_service, identity
+
+    text = (ROOT / "tools" / "instalador.iss").read_text(encoding="utf-8")
+    assert f'#define Nome "{identity.APP_NAME}"' in text
+    assert identity.MUTEX_NAME == rf"Local\{identity.APP_NAME}.Tray"
+    assert identity.APP_USER_MODEL_ID == f"{identity.APP_NAME}.Tray"
+    assert aura_service.MARK in text
+    assert _load().ICON.is_file()
+
+
 def test_ponto_de_entrada_abre_a_bandeja_sem_argumentos():
-    text = (ROOT / "TrayHub.pyw").read_text(encoding="utf-8")
+    text = (ROOT / "Desk-ctrl.pyw").read_text(encoding="utf-8")
     assert 'main(sys.argv[1:] or ["--tray"])' in text

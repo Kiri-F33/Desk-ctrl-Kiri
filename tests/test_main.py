@@ -39,15 +39,3 @@ def test_main_resposta_invalida_mostra_mensagem_sem_traceback(monkeypatch, capsy
     monkeypatch.setattr(main_module, "read_all", fail)
     main_module.main()
     assert "Erro ao ler a bateria: json ruim" in capsys.readouterr().out
-
-
-def test_main_sem_tray_so_lista_no_terminal(monkeypatch, capsys):
-    """Sem `--tray` não abre a interface (nem o widget na barra): só lista no terminal."""
-
-    def nao_abre() -> int:
-        raise AssertionError("abriu a interface sem --tray")
-
-    monkeypatch.setattr("desk_ctrl.tray_hub.run_tray", nao_abre)
-    monkeypatch.setattr(main_module, "read_all", lambda: [Device("a", "Teclado", 87)])
-    assert main_module.main([]) == 0
-    assert "Teclado: 87%" in capsys.readouterr().out

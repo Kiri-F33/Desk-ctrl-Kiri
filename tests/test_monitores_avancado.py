@@ -1,0 +1,709 @@
+"""Opções do Twinkle Tray: serviço de monitores, automações, Configurações e painel (tudo falso)."""
+
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QSlider
+
+from desk_ctrl import display_settings as ds
+from desk_ctrl.automation import Automation, event_minutes, neighbours, sun_times
+from desk_ctrl.config import Config
+from desk_ctrl.display_service import (
+    DisplayManager,
+    DisplayService,
+    FeatureReading,
+    from_hardware,
+    parse_capabilities,
+    to_hardware,
+)
+from desk_ctrl.display_settings import (
+    DisplaySettings,
+    Hotkey,
+    MonitorPrefs,
+    ScheduleItem,
+)
+from desk_ctrl.hub_settings import HubSettingsOpener, HubSettingsWindow
+from desk_ctrl.monitors_ddcci import MonitorInfo
+from desk_ctrl.tray import AppState, MenuAction
+from desk_ctrl.ui_qt import DeskCtrlFlyout
+from desk_ctrl.win_events import parse_keys
+
+BRT = timezone(timedelta(hours=-3))
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+class Backend:
+    """Dois monitores; `vcp[(tela, código)] = [valor, máximo]`."""
+
+    def __init__(self):
+        self.vcp = {}
+        for screen, level in ((1, 40), (2, 70)):
+            self.vcp[screen, 0x10] = [level, 100]
+            self.vcp[screen, 0x12] = [50, 100]
+            self.vcp[screen, 0xD6] = [1, 5]
+        self.sdr = {}
+        self.off = 0
+        self.writes = []
+
+    def displays(self):
+        yield 1, "D1", True, "LG", "id-1"
+        yield 2, "D2", False, "Dell", "id-2"
+
+    @contextmanager
+    def physical(self, handle):
+        yield [SimpleNamespace(hPhysicalMonitor=handle, szPhysicalMonitorDescription="")]
+
+    def read(self, handle):
+        return 0, self.vcp[handle, 0x10][0], 100
+
+    def write(self, handle, raw):
+        self.writes.append((handle, raw))
+        self.vcp[handle, 0x10][0] = raw
+
+    def read_vcp(self, handle, code):
+        if (handle, code) not in self.vcp:
+            raise OSError("sem suporte")
+        return tuple(self.vcp[handle, code])
+
+    def write_vcp(self, handle, code, value):
+        self.writes.append((handle, code, value))
+        self.vcp[handle, code][0] = value
+
+    def capabilities(self, handle):
+        return "(prot(monitor)vcp(10 12 60(11 0F) D6(01 05)))"
+
+    def read_sdr(self, device):
+        return self.sdr.get(device)
+
+    def write_sdr(self, device, percent):
+        self.sdr[device] = percent
+
+    def screens_off(self):
+        self.off += 1
+
+
+class Rgb:
+    can_restore_default = has_default_snapshot = lambda self: False
+
+
+class Service:
+    """Serviço que executa na hora, na própria thread do teste."""
+
+    def __init__(self, settings):
+        self.backend = Backend()
+        manager = DisplayManager(lambda: settings, self.backend, retry_delay=0)
+        self.real = DisplayService(
+            lambda: settings, manager, Rgb(), SimpleNamespace(), sleep=lambda s: None
+        )
+        self.actions = []
+        self.locked = False
+
+    @property
+    def state(self):
+        return self.real.state
+
+    def submit(self, action):
+        self.actions.append(action)
+        self.run(action)
+
+    def run(self, action):
+        self.real.submit(action)
+        self.real._execute(self.real._queue.get_nowait())
+
+    def levels(self):
+        return {m.monitor_id: m.brightness for m in self.state.monitors}
+
+
+def service(settings=None):
+    made = Service(settings or DisplaySettings())
+    made.run(MenuAction("refresh_monitors"))
+    return made
+
+
+class Queries:
+    idle, media, full, path = 0.0, False, False, ""
+
+    def idle_seconds(self):
+        return self.idle
+
+    def media_playing(self):
+        return self.media
+
+    def fullscreen(self):
+        return self.full
+
+
+class Robot:
+    def __init__(self, settings, known=None, now=None):
+        self.settings = settings
+        self.service = service(settings)
+        self.queries = Queries()
+        self.now = now or datetime(2026, 12, 12, 12, 0, tzinfo=BRT)
+        self.saved = []
+        self.auto = Automation(
+            self.service,
+            lambda: self.settings,
+            queries=self.queries,
+            clock=lambda: self.now,
+            load_known=lambda: dict(known or {}),
+            save_known=self.saved.append,
+        )
+        self.auto.start()
+        self.auto.on_state()
+
+    def levels(self):
+        return self.service.levels()
+
+
+# ---------- gravação ----------
+
+
+def test_opcoes_vao_e_voltam_do_arquivo():
+    settings = DisplaySettings(
+        theme="dark",
+        monitors={"id-1": MonitorPrefs(name="Mesa", min=20, max=80, features=[0x12])},
+        schedule=[ScheduleItem("22:30", "", 15, {"id-1": 5})],
+        hotkeys=[Hotkey("Ctrl+Alt+Up", "cycle", values=[0, 50])],
+    )
+    ds.save_display_settings(settings)
+    assert ds.load_display_settings() == settings
+
+
+def test_arquivo_estranho_vira_padrao_sem_quebrar():
+    assert ds.settings_from_dict([1, 2]) == DisplaySettings()
+    got = ds.settings_from_dict({
+        "theme": "rosa", "idle_seconds": True, "scroll_amount": 999, "overlay": "x",
+        "latitude": "perto", "schedule": [{"time": "99:99", "brightness": 400}, 7],
+        "monitors": {"a": {"min": 90, "max": 10}},
+        "hotkeys": [{"keys": 3, "values": ["a", -1, 5]}],
+    })  # fmt: skip
+    assert (got.theme, got.idle_seconds, got.scroll_amount, got.overlay) == (
+        "system", 300, 25, "safe",
+    )  # fmt: skip
+    assert got.schedule == [ScheduleItem("08:00", "", 100)]
+    assert (got.monitors["a"].min, got.monitors["a"].max) == (0, 100)
+    assert got.hotkeys == [Hotkey(values=[5])]
+
+
+def test_nada_muda_o_brilho_sozinho_de_fabrica():
+    s = DisplaySettings()
+    assert not (s.brightness_at_startup or s.idle_enabled or s.auto_apply or s.schedule)
+
+
+# ---------- monitores ----------
+
+
+def test_nome_ordem_e_monitor_escondido():
+    s = DisplaySettings(monitors={
+        "id-1": MonitorPrefs(order=1), "id-2": MonitorPrefs(name="Direita", order=0)
+    })  # fmt: skip
+    made = service(s)
+    assert [m.friendly_name for m in made.state.monitors] == ["Direita", "LG"]
+    s.monitors["id-1"].hidden = True
+    made.run(MenuAction("refresh_monitors"))
+    assert [m.device_name for m in made.state.monitors] == ["D2"]
+    assert len(made.real.manager.detected) == 2  # as Configurações ainda o mostram
+    made.run(MenuAction("set_all_brightness", 10))
+    assert {w[0] for w in made.backend.writes} == {2}
+
+
+def test_faixa_real_do_brilho():
+    prefs = MonitorPrefs(min=20, max=80)
+    assert [to_hardware(p, prefs) for p in (0, 50, 100)] == [20, 50, 80]
+    assert [from_hardware(p, prefs) for p in (0, 20, 50, 80, 100)] == [0, 0, 50, 100, 100]
+    made = service(DisplaySettings(monitors={"id-1": prefs}))
+    made.run(MenuAction("set_monitor_brightness", 100, "D1"))
+    assert made.backend.vcp[1, 0x10][0] == 80
+    assert made.levels()["id-1"] == 100
+
+
+def test_calibracao_vai_e_volta():
+    points = [ds.CalibrationPoint(50, 20), ds.CalibrationPoint(100, 80)]
+    prefs = MonitorPrefs(calibration=points)
+    assert [to_hardware(p, prefs) for p in (0, 25, 50, 75, 100)] == [0, 10, 20, 50, 80]
+    assert [from_hardware(p, prefs) for p in (0, 10, 20, 50, 80, 95)] == [0, 25, 50, 75, 100, 100]
+
+
+def test_recursos_escolhidos_sao_lidos_e_escritos():
+    s = DisplaySettings(monitors={"id-1": MonitorPrefs(features=[0x87])})
+    made = service(s)
+    made.run(MenuAction("refresh_features"))
+    read = {(f.device_name, f.code): f.value for f in made.state.features}
+    assert read["D1", 0x12] == 50 and ("D1", 0x62) not in read  # 0x62 sem suporte
+    made.run(MenuAction("set_feature", (0x12, 33), "D1"))
+    made.run(MenuAction("step_feature", (0x12, -40), "D1"))
+    assert made.backend.vcp[1, 0x12][0] == 0
+    assert next(f for f in made.state.features if f.device_name == "D1").value == 0
+
+
+def test_sdr_no_controle_principal_so_com_hdr_ligado():
+    made = service(DisplaySettings(monitors={"id-1": MonitorPrefs(sdr_main=True)}))
+    made.run(MenuAction("set_monitor_brightness", 30, "D1"))
+    assert made.backend.vcp[1, 0x10][0] == 30
+    made.backend.sdr["D1"] = 60
+    made.run(MenuAction("set_monitor_brightness", 25, "D1"))
+    assert made.backend.sdr["D1"] == 25 and made.backend.vcp[1, 0x10][0] == 30
+
+
+def test_transicao_anda_em_passos_e_chega():
+    made = service()
+    made.run(MenuAction("set_levels", ({"D1": 52, "D9": 1}, "normal")))
+    assert [raw for handle, raw in made.backend.writes if handle == 1] == [45, 50, 52]
+    assert not made.state.applying_brightness
+
+
+def test_transicao_para_quando_chega_outro_pedido():
+    made = service()
+    made.real.submit(MenuAction("set_levels", ({"D1": 100}, "very_slow")))
+    made.real.submit(MenuAction("set_monitor_brightness", 10, "D1"))
+    for _ in range(2):
+        made.real._execute(made.real._queue.get_nowait())
+    assert made.backend.writes[0] == (1, 41) and made.backend.writes[-1] == (1, 10)
+    assert len(made.backend.writes) == 2
+
+
+def test_desligar_telas():
+    made = service(DisplaySettings(power_off_value=4))
+    made.run(MenuAction("screens_off", "software"))
+    assert made.backend.off == 1 and not made.backend.writes
+    made.run(MenuAction("screens_off", "hardware"))
+    assert made.backend.writes == [(1, 0xD6, 4), (2, 0xD6, 4)] and made.backend.off == 1
+
+
+def test_lista_de_recursos_do_monitor():
+    assert parse_capabilities("(vcp(10 12 60(11 0F) D6))x(1)") == {
+        0x10: [], 0x12: [], 0x60: [0x11, 0x0F], 0xD6: [],
+    }  # fmt: skip
+    assert parse_capabilities("lixo") == {}
+    made = service()
+    made.run(MenuAction("detect_capabilities", None, "D1"))
+    assert made.state.capabilities["D1"][0x60] == [0x11, 0x0F]
+
+
+def test_bloqueado_nao_mexe_nos_monitores():
+    made = service()
+    made.real.locked = True
+    made.real.submit(MenuAction("set_all_brightness", 5))
+    assert made.real._queue.empty() and not made.state.applying_brightness
+
+
+# ---------- horários ----------
+
+
+def test_horarios_do_sol_em_sao_paulo():
+    times = sun_times(datetime(2026, 12, 21, 12, tzinfo=BRT), -23.55, -46.63)
+    minutes = {k: t.hour * 60 + t.minute for k, t in times.items()}
+    assert abs(minutes["sunrise"] - (5 * 60 + 17)) <= 4
+    assert abs(minutes["sunset"] - (18 * 60 + 52)) <= 4
+    assert minutes["dawn"] < minutes["sunrise"] < minutes["noon"] < minutes["sunset"]
+    assert "sunrise" not in sun_times(datetime(2026, 12, 21, 12, tzinfo=BRT), 80, 0)
+    polar = DisplaySettings(latitude=80)
+    assert (
+        event_minutes(ScheduleItem(sun="sunrise"), datetime(2026, 12, 21, tzinfo=BRT), polar)
+        is None
+    )
+
+
+def test_antes_do_primeiro_horario_vale_o_ultimo_de_ontem():
+    s = DisplaySettings(schedule=[ScheduleItem("08:00", "", 80), ScheduleItem("20:00", "", 20)])
+    now = datetime(2026, 12, 12, 2, 0, tzinfo=BRT)
+    current, following, fraction, day = neighbours(s, now)
+    assert (current.brightness, following.brightness, fraction) == (20, 80, 0.5)
+    assert day == now.date() - timedelta(days=1)
+
+
+def test_horario_dispara_uma_vez_e_de_novo_no_dia_seguinte(qapp):
+    s = DisplaySettings(schedule=[ScheduleItem("08:00", "", 80)], schedule_speed="instant")
+    robot = Robot(s)
+    assert robot.levels() == {"id-1": 80, "id-2": 80}  # ajustou ao abrir
+    robot.service.run(MenuAction("set_all_brightness", 30))
+    robot.auto.check_schedule()
+    assert robot.levels()["id-1"] == 30  # a escolha manual fica
+    robot.now += timedelta(days=1)
+    robot.auto.check_schedule()
+    assert robot.levels()["id-1"] == 80
+
+
+def test_horario_por_monitor_animado_e_pausado(qapp):
+    s = DisplaySettings(
+        schedule=[ScheduleItem("10:00", "", 0, {"id-2": 50}), ScheduleItem("14:00", "", 100)],
+        schedule_individual=True,
+        schedule_animate=True,
+    )
+    robot = Robot(s)
+    assert robot.levels() == {"id-1": 50, "id-2": 75}  # meio do caminho
+    robot.auto.set_schedule_paused(True)
+    robot.now += timedelta(hours=1)
+    robot.auto.check_schedule()
+    assert robot.levels()["id-1"] == 50
+    robot.auto.set_schedule_paused(False)
+    assert robot.levels()["id-1"] == 75
+
+
+# ---------- inatividade e inicialização ----------
+
+
+def test_escurece_parado_e_volta_ao_mexer(qapp):
+    robot = Robot(DisplaySettings(idle_enabled=True, idle_seconds=60, idle_brightness=5))
+    robot.queries.idle = 61
+    robot.queries.media = True
+    robot.auto._watch()
+    assert robot.levels()["id-1"] == 40  # vídeo tocando
+    robot.queries.media = False
+    robot.auto._watch()
+    assert robot.levels() == {"id-1": 5, "id-2": 5}
+    robot.auto.on_state()
+    assert robot.auto.known.get("id-1") != 5  # o escuro nunca vira "último brilho"
+    robot.queries.idle = 0
+    robot.auto._watch()
+    assert robot.levels() == {"id-1": 40, "id-2": 70}
+
+
+def test_ultimo_brilho_ao_abrir_e_gravado_depois(qapp):
+    robot = Robot(DisplaySettings(brightness_at_startup=True), known={"id-1": 12, "velho": 9})
+    assert robot.levels() == {"id-1": 12, "id-2": 70}
+    robot.auto.on_state()
+    robot.auto.stop()
+    assert robot.saved == [{"id-1": 12, "id-2": 70, "velho": 9}]
+    assert Robot(DisplaySettings(), known={"id-1": 12}).levels()["id-1"] == 40
+
+
+def test_reaplica_ao_acordar_menos_no_monitor_marcado(qapp):
+    s = DisplaySettings(auto_apply=True, monitors={"id-2": MonitorPrefs(skip_reapply=True)})
+    robot = Robot(s)
+    robot.auto.on_state()
+    for screen in (1, 2):  # o monitor acordou com outro brilho
+        robot.service.backend.vcp[screen, 0x10][0] = 100
+    robot.auto._after_event()
+    assert robot.levels() == {"id-1": 40, "id-2": 100}
+
+
+# ---------- atalhos e roda ----------
+
+
+def test_atalhos_somam_percorrem_e_miram_um_monitor(qapp):
+    robot = Robot(DisplaySettings(hotkeys=[
+        Hotkey("Ctrl+Alt+Up", value=10, monitor="id-1"),
+        Hotkey("Ctrl+Alt+C", "cycle", values=[0, 50]),
+        Hotkey("Ctrl+Alt+Up", "set", target=0x12, value=20, monitor="id-2"),
+        Hotkey("Ctrl+Alt+O", "off"),
+    ]))  # fmt: skip
+    broken = []
+    robot.auto.link_broken.connect(lambda: broken.append(1))
+    for _ in range(3):
+        robot.auto.on_hotkey(0)
+    robot.auto._flush()
+    assert robot.levels() == {"id-1": 70, "id-2": 70} and broken
+    assert sum(a.kind == "set_levels" for a in robot.service.actions) == 1  # um envio só
+    assert robot.service.backend.vcp[2, 0x12][0] == 20
+    seen = []
+    for _ in range(3):
+        robot.auto.on_hotkey(1)
+        robot.auto._flush()
+        seen.append(robot.levels()["id-1"])
+    assert seen == [0, 50, 0]
+    robot.auto.on_hotkey(2)
+    assert robot.service.backend.off == 1
+    robot.auto.on_hotkey(99)
+
+
+def test_roda_respeita_quantidade_direcao_e_limite(qapp):
+    robot = Robot(DisplaySettings(scroll_amount=20, scroll_invert=True))
+    robot.auto.scroll(-1)
+    robot.auto.scroll(-1)
+    robot.auto._flush()
+    assert robot.levels() == {"id-1": 80, "id-2": 100}
+
+
+def test_teclas_validas_e_recusadas(qapp):
+    assert parse_keys("Ctrl+Alt+Up") == (3, 0x26)
+    assert parse_keys("Ctrl+Shift+F5") == (6, 0x74)
+    assert parse_keys("Meta+B") == (8, 0x42)
+    assert parse_keys("F13") == (0, 0x7C)
+    for bad in ("", "A", "Ctrl", "Ctrl+A, Ctrl+B"):
+        assert parse_keys(bad) is None
+
+
+# ---------- Configurações e painel ----------
+
+MONITORS = (
+    MonitorInfo("D1", "LG", True, 40, 0, 100, "id-1"),
+    MonitorInfo("D2", "Dell", False, 70, 0, 100, "id-2"),
+)
+
+
+def window(settings=None, **options):
+    made = SimpleNamespace(config=[], display=[], emitted=[])
+    made.window = HubSettingsWindow(
+        Config(),
+        settings or DisplaySettings(),
+        False,
+        monitors=MONITORS,
+        apply_autostart=lambda on: None,
+        save=made.config.append,
+        save_display=options.pop("save_display", made.display.append),
+        **options,
+    )
+    made.window.saved.connect(lambda *a: made.emitted.append(a))
+    return made
+
+
+def test_salvar_sem_mexer_nao_perde_nada(qapp):
+    settings = DisplaySettings(
+        theme="light", idle_seconds=75, scroll_amount=7, latitude=-23.55, longitude=-46.63,
+        monitors={
+            "id-1": MonitorPrefs("Mesa", 0, True, 10, 90, [0x87], [15], True, True,
+                                 [ds.CalibrationPoint(50, 40)]),
+            "id-2": MonitorPrefs(order=1), "sumido": MonitorPrefs("Antigo"),
+        },
+        schedule=[ScheduleItem("22:00", "sunset", 30, {"id-1": 9})], schedule_individual=True,
+        hotkeys=[Hotkey("Ctrl+Alt+Up", "offset", 0x12, "id-1", -5), Hotkey("F13", "off")],
+    )  # fmt: skip
+    made = window(settings)
+    saved = made.window.current_settings()
+    assert saved.schedule[0].levels == {"id-1": 9, "id-2": 30}
+    saved.schedule[0].levels.pop("id-2")
+    assert saved == settings
+
+
+def test_cada_mudanca_grava_sozinha_e_so_o_que_mudou(qapp):
+    made = window(
+        DisplaySettings(monitors={"id-1": MonitorPrefs(order=0), "id-2": MonitorPrefs(order=1)})
+    )
+    made.window.start.click()  # vai para o Windows; o config.json acompanha
+    made.window.apply_now()
+    assert len(made.config) == 1 and not made.display
+    made.window.panel_scroll.setValue(9)
+    assert made.window._apply_timer.isActive()
+    made.window.apply_now()
+    assert made.display[0].scroll_panel_amount == 9 and len(made.config) == 1
+    assert made.emitted[-1][0] is None
+    made.window.apply_now()
+    assert len(made.display) == 1  # nada novo, nada gravado
+
+
+def test_fechar_logo_depois_de_mudar_grava(qapp):
+    made = window()
+    made.window.show()
+    made.window.idle_enabled.click()
+    made.window.close()
+    assert made.display[0].idle_enabled
+
+
+def test_linha_nova_tambem_grava(qapp):
+    made = window()
+    row = made.window.monitor_rows[0].calibration.add(ds.CalibrationPoint())
+    made.window.apply_now()
+    row.output.setValue(33)
+    assert made.window._apply_timer.isActive()
+    made.window.apply_now()
+    assert made.display[-1].monitors["id-1"].calibration == [ds.CalibrationPoint(50, 33)]
+
+
+def test_item_incompleto_avisa(qapp):
+    made = window(DisplaySettings(hotkeys=[Hotkey()]))
+    made.window.apply_now()
+    assert "sem teclas" in made.window.error_label.text()
+    made.window.hotkey_list.remove(made.window.hotkey_list.rows[0])
+    made.window.schedule_list.add(ScheduleItem(sun="sunset"))
+    made.window.apply_now()
+    assert "latitude" in made.window.error_label.text()
+    made.window.latitude.setValue(-23.5)
+    made.window.apply_now()
+    assert not made.window.error_label.text()
+
+
+def test_falha_ao_gravar_aparece_na_janela(qapp):
+    def fail(settings):
+        raise OSError("disco cheio")
+
+    made = window(save_display=fail)
+    made.window.animate.click()
+    made.window.apply_now()
+    assert "disco cheio" in made.window.error_label.text()
+
+
+def test_ordem_codigo_digitado_e_deteccao(qapp):
+    asked, wanted = [], []
+    made = window(detect=asked.append)
+    made.window.features_wanted.connect(lambda: wanted.append(1))
+    made.window.order.move(1, 0)
+    assert made.window._apply_timer.isActive()
+    box = made.window.feature_boxes[0]
+    box.code.setText("0x87")
+    box._add_typed()
+    box.code.setText("zz")
+    box._add_typed()
+    assert "inválido" in box.extra_card.hint.text()
+    box.detect_button.click()
+    made.window.set_capabilities({"D1": {0x12: [], 0x60: [17, 15]}})
+    assert asked == ["D1"] and len(wanted) == 2
+    got = made.window.current_settings().monitors
+    assert (got["id-1"].order, got["id-2"].order) == (1, 0)
+    assert (got["id-1"].features, got["id-1"].inputs) == ([0x87], [17, 15])
+
+
+def test_so_aparece_o_que_faz_diferenca(qapp):
+    w = window().window
+    assert w.idle_enabled.isChecked() is False
+    assert w.idle_brightness.isVisibleTo(w.stack.widget(w.pages["Brilho automático"])) is False
+    w.idle_enabled.click()
+    page = w.stack.widget(w.pages["Brilho automático"])
+    assert w.idle_brightness.isVisibleTo(page)
+    assert not w.speed.isVisibleTo(page) and not w.latitude.isVisibleTo(page)
+    row = w.schedule_list.add(ScheduleItem())
+    assert w.speed.isVisibleTo(page) and not w.latitude.isVisibleTo(page)
+    row.sun.setCurrentIndex(row.sun.findData("sunset"))
+    assert w.latitude.isVisibleTo(page)
+    w.animate.click()
+    assert not w.speed.isVisibleTo(page)
+    assert "Perfis" not in w.pages
+
+
+def test_mudar_a_ordem_nao_mexe_nos_cartoes_e_o_nome_acompanha(qapp):
+    w = window().window
+    before = list(w.monitor_rows)
+    w.order.setCurrentRow(1)
+    QTest.keyClick(w.order, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
+    assert w.order.ids() == ["id-2", "id-1"] and w.monitor_rows == before
+    w.monitor_rows[0].name.setText("Mesa")
+    assert w.order.item(1).text() == "Mesa" == w.monitor_rows[0].title.text()
+
+
+def test_cartao_do_monitor_abre_no_clique(qapp):
+    w = window().window
+    row = w.monitor_rows[0]
+    assert not row.name.isVisibleTo(row)
+    w.nav.setCurrentRow(w.pages["Monitores"])
+    w.show()
+    QTest.mouseClick(row.header, Qt.MouseButton.LeftButton)
+    assert row.name.isVisibleTo(row)
+    w.close()
+
+
+def test_recursos_do_monitor_enviam_na_hora_sem_gravar(qapp):
+    sent = []
+    made = window(send_feature=lambda m, code, value: sent.append((m.device_name, code, value)))
+    readings = (FeatureReading("D1", 0x12, 50, 100), FeatureReading("D1", 0x60, 0, 18))
+    made.window.set_features(readings)
+    controls = made.window.feature_boxes[0].controls
+    contrast, source = controls[0x12], controls[0x60]
+    assert (contrast.slider.value(), source.currentText()) == (50, "Escolher")
+    contrast.slider.setValue(60)
+    contrast.slider.setValue(61)
+    made.window.set_features(readings)  # leitura velha não puxa o controle de volta
+    assert contrast.slider.value() == 61
+    contrast._timer.timeout.emit()
+    source.setCurrentIndex(source.findData(17))
+    source.activated.emit(source.currentIndex())
+    assert sent == [("D1", 0x12, 61), ("D1", 0x60, 17)]
+    assert made.window.feature_boxes[0].controls[0x12] is contrast
+    assert not made.window._apply_timer.isActive()
+
+
+def test_relatorio_tem_monitores_e_opcoes(qapp):
+    text = window().window.report_text()
+    assert "LG | D1 | 40%" in text and '"idle_enabled": false' in text
+
+
+def test_painel_pequeno_so_tem_a_engrenagem_a_mais(qapp):
+    opened = []
+    flyout = DeskCtrlFlyout(lambda action: None, on_settings=lambda: opened.append(1))
+    flyout.settings_button.click()
+    assert opened == [1]
+    flyout.apply_state(AppState(monitors=MONITORS))
+    before = len(flyout.findChildren(QSlider))
+    flyout.apply_state(AppState(monitors=MONITORS, features=(FeatureReading("D1", 0x12, 50, 100),)))
+    assert len(flyout.findChildren(QSlider)) == before
+
+
+# ---------- bugs corrigidos ----------
+
+
+class HotkeyWindow(QObject):
+    hotkey, resumed, displays_changed = Signal(int), Signal(), Signal()
+    lock_changed = Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+
+    def start(self): ...
+
+    def stop(self): ...
+
+    def set_hotkeys(self, keys):
+        self.calls.append(list(keys))
+        return [k for k in keys if k == "Ctrl+Alt+X"]
+
+
+def test_atalho_recusado_avisa_uma_vez_e_suspende_ao_escolher_teclas(qapp):
+    settings = DisplaySettings(hotkeys=[Hotkey("Ctrl+Alt+X", "off")])
+    win, told = HotkeyWindow(), []
+    auto = Automation(service(settings), lambda: settings, window=win, queries=Queries(),
+                      load_known=dict, save_known=lambda levels: None)  # fmt: skip
+    auto.hotkeys_refused.connect(told.append)
+    auto.start()
+    auto.settings_changed()
+    assert told == [["Ctrl+Alt+X"]]
+    auto.suspend_hotkeys(True)
+    auto.settings_changed()
+    assert win.calls[-1] == []
+    auto.suspend_hotkeys(False)
+    assert win.calls[-1] == ["Ctrl+Alt+X"] and len(told) == 1
+
+
+def test_escurecido_volta_mesmo_se_bloqueou_ou_perdeu_o_monitor(qapp):
+    robot = Robot(DisplaySettings(idle_enabled=True, idle_seconds=60, idle_brightness=5))
+    robot.queries.idle = 61
+    robot.auto._watch()
+    robot.service.locked = True
+    robot.queries.idle = 0
+    robot.auto._watch()
+    assert robot.auto.dimmed  # bloqueado: o pedido seria descartado
+    robot.service.locked = False
+    state = robot.service.state
+    robot.service.real._state = replace(state, monitors=())
+    robot.auto._watch()
+    assert robot.auto.dimmed
+    robot.service.real._state = state
+    robot.auto._watch()
+    assert robot.levels() == {"id-1": 40, "id-2": 70}
+
+
+def test_monitor_que_recusa_desligar_nao_impede_os_outros():
+    made = service()
+    original = made.backend.write_vcp
+
+    def write(handle, code, value):
+        if handle == 1:
+            raise OSError("recusado")
+        original(handle, code, value)
+
+    made.backend.write_vcp = write
+    made.run(MenuAction("screens_off", "both"))
+    assert made.backend.writes == [(2, 0xD6, 5)] and made.backend.off == 1
+
+
+def test_monitor_ligado_com_a_janela_aberta_aparece(qapp):
+    found = [MONITORS[0]]
+    opener = HubSettingsOpener(
+        Config, lambda *a: None, DisplaySettings, lambda: False, monitors=lambda: tuple(found),
+        save=lambda c: None, save_display=lambda s: None, apply_autostart=lambda on: None,
+    )  # fmt: skip
+    first = opener.open()
+    first.nav.setCurrentRow(3)
+    found.append(MONITORS[1])
+    opener.update_state(AppState(monitors=tuple(found)))
+    assert opener.window is not first and len(opener.window.monitor_rows) == 2
+    assert opener.window.nav.currentRow() == 3
+    opener.window.close()

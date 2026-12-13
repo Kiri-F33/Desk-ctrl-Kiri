@@ -12,7 +12,7 @@ def open_app() -> int:
     if not getattr(sys, "frozen", False):
         # O clique duplo usa o Python do sistema, que não tem o PySide6: reabre com o da .venv.
         if VENV_PYTHONW.is_file() and Path(sys.prefix).resolve() != ROOT / ".venv":
-            subprocess.Popen([str(VENV_PYTHONW), str(ROOT / "TrayHub.pyw"), *sys.argv[1:]])
+            subprocess.Popen([str(VENV_PYTHONW), str(ROOT / "Desk-ctrl.pyw"), *sys.argv[1:]])
             return 0
         sys.path.insert(0, str(ROOT / "src"))
     from desk_ctrl.main import main

@@ -248,10 +248,3 @@ def redraw_window(hwnd: int) -> bool:
         return bool(_user32().RedrawWindow(hwnd, None, None, RDW_INVALIDATE))
     except (OSError, AttributeError):
         return False
-
-
-def window_alive(hwnd: int) -> bool:
-    try:
-        return bool(_user32().IsWindow(hwnd))
-    except (OSError, AttributeError):
-        return False

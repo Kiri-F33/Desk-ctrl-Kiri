@@ -1,5 +1,4 @@
 import os
-import threading
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -12,7 +11,6 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon  # noqa: E402
 
 from desk_ctrl.battery import BatteryReadError, Device  # noqa: E402
 from desk_ctrl.config import Config  # noqa: E402
-from desk_ctrl.flyout import FlyoutPanel  # noqa: E402
 from desk_ctrl.monitor import DeviceStatus  # noqa: E402
 from desk_ctrl.tray_hub import (  # noqa: E402
     ALERT_ICON_HOLD_S,
@@ -120,7 +118,7 @@ def test_controller_cria_e_remove_icones_por_dispositivo(qapp):
 
 def test_menu_so_tem_configuracoes_e_sair(qapp):
     controller = TrayController(lambda: Config(), reader=lambda: [])
-    assert [a.text() for a in controller._menu.actions()] == ["Configurações", "Visual", "Sair"]
+    assert [a.text() for a in controller._menu.actions()] == ["Configurações", "Sair"]
 
 
 def test_clique_esquerdo_emite_icon_clicked_e_direito_nao(qapp):
@@ -292,7 +290,7 @@ def test_segundo_alerta_nao_e_cortado_pelo_timer_do_primeiro(qapp, monkeypatch):
 
 def test_menu_exposto_para_o_widget_da_barra(qapp):
     controller = TrayController(lambda: Config(), reader=lambda: [])
-    assert [a.text() for a in controller.menu.actions()] == ["Configurações", "Visual", "Sair"]
+    assert [a.text() for a in controller.menu.actions()] == ["Configurações", "Sair"]
 
 
 def test_icone_carregando_desenha_o_raio(qapp):
@@ -440,64 +438,13 @@ def _wait_until(qapp: QApplication, condition: Callable[[], bool]) -> None:
     assert condition()
 
 
-def test_reapply_antes_da_primeira_leitura_mantem_lendo_dispositivos(qapp):
-    release = threading.Event()
-
-    def reader() -> list[Device]:
-        release.wait(5)
-        return [Device("A", "Mouse", 80)]
-
-    controller = TrayController(lambda: Config(), reader=reader)
-    panel = FlyoutPanel()
-    controller.statuses_changed.connect(panel.set_statuses)
-    before = panel._message
-    controller.start()
-    try:
-        controller.reapply()
-        assert "lendo" in controller._placeholder.toolTip()
-        assert panel._message == before
-        release.set()
-        _wait_until(qapp, lambda: "A" in controller._icons)
-    finally:
-        release.set()
-        controller._loop.stop()
-    assert not controller._placeholder.isVisible()
 
 
-def test_reapply_nao_apaga_o_erro_da_primeira_leitura(qapp):
-    controller = TrayController(lambda: Config(), reader=lambda: [])
-    controller._loop.start = lambda: None  # sem thread de leitura no teste
-    panel = FlyoutPanel()
-    controller.statuses_changed.connect(panel.set_statuses)
-    controller.error_occurred.connect(panel.set_error)
-    controller.start()
-    controller._show_error("falhou")
-    controller.reapply()
-    assert "falhou" in controller._placeholder.toolTip()
-    assert "falhou" in panel._message
 
 
 # --- erro e ordem dos avisos ---
 
 
-def test_salvar_com_a_leitura_falhando_mantem_o_erro_na_tela(qapp):
-    config = MutableConfig("tray")
-    controller = TrayController(config, reader=lambda: [])
-    panel = FlyoutPanel()
-    controller.statuses_changed.connect(panel.set_statuses)
-    controller.error_occurred.connect(panel.set_error)
-    controller._updated.emit([DeviceStatus(Device("A", "Mouse", 80), NOW, asleep=True)])
-    controller._failed.emit("falhou")
-
-    config.cfg.show_asleep = False
-    controller.reapply()
-    assert "falhou" in panel._message
-    assert "falhou" in controller._placeholder.toolTip()
-
-    controller._updated.emit([])  # leitura boa: o erro velho não pode voltar ao salvar
-    controller.reapply()
-    assert panel._message == "Nenhum dispositivo respondendo."
-    assert "respondendo" in controller._placeholder.toolTip()
 
 
 def test_o_historico_recebe_a_leitura_antes_da_tela(qapp):

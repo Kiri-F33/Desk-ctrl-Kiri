@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from desk_ctrl.battery import Device
-from desk_ctrl.monitor import FORGET_AFTER, MAX_DEVICES, Monitor, last_seen_text
+from desk_ctrl.monitor import FORGET_AFTER, MAX_DEVICES, Monitor
 
 T1 = datetime(2026, 11, 29, 21, 0)
 T2 = datetime(2026, 11, 29, 21, 5)
@@ -131,8 +131,3 @@ def test_limite_de_dispositivos():
     m = Monitor()
     m.update([Device(f"id{i}", f"D{i}", 50) for i in range(10)], T1)
     assert len(m.statuses()) == MAX_DEVICES == 7
-
-
-def test_last_seen_text_hoje_e_outro_dia():
-    assert last_seen_text(datetime(2026, 11, 29, 8, 5), T1) == "08:05"
-    assert last_seen_text(datetime(2026, 11, 28, 23, 59), T1) == "28/11 23:59"

@@ -1,32 +1,31 @@
 """Exercise the Qt tray offscreen with synthetic device state."""
 
-from contextlib import nullcontext
 from dataclasses import replace
 import os
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
-from threading import Event, Thread
-from types import SimpleNamespace
+from threading import Event
 import unittest
-from unittest.mock import Mock, call, patch
-from uuid import uuid4
+from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtCore import QEventLoop, QPoint, QPointF, QRect, QSize, QThread, QTimer, Qt
-from PySide6.QtGui import QFont, QFontDatabase, QWheelEvent
+from PySide6.QtCore import QObject, QEventLoop, QPoint, QPointF, QRect, QSize, QTimer, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton
 
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import call
+from desk_ctrl.monitors_ddcci import MonitorManager
 from desk_ctrl import app, ui_qt
 from desk_ctrl.battery_common import BatteryReading, format_battery_label
-from desk_ctrl.monitors_ddcci import MonitorInfo, MonitorManager
-from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS
-from desk_ctrl.tray import AppState, MenuAction, build_tooltip
-from desk_ctrl.windows_integration import ICO_SIZES
+from desk_ctrl.monitors_ddcci import MonitorInfo
+from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
+from desk_ctrl.tray import AppState, MenuAction
 
 MONITORS = (
     MonitorInfo("lg", "LG FULL HD", True, 74, 0, 100),
@@ -42,34 +41,7 @@ STATE = AppState(monitors=MONITORS, batteries=BATTERIES, can_restore_rgb=True)
 
 
 class TestQtHelpers(unittest.TestCase):
-    def test_taskbar_theme_and_fallback(self):
-        with (
-            patch.object(ui_qt.winreg, "OpenKey"),
-            patch.object(ui_qt.winreg, "QueryValueEx", side_effect=[(0, 4), (1, 4), OSError()]) as query,
-            patch.object(ui_qt, "detect_windows_dark_theme", return_value=False) as fallback,
-        ):
-            self.assertTrue(ui_qt.detect_windows_taskbar_dark_theme())
-            self.assertFalse(ui_qt.detect_windows_taskbar_dark_theme())
-            self.assertFalse(ui_qt.detect_windows_taskbar_dark_theme())
-            self.assertEqual([c.args[-1] for c in query.call_args_list], ["SystemUsesLightTheme"] * 3)
-            fallback.assert_called_once_with()
 
-    def test_tray_battery_priority(self):
-        battery, charging, standby, full = BATTERIES
-        for readings, expected in (
-            ((), "normal"),
-            ((full, replace(battery, percent=31)), "normal"),
-            ((replace(standby, percent=10), replace(battery, percent=None)), "normal"),
-            ((charging, full), "charging"),
-            ((replace(charging, percent=5),), "charging"),
-            ((replace(charging, percent=None, connected=False),), "charging"),
-            ((charging, replace(battery, percent=16), full), "low"),
-            ((replace(battery, percent=30), charging, full), "low"),
-            ((full, charging, battery, replace(battery, percent=15)), "critical"),
-            ((replace(battery, percent=0), battery, charging), "critical"),
-        ):
-            with self.subTest(readings=readings):
-                self.assertEqual(ui_qt.compute_tray_battery_state(readings), expected)
 
     def test_tray_fill_colors_and_height(self):
         for outline in ("#ffffff", "#18181b"):
@@ -143,6 +115,35 @@ class TestQtHelpers(unittest.TestCase):
                 self.assertIn(f"QPushButton#linkBtn:checked:hover {{ background-color: {hover}; }}", style)
 
 
+class PanelHost(QObject):
+    """O mínimo em volta do painel: estado do serviço -> painel, na thread da interface."""
+
+    def __init__(self, app, service):
+        super().__init__()
+        self.service = service
+        self.flyout = ui_qt.DeskCtrlFlyout(service.submit)
+        self._bridge = ui_qt._StateBridge(self)
+        self._bridge.state_updated.connect(self.refresh_state, Qt.ConnectionType.QueuedConnection)
+        self._started = False
+        self.refresh_state()
+
+    def refresh_state(self):
+        self.flyout.apply_state(self.service.state)
+
+    def start(self):
+        self._started = True
+        self.service.start(self._bridge.state_updated.emit)
+
+    def toggle_flyout(self):
+        self.flyout.setVisible(not self.flyout.isVisible())
+
+    def stop(self):
+        self.flyout.hide()
+        if self._started:
+            self._started = False
+            self.service.stop()
+
+
 class TestFlyout(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -158,17 +159,12 @@ class TestFlyout(unittest.TestCase):
 
     def setUp(self):
         self.service = Mock(state=STATE)
-        self.startup_reader = Mock(return_value=False)
-        self.startup_writer = Mock()
-        self.host = ui_qt.QtTrayHost(
-            self.qt, self.service, startup_reader=self.startup_reader, startup_writer=self.startup_writer,
-        )
+        self.host = PanelHost(self.qt, self.service)
         self.flyout = self.host.flyout
         self.addCleanup(self.dispose)
 
     def dispose(self):
         self.host.stop()
-        self.host.menu.deleteLater()
         self.flyout.deleteLater()
         self.host.deleteLater()
 
@@ -178,10 +174,10 @@ class TestFlyout(unittest.TestCase):
         self.flyout.adjustSize()
         self.assertLessEqual(self.flyout.minimumSizeHint().width(), 280)
         flags = self.flyout.windowFlags()
-        self.assertEqual(self.flyout.windowType(), Qt.WindowType.Popup)
+        self.assertEqual(self.flyout.windowType(), Qt.WindowType.Tool)
         self.assertTrue(flags & Qt.WindowType.FramelessWindowHint)
         self.assertTrue(flags & Qt.WindowType.NoDropShadowWindowHint)
-        self.assertFalse(flags & Qt.WindowType.WindowStaysOnTopHint)
+        self.assertTrue(flags & Qt.WindowType.WindowStaysOnTopHint)
         self.assertTrue(self.flyout.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
         pills = self.flyout.findChildren(QFrame, "batteryPill")
         self.assertEqual(len(pills), 4)
@@ -203,136 +199,11 @@ class TestFlyout(unittest.TestCase):
 
     def test_buttons_do_not_take_focus(self):
         buttons = self.flyout.findChildren(QPushButton)
-        self.assertEqual(len(buttons), 18)
+        self.assertEqual(len(buttons), 11)
         for button in buttons:
             with self.subTest(button=button.accessibleName()):
                 self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)
 
-    def test_open_flyout_keeps_position_and_resizes_from_bottom(self):
-        area = self.qt.primaryScreen().availableGeometry()
-        initial_tray_rect = QRect(area.center().x(), area.bottom(), 20, 20)
-        with patch.object(self.host.tray, "geometry", return_value=initial_tray_rect) as tray_geometry:
-            self.host.toggle_flyout()
-            self.qt.processEvents()
-            tray_geometry.assert_called_once_with()
-        old_pos, old_height = self.flyout.pos(), self.flyout.height()
-        with (
-            patch.object(self.host, "position_flyout") as position,
-            patch.object(self.host.tray, "geometry", return_value=QRect()) as tray_geometry,
-            patch.object(self.flyout, "move", wraps=self.flyout.move) as move,
-        ):
-            self.host.refresh_state()
-            self.assertEqual(self.flyout.pos(), old_pos)
-            self.assertEqual(self.flyout.height(), old_height)
-            move.assert_not_called()
-
-            self.service.state = replace(STATE, batteries=BATTERIES[:1])
-            self.host.refresh_state()
-            self.assertLess(self.flyout.height(), old_height)
-            self.assertEqual(self.flyout.x(), old_pos.x())
-            self.assertEqual(self.flyout.y() + self.flyout.height(), old_pos.y() + old_height)
-
-            self.flyout.move(old_pos.x(), area.top() + 8)
-            self.service.state = STATE
-            self.host.refresh_state()
-            self.assertEqual(self.flyout.pos(), QPoint(old_pos.x(), area.top() + 8))
-            position.assert_not_called()
-            tray_geometry.assert_not_called()
-
-    def test_error_toast_overlays_controls_without_relayout(self):
-        self.host.toggle_flyout()
-        self.qt.processEvents()
-        status = self.flyout._status
-        controls = [widget for kind in (QPushButton, ui_qt.WheelSlider, QLabel)
-                    for widget in self.flyout.findChildren(kind) if widget is not status]
-        size, pos = self.flyout.size(), self.flyout.pos()
-        geometries = [widget.geometry() for widget in controls]
-        for message in ("Falha DDC/CI", "Falha DDC/CI ao ajustar os monitores " * 4, ""):
-            with self.subTest(message=message):
-                self.service.state = replace(STATE, status_message=message)
-                self.host.refresh_state()
-                self.qt.processEvents()
-                self.assertEqual((self.flyout.size(), self.flyout.pos()), (size, pos))
-                self.assertEqual([widget.geometry() for widget in controls], geometries)
-                self.assertEqual(status.isVisible(), bool(message))
-                if message:
-                    card = self.flyout._card
-                    self.assertIs(status.parentWidget(), card)
-                    self.assertEqual(status.objectName(), "statusToast")
-                    self.assertTrue(status.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
-                    self.assertEqual(status.width(), card.width() - 16)
-                    self.assertEqual(status.y() + status.height(), card.height() - 8)
-
-    def test_ddc_write_retry_success_and_persistent_error_toast(self):
-        device = r"\\.\DISPLAY2"
-        brightness = 40
-
-        def apply_brightness(handle, raw):
-            nonlocal brightness
-            if backend.write.call_count == 1 or raw == 80:
-                raise OSError("DDC busy")
-            brightness = raw
-
-        backend = Mock(
-            displays=Mock(return_value=[(1, device, True, "SMT22A550", "")]),
-            physical=Mock(side_effect=lambda _: nullcontext([
-                SimpleNamespace(hPhysicalMonitor=1, szPhysicalMonitorDescription=""),
-            ])),
-            read=Mock(side_effect=lambda _: (0, brightness, 100)),
-            write=Mock(side_effect=apply_brightness),
-        )
-        sleep = Mock()
-        service = app.DeskCtrlService(
-            MonitorManager(backend, sleep=sleep),
-            Mock(can_restore_default=Mock(return_value=True), has_default_snapshot=Mock(return_value=False)),
-            Mock(current_readings=Mock(return_value=())),
-        )
-        service._execute(MenuAction("refresh_monitors"))
-        host = ui_qt.QtTrayHost(self.qt, service)
-        flyout = host.flyout
-        host.start()
-        try:
-            host.toggle_flyout()
-            self.qt.processEvents()
-            geometry = flyout.geometry()
-            self.assertTrue(flyout.isVisible())
-            self.assertEqual(flyout._sliders[device][0].value(), 40)
-            self.assertFalse(flyout._status.isVisible())
-            error_text = "Monitor indisponível: SMT22A550"
-            for target, error in ((65, ""), (80, error_text)):
-                with self.subTest(error=error):
-                    backend.write.reset_mock()
-                    sleep.reset_mock()
-                    loop = QEventLoop()
-
-                    def finish_when_applied():
-                        state = service.state
-                        if (backend.write.call_count == 2 and not state.applying_brightness
-                                and state.status_message == error):
-                            loop.quit()
-
-                    host._bridge.state_updated.connect(finish_when_applied, Qt.ConnectionType.QueuedConnection)
-                    try:
-                        flyout._sliders[device][0].setValue(target)
-                        flyout._flush_brightness()
-                        QTimer.singleShot(2000, loop, loop.quit)
-                        loop.exec()
-                    finally:
-                        host._bridge.state_updated.disconnect(finish_when_applied)
-                    self.assertFalse(service.state.applying_brightness)
-                    self.assertEqual(backend.write.call_args_list, [call(1, target)] * 2)
-                    sleep.assert_called_once_with(0.1)
-                    self.assertEqual(service.state.status_message, error)
-                    self.assertEqual(flyout._status.isVisible(), bool(error))
-                    if error:
-                        self.assertEqual(flyout._status.text(), error)
-                    self.assertEqual(flyout._sliders[device][0].value(), 65)
-                    self.assertEqual(flyout.geometry(), geometry)
-        finally:
-            host.stop()
-            host.menu.deleteLater()
-            flyout.deleteLater()
-            host.deleteLater()
 
     @staticmethod
     def wheel(slider, delta):
@@ -361,73 +232,6 @@ class TestFlyout(unittest.TestCase):
         self.wait_for_debounce()
         self.assertEqual(self.service.submit.call_count, 1)
 
-    def test_silent_battery_refresh_keeps_released_slider_until_ddc_finishes(self):
-        for write_fails in (False, True):
-            with self.subTest(write_fails=write_fails):
-                refreshing, finish_refresh = Event(), Event()
-                writing, finish_write, settled = Event(), Event(), Event()
-                readings = (BATTERIES[1],)
-                monitors = MONITORS
-
-                def refresh():
-                    refreshing.set()
-                    if finish_refresh.wait(3):
-                        batteries.current_readings.return_value = readings
-
-                def write(device, value):
-                    nonlocal monitors
-                    writing.set()
-                    if finish_write.wait(3):
-                        if write_fails:
-                            raise OSError("DDC write failed")
-                        monitors = (replace(MONITORS[0], brightness=value - 1), MONITORS[1])
-
-                batteries = Mock(refresh_on_demand=Mock(side_effect=refresh),
-                                 current_readings=Mock(return_value=()))
-                manager = Mock(list_monitors=Mock(side_effect=lambda: monitors),
-                               set_monitor_brightness=Mock(side_effect=write))
-                service = app.DeskCtrlService(manager, Mock(can_restore_default=lambda: False), batteries)
-                service._execute(MenuAction("refresh_monitors"))
-                host = ui_qt.QtTrayHost(self.qt, service)
-
-                def notify():
-                    host._bridge.state_updated.emit()
-                    if writing.is_set() and not service.state.applying_brightness:
-                        settled.set()
-
-                service.on_state_changed = notify
-                service.worker.start()
-                try:
-                    service.submit(MenuAction("refresh_batteries", "silent"))
-                    self.assertTrue(refreshing.wait(2))
-                    slider, label = host.flyout._sliders["lg"]
-                    slider.setSliderDown(True)
-                    slider.setValue(82)
-                    slider.setSliderDown(False)
-                    self.assertIsNone(host.flyout._pending_action)
-                    self.assertTrue(service.state.applying_brightness)
-
-                    finish_refresh.set()
-                    self.assertTrue(writing.wait(2))
-                    self.qt.processEvents()
-                    self.assertEqual(service.state.monitors, MONITORS)
-                    self.assertEqual([pill.reading for pill in host.flyout._battery_pills], list(readings))
-                    self.assertEqual((slider.value(), label.text()), (82, "82%"))
-
-                    finish_write.set()
-                    self.assertTrue(settled.wait(2))
-                    self.qt.processEvents()
-                    final = 74 if write_fails else 81
-                    self.assertEqual((slider.value(), label.text()), (final, f"{final}%"))
-                    self.assertEqual(service.state.status_message, "DDC write failed" if write_fails else "")
-                finally:
-                    finish_refresh.set()
-                    finish_write.set()
-                    service.stop()
-                    host.stop()
-                    host.flyout.deleteLater()
-                    host.menu.deleteLater()
-                    host.deleteLater()
 
     def test_wheel_coalesces_and_clamps(self):
         slider, label = self.flyout._sliders["lg"]
@@ -465,6 +269,20 @@ class TestFlyout(unittest.TestCase):
         self.assertFalse(self.flyout._brightness_timer.isActive())
         self.wait_for_debounce()
         self.assertEqual(self.service.submit.call_count, 2)
+
+    def test_linked_monitors_become_one_control(self):
+        resized = []
+        self.flyout.resized.connect(lambda: resized.append(1))
+        rows = self.flyout._monitor_rows
+        both = self.flyout.fitted_size().height()
+        self.flyout.link.click()
+        self.assertEqual([row.isHidden() for row, *_ in rows], [False, True])
+        self.assertEqual(rows[0][1].text(), "Todos os monitores")
+        self.assertLess(self.flyout.fitted_size().height(), both)
+        self.flyout.link.click()
+        self.assertEqual([row.isHidden() for row, *_ in rows], [False, False])
+        self.assertEqual(rows[0][1].text(), rows[0][2])
+        self.assertEqual(len(resized), 2)
 
     def test_link_skips_hardware_when_both_monitors_are_aligned(self):
         aligned = (MONITORS[0], replace(MONITORS[1], brightness=74))
@@ -578,7 +396,7 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(card._rgb_divider.isHidden() and card._rgb_section.isHidden())
         self.assertTrue(card._status.isHidden())
         self.assertTrue(card.link.isEnabled() and card._refresh_btn.isEnabled())
-        controls = [card.mode_button, card.off_button, *card._swatches.values(),
+        controls = [card.mode_button, card.off_button, card.color_bar,
                     *card._rgb_brightness_buttons.values()]
         self.assertFalse(any(button.isEnabled() for button in controls))
         card.apply_state(STATE)
@@ -586,11 +404,20 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(all(button.isEnabled() for button in controls))
 
     def test_rgb_controls_and_status(self):
-        swatches = self.flyout.findChildren(QPushButton, "rgbSwatch")
-        self.assertEqual([button.toolTip() for button in swatches], [name for name, _ in RGB_PRESETS])
-        for button, (_, rgb) in zip(swatches, RGB_PRESETS):
-            button.click()
-            self.service.submit.assert_called_with(MenuAction("rgb_color", rgb))
+        bar = self.flyout.color_bar
+        bar.resize(254, 22)
+        for x, rgb in ((2, (255, 255, 255)), (27, (255, 0, 0))):
+            QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(x, 11))
+            color = self.service.submit.call_args.args[0].value
+            self.assertLess(max(abs(a - b) for a, b in zip(color, rgb)), 20)
+        bar.show_color((0, 0, 255))
+        self.assertEqual(QColor(*bar.color_at(bar._place)).hue(), 240)
+        self.assertTrue(self.flyout.rival_button.isHidden())
+        self.flyout.apply_state(replace(STATE, rgb_blocked=True))
+        self.assertFalse(self.flyout.rival_button.isHidden())
+        self.flyout.rival_button.click()
+        self.service.submit.assert_called_with(MenuAction("rgb_take_over"))
+        self.flyout.apply_state(STATE)
         off = self.flyout.off_button
         off.click()
         self.service.submit.assert_called_with(MenuAction("rgb_off"))
@@ -609,7 +436,7 @@ class TestFlyout(unittest.TestCase):
             self.service.submit.assert_called_with(MenuAction("rgb_brightness", level))
         self.flyout.apply_state(replace(STATE, rgb_mode="breathing", rgb_brightness=3,
                                         last_rgb_label="Azul", status_message="Falha DDC/CI"))
-        self.assertEqual([b.toolTip() for b in swatches if b.property("selected")], ["Azul"])
+        self.assertIsNotNone(bar._place)
         self.assertEqual([a.text() for a in modes if a.isChecked()], ["Respiração"])
         self.assertEqual(self.flyout._status.text(), "Falha DDC/CI")
         self.assertFalse(self.flyout._status.isHidden())
@@ -624,9 +451,7 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(off.property("active"))
         off.click()
         self.service.submit.assert_called_with(MenuAction("rgb_on"))
-        swatches[-1].click()
-        self.service.submit.assert_called_with(MenuAction("rgb_color", RGB_PRESETS[-1][1]))
-        self.assertFalse(any(button.property("selected") for button in swatches))
+        self.assertIsNone(bar._place)
         self.assertEqual([a.text() for a in modes if a.isChecked()], ["Respiração"])
         self.assertEqual([button.text() for button in segments if button.property("selected")], ["25%"])
         self.flyout.apply_state(AppState())
@@ -768,179 +593,6 @@ class TestFlyout(unittest.TestCase):
         self.assertEqual(refresh.toolTip(), "Atualizar baterias")
         self.assertTrue(refresh.isEnabled())
 
-    def test_native_menu_and_exit(self):
-        self.assertIs(self.host.tray.contextMenu(), self.host.menu)
-        actions = self.host.menu.actions()
-        self.assertEqual([a.text() for a in actions],
-                         ["Atualizar monitores", "Atualizar baterias", "Tema automático (Windows)",
-                          "Iniciar com o Windows", "", "Sair"])
-        self.assertTrue(actions[4].isSeparator())
-        actions[0].trigger()
-        self.service.submit.assert_called_with(MenuAction("refresh_monitors"))
-        actions[1].trigger()
-        self.service.submit.assert_called_with(MenuAction("refresh_batteries"))
-        with patch.object(self.host.tray, "show"), patch.object(self.qt, "quit") as quit_app:
-            self.host.start()
-            actions[5].trigger()
-        quit_app.assert_called_once()
-        self.service.stop.assert_called_once()
-        self.assertFalse(self.host.tray.isVisible())
-
-    def test_app_icon_in_all_qt_surfaces_and_missing_file_fallback(self):
-        self.service.state = replace(STATE, batteries=())
-        with patch.object(ui_qt, "detect_windows_taskbar_dark_theme", return_value=True) as dark:
-            self.host.use_auto_theme()
-            icon = self.host.tray.icon()
-            sizes = [QSize(n, n) for n in (16, 24, 32, 48)]
-            self.assertCountEqual(icon.availableSizes(), sizes)
-            for size in sizes:
-                pixmap = icon.pixmap(size, 1.0)
-                self.assertEqual(pixmap.size(), size)
-                self.assertEqual(pixmap.devicePixelRatio(), 1.0)
-                self.assertEqual(pixmap.toImage(), ui_qt.render_icon_image(size.width()).convertToFormat(
-                    pixmap.toImage().format()))
-            dark.return_value = False
-            self.host.toggle_theme()
-            light = self.host.tray.icon()
-            self.assertEqual(sorted(s.width() for s in light.availableSizes()), [16, 24, 32, 48])
-            self.assertEqual(light.pixmap(32).toImage(), ui_qt.create_tray_icon(False).pixmap(32).toImage())
-            for window in (self.qt, self.flyout):
-                self.assertCountEqual(window.windowIcon().availableSizes(), [QSize(n, n) for n in ICO_SIZES])
-                self.assertEqual(window.windowIcon().pixmap(32).toImage(), icon.pixmap(32).toImage())
-        with TemporaryDirectory() as directory:
-            fallback = ui_qt.load_app_icon(True, Path(directory) / "missing.ico")
-            self.assertEqual(fallback.pixmap(32).toImage(), ui_qt.create_tray_icon(True).pixmap(32).toImage())
-
-    def test_refresh_tray_only_on_battery_or_taskbar_change(self):
-        timers = self.host.findChildren(QTimer) + self.flyout.findChildren(QTimer)
-        neutral = self.qt.windowIcon().cacheKey()
-        with (
-            patch.object(ui_qt, "detect_windows_taskbar_dark_theme", return_value=True) as dark,
-            patch.object(self.host.tray, "setIcon", wraps=self.host.tray.setIcon) as update,
-        ):
-            for reading, state in (
-                (BATTERIES[3], "normal"), (BATTERIES[1], "charging"),
-                (BATTERIES[0], "low"), (replace(BATTERIES[0], percent=15), "critical"),
-            ):
-                self.service.state = replace(STATE, batteries=(reading,))
-                self.host.refresh_state()
-                self.host.refresh_state()
-                update.assert_called_once()
-                update.reset_mock()
-                expected = ui_qt.create_tray_icon(True, state)
-                self.assertEqual(self.host.tray.icon().pixmap(16).toImage(), expected.pixmap(16).toImage())
-                self.assertEqual(self.qt.windowIcon().cacheKey(), neutral)
-                self.assertEqual(self.flyout.windowIcon().cacheKey(), neutral)
-            dark.return_value = False
-            self.host.refresh_state()
-            update.assert_called_once()
-            expected = ui_qt.create_tray_icon(False, "critical")
-            self.assertEqual(self.host.tray.icon().pixmap(16).toImage(), expected.pixmap(16).toImage())
-        self.assertCountEqual(self.host.findChildren(QTimer) + self.flyout.findChildren(QTimer), timers)
-
-    def test_startup_menu_syncs_checks_and_recovers_from_denied_write(self):
-        action = self.host._startup_action
-        self.startup_reader.assert_called_once_with()
-        self.assertTrue(action.isCheckable())
-        self.assertFalse(action.isChecked())
-        self.startup_reader.return_value = True
-        self.host.menu.aboutToShow.emit()
-        self.assertTrue(action.isChecked())
-        self.startup_writer.assert_not_called()
-
-        def write(enabled):
-            self.startup_reader.return_value = enabled
-
-        self.startup_writer.side_effect = write
-        action.trigger()
-        self.startup_writer.assert_called_with(False)
-        self.assertFalse(action.isChecked())
-        action.trigger()
-        self.startup_writer.assert_called_with(True)
-        self.assertTrue(action.isChecked())
-
-        error = PermissionError("Acesso negado")
-        self.startup_writer.side_effect = error
-        action.trigger()
-        self.service.report_error.assert_called_once_with(error)
-        self.assertTrue(action.isChecked())
-        self.assertTrue(self.flyout.isVisible())
-
-    def test_local_socket_reopens_and_raises_existing_flyout(self):
-        name = f"desk_ctrl_test_{uuid4().hex}"
-        host = ui_qt.QtTrayHost(self.qt, self.service, startup_reader=self.startup_reader,
-                                instance_server_name=name)
-        self.addCleanup(host.deleteLater)
-        self.addCleanup(host.flyout.deleteLater)
-        self.addCleanup(host.stop)
-        self.assertTrue(host._instance_server.isListening())
-        self.assertFalse(host.flyout.isVisible())
-        self.assertEqual(host.findChildren(QTimer), [])
-
-        def wait_for(predicate):
-            for _ in range(300):
-                if predicate():
-                    return
-                QTest.qWait(10)
-            self.assertTrue(predicate())
-
-        def notify():
-            script = ("import sys\n"
-                      "sys.path.insert(0, 'src')\n"
-                      "from desk_ctrl.ui_qt import notify_existing_instance\n"
-                      "sys.exit(not notify_existing_instance(sys.argv[1]))\n")
-            with subprocess.Popen([sys.executable, "-B", "-c", script, name],
-                                  cwd=Path(__file__).resolve().parents[1]) as client:
-                # Windows completes the pipe write while the server processes events.
-                wait_for(lambda: client.poll() is not None)
-                self.assertEqual(client.returncode, 0)
-
-        with patch.object(host.flyout, "activateWindow", wraps=host.flyout.activateWindow) as activate:
-            notify()
-            wait_for(host.flyout.isVisible)
-            activate.assert_called_once_with()
-            notify()
-            wait_for(lambda: activate.call_count == 2)
-            self.assertTrue(host.flyout.isVisible())
-        self.service.submit.assert_called_once_with(MenuAction("refresh_batteries"))
-        host.stop()
-        self.assertFalse(host._instance_server.isListening())
-        self.assertFalse(host.flyout.isVisible())
-        self.assertFalse(ui_qt.notify_existing_instance(name, timeout_ms=30))
-
-    def test_theme_button_and_windows_auto_theme(self):
-        button = self.flyout._theme_btn
-        auto = self.host._auto_theme_action
-        scheme_changed = self.qt.styleHints().colorSchemeChanged
-        with (
-            patch.object(ui_qt, "detect_windows_dark_theme", return_value=True) as detect,
-            patch.object(ui_qt, "detect_windows_taskbar_dark_theme", return_value=True),
-        ):
-            scheme_changed.emit(Qt.ColorScheme.Dark)
-            self.assertTrue(auto.isCheckable())
-            self.assertTrue(auto.isChecked())
-            self.assertEqual(button.text(), "☀\ufe0e")
-            self.assertEqual(button.toolTip(), "Usar tema claro")
-            self.assertEqual(button.accessibleName(), button.toolTip())
-            dark_icon_key = self.host.tray.icon().cacheKey()
-            button.click()
-            self.assertFalse(self.flyout._dark)
-            self.assertFalse(auto.isChecked())
-            self.assertEqual(button.text(), "☾")
-            self.assertEqual(button.toolTip(), "Usar tema escuro")
-            self.assertEqual(button.accessibleName(), button.toolTip())
-            self.assertEqual(self.host.tray.icon().cacheKey(), dark_icon_key)
-            scheme_changed.emit(Qt.ColorScheme.Dark)
-            self.assertEqual(self.host.tray.icon().cacheKey(), dark_icon_key)
-            self.assertFalse(self.flyout._dark)
-            auto.trigger()
-            self.assertTrue(auto.isChecked())
-            self.assertTrue(self.flyout._dark)
-            self.assertEqual(self.host.tray.icon().cacheKey(), dark_icon_key)
-            detect.return_value = False
-            scheme_changed.emit(Qt.ColorScheme.Light)
-            self.assertFalse(self.flyout._dark)
-            self.assertTrue(auto.isChecked())
 
     def test_standalone_theme_button(self):
         flyout = ui_qt.DeskCtrlFlyout(Mock())
@@ -950,47 +602,168 @@ class TestFlyout(unittest.TestCase):
         flyout._theme_btn.click()
         self.assertTrue(flyout._dark)
 
-    def test_toggle_debounce_and_on_demand_refresh(self):
-        trigger = QSystemTrayIcon.ActivationReason.Trigger
-        with patch.object(ui_qt, "monotonic", return_value=10) as clock:
-            self.host.tray.activated.emit(trigger)
-            self.assertTrue(self.flyout.isVisible())
-            self.host.tray.activated.emit(trigger)
-            self.assertFalse(self.flyout.isVisible())
-            clock.return_value = 10.24
-            self.host.tray.activated.emit(trigger)
-            self.assertFalse(self.flyout.isVisible())
-            clock.return_value = 10.26
-            self.host.tray.activated.emit(trigger)
-            self.assertTrue(self.flyout.isVisible())
-            self.service.submit.assert_called_once_with(MenuAction("refresh_batteries"))
-            self.flyout.hide()
-            clock.return_value = 13
-            self.host.tray.activated.emit(trigger)
-            self.assertEqual(self.service.submit.call_count, 2)
-        timers = self.flyout.findChildren(QTimer) + self.host.findChildren(QTimer)
-        self.assertCountEqual(timers, [
-            self.flyout._brightness_timer, self.flyout._charge_timer, self.flyout._open_refresh_timer,
-        ])
-        self.assertTrue(self.flyout._brightness_timer.isSingleShot())
-        self.assertFalse(self.flyout._brightness_timer.isActive())
+    def test_error_toast_overlays_controls_without_relayout(self):
+        self.host.toggle_flyout()
+        self.qt.processEvents()
+        status = self.flyout._status
+        controls = [widget for kind in (QPushButton, ui_qt.WheelSlider, QLabel)
+                    for widget in self.flyout.findChildren(kind) if widget is not status]
+        size, pos = self.flyout.size(), self.flyout.pos()
+        geometries = [widget.geometry() for widget in controls]
+        for message in ("Falha DDC/CI", "Falha DDC/CI ao ajustar os monitores " * 4, ""):
+            with self.subTest(message=message):
+                self.service.state = replace(STATE, status_message=message)
+                self.host.refresh_state()
+                self.qt.processEvents()
+                self.assertEqual((self.flyout.size(), self.flyout.pos()), (size, pos))
+                self.assertEqual([widget.geometry() for widget in controls], geometries)
+                self.assertEqual(status.isVisible(), bool(message))
+                if message:
+                    card = self.flyout._card
+                    self.assertIs(status.parentWidget(), card)
+                    self.assertEqual(status.objectName(), "statusToast")
+                    self.assertTrue(status.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+                    self.assertEqual(status.width(), card.width() - 16)
+                    self.assertEqual(status.y() + status.height(), card.height() - 8)
 
-    def test_worker_callback_updates_tooltip_on_qt_thread(self):
-        updated = replace(STATE, last_rgb_label="Azul")
-        applied_on = []
-        with patch.object(self.host.tray, "show"), patch.object(
-            self.flyout, "apply_state", side_effect=lambda state: applied_on.append(QThread.currentThread())
-        ):
-            self.host.start()
-            self.service.state = updated
-            notify = self.service.start.call_args.args[0]
-            worker = Thread(target=notify)
-            worker.start()
-            worker.join()
-            self.assertEqual(applied_on, [])
+    def test_ddc_write_retry_success_and_persistent_error_toast(self):
+        device = r"\\.\DISPLAY2"
+        brightness = 40
+
+        def apply_brightness(handle, raw):
+            nonlocal brightness
+            if backend.write.call_count == 1 or raw == 80:
+                raise OSError("DDC busy")
+            brightness = raw
+
+        backend = Mock(
+            displays=Mock(return_value=[(1, device, True, "SMT22A550", "")]),
+            physical=Mock(side_effect=lambda _: nullcontext([
+                SimpleNamespace(hPhysicalMonitor=1, szPhysicalMonitorDescription=""),
+            ])),
+            read=Mock(side_effect=lambda _: (0, brightness, 100)),
+            write=Mock(side_effect=apply_brightness),
+        )
+        sleep = Mock()
+        service = app.DeskCtrlService(
+            MonitorManager(backend, sleep=sleep),
+            Mock(can_restore_default=Mock(return_value=True), has_default_snapshot=Mock(return_value=False)),
+            Mock(current_readings=Mock(return_value=())),
+        )
+        service._execute(MenuAction("refresh_monitors"))
+        host = PanelHost(self.qt, service)
+        flyout = host.flyout
+        host.start()
+        try:
+            host.toggle_flyout()
             self.qt.processEvents()
-            self.assertEqual(applied_on, [self.qt.thread()])
-            self.assertEqual(self.host.tray.toolTip(), build_tooltip(updated))
+            geometry = flyout.geometry()
+            self.assertTrue(flyout.isVisible())
+            self.assertEqual(flyout._sliders[device][0].value(), 40)
+            self.assertFalse(flyout._status.isVisible())
+            error_text = "Monitor indisponível: SMT22A550"
+            for target, error in ((65, ""), (80, error_text)):
+                with self.subTest(error=error):
+                    backend.write.reset_mock()
+                    sleep.reset_mock()
+                    loop = QEventLoop()
+
+                    def finish_when_applied():
+                        state = service.state
+                        if (backend.write.call_count == 2 and not state.applying_brightness
+                                and state.status_message == error):
+                            loop.quit()
+
+                    host._bridge.state_updated.connect(finish_when_applied, Qt.ConnectionType.QueuedConnection)
+                    try:
+                        flyout._sliders[device][0].setValue(target)
+                        flyout._flush_brightness()
+                        QTimer.singleShot(2000, loop, loop.quit)
+                        loop.exec()
+                    finally:
+                        host._bridge.state_updated.disconnect(finish_when_applied)
+                    self.assertFalse(service.state.applying_brightness)
+                    self.assertEqual(backend.write.call_args_list, [call(1, target)] * 2)
+                    sleep.assert_called_once_with(0.1)
+                    self.assertEqual(service.state.status_message, error)
+                    self.assertEqual(flyout._status.isVisible(), bool(error))
+                    if error:
+                        self.assertEqual(flyout._status.text(), error)
+                    self.assertEqual(flyout._sliders[device][0].value(), 65)
+                    self.assertEqual(flyout.geometry(), geometry)
+        finally:
+            host.stop()
+            pass
+            flyout.deleteLater()
+            host.deleteLater()
+
+    def test_silent_battery_refresh_keeps_released_slider_until_ddc_finishes(self):
+        for write_fails in (False, True):
+            with self.subTest(write_fails=write_fails):
+                refreshing, finish_refresh = Event(), Event()
+                writing, finish_write, settled = Event(), Event(), Event()
+                readings = (BATTERIES[1],)
+                monitors = MONITORS
+
+                def refresh():
+                    refreshing.set()
+                    if finish_refresh.wait(3):
+                        batteries.current_readings.return_value = readings
+
+                def write(device, value):
+                    nonlocal monitors
+                    writing.set()
+                    if finish_write.wait(3):
+                        if write_fails:
+                            raise OSError("DDC write failed")
+                        monitors = (replace(MONITORS[0], brightness=value - 1), MONITORS[1])
+
+                batteries = Mock(refresh_on_demand=Mock(side_effect=refresh),
+                                 current_readings=Mock(return_value=()))
+                manager = Mock(list_monitors=Mock(side_effect=lambda: monitors),
+                               set_monitor_brightness=Mock(side_effect=write))
+                service = app.DeskCtrlService(manager, Mock(can_restore_default=lambda: False), batteries)
+                service._execute(MenuAction("refresh_monitors"))
+                host = PanelHost(self.qt, service)
+
+                def notify():
+                    host._bridge.state_updated.emit()
+                    if writing.is_set() and not service.state.applying_brightness:
+                        settled.set()
+
+                service.on_state_changed = notify
+                service.worker.start()
+                try:
+                    service.submit(MenuAction("refresh_batteries", "silent"))
+                    self.assertTrue(refreshing.wait(2))
+                    slider, label = host.flyout._sliders["lg"]
+                    slider.setSliderDown(True)
+                    slider.setValue(82)
+                    slider.setSliderDown(False)
+                    self.assertIsNone(host.flyout._pending_action)
+                    self.assertTrue(service.state.applying_brightness)
+
+                    finish_refresh.set()
+                    self.assertTrue(writing.wait(2))
+                    self.qt.processEvents()
+                    self.assertEqual(service.state.monitors, MONITORS)
+                    self.assertEqual([pill.reading for pill in host.flyout._battery_pills], list(readings))
+                    self.assertEqual((slider.value(), label.text()), (82, "82%"))
+
+                    finish_write.set()
+                    self.assertTrue(settled.wait(2))
+                    self.qt.processEvents()
+                    final = 74 if write_fails else 81
+                    self.assertEqual((slider.value(), label.text()), (final, f"{final}%"))
+                    self.assertEqual(service.state.status_message, "DDC write failed" if write_fails else "")
+                finally:
+                    finish_refresh.set()
+                    finish_write.set()
+                    service.stop()
+                    host.stop()
+                    host.flyout.deleteLater()
+                    pass
+                    host.deleteLater()
 
 
 class TestLazyQt(unittest.TestCase):
@@ -1043,78 +816,6 @@ with redirect_stdout(output):
         with patch("desk_ctrl.unified.run_unified", return_value=0) as run:
             self.assertEqual(app.main([]), 0)
             run.assert_called_once_with()
-
-    def test_tray_default_explicit_legacy_and_import_fallback(self):
-        calls = Mock()
-        kernel = calls.kernel
-        set_id = calls.shell.SetCurrentProcessExplicitAppUserModelID
-        kernel.CreateMutexW.return_value = 1
-        with (
-            patch.object(app.ct, "WinDLL", side_effect=[kernel, calls.shell] * 3),
-            patch.object(app.ct, "get_last_error", return_value=0),
-            patch.object(app, "DeskCtrlService") as service,
-            patch.object(app, "Tray") as legacy,
-            patch.object(ui_qt, "run_qt_tray", return_value=23) as qt,
-        ):
-            calls.attach_mock(qt, "qt")
-            calls.attach_mock(legacy, "legacy")
-            legacy.return_value.run.return_value = 24
-            self.assertEqual(app.run_tray(), 23)
-            qt.assert_called_once_with(service.return_value)
-            legacy.assert_not_called()
-            self.assertEqual(app.run_tray(legacy=True), 24)
-            with patch.dict(sys.modules, {"desk_ctrl.ui_qt": None}):
-                self.assertEqual(app.run_tray(), 24)
-            self.assertEqual(legacy.call_count, 2)
-            self.assertEqual(qt.call_count, 1)
-            self.assertEqual(kernel.CloseHandle.call_count, 3)
-            self.assertEqual(set_id.call_args_list, [call("DeskCtrl.Tray")] * 3)
-            startup_calls = [entry[0] for entry in calls.mock_calls if entry[0] in
-                             ("kernel.CreateMutexW", "shell.SetCurrentProcessExplicitAppUserModelID",
-                              "qt", "legacy")]
-            for offset, host in enumerate(("qt", "legacy", "legacy")):
-                self.assertEqual(startup_calls[3 * offset:3 * offset + 3], [
-                    "kernel.CreateMutexW", "shell.SetCurrentProcessExplicitAppUserModelID", host,
-                ])
-
-    def test_missing_app_id_api_does_not_prevent_tray_start(self):
-        kernel = Mock()
-        kernel.CreateMutexW.return_value = 1
-        for shell in (object(), OSError("shell32 unavailable")):
-            with (
-                self.subTest(shell=shell),
-                patch.object(app.ct, "WinDLL", side_effect=[kernel, shell]),
-                patch.object(app.ct, "get_last_error", return_value=0),
-                patch.object(app, "DeskCtrlService"),
-                patch.object(ui_qt, "run_qt_tray", return_value=23) as qt,
-            ):
-                self.assertEqual(app.run_tray(), 23)
-                qt.assert_called_once()
-
-    def test_duplicate_instance_notifies_qt_and_skips_service_and_tray_creation(self):
-        kernel = Mock()
-        kernel.CreateMutexW.return_value = 1
-        with (
-            patch.object(app.ct, "WinDLL", return_value=kernel) as dll,
-            patch.object(app.ct, "get_last_error", return_value=183),
-            patch.object(ui_qt, "notify_existing_instance") as notify,
-            patch.object(ui_qt, "QtTrayHost") as host,
-            patch.object(app, "DeskCtrlService") as service,
-            patch.object(app, "Tray") as tray,
-        ):
-            self.assertEqual(app.run_tray(), 0)
-            notify.assert_called_once_with()
-            self.assertEqual(app.run_tray(legacy=True), 0)
-            with patch.dict(sys.modules, {"desk_ctrl.ui_qt": None}):
-                self.assertEqual(app.run_tray(), 0)
-            notify.assert_called_once_with()
-        self.assertEqual(dll.call_args_list, [call("kernel32", use_last_error=True)] * 3)
-        self.assertEqual(kernel.CreateMutexW.call_args_list,
-                         [call(None, False, r"Local\desk_ctrl_single_instance")] * 3)
-        self.assertEqual(kernel.CloseHandle.call_args_list, [call(1)] * 3)
-        host.assert_not_called()
-        service.assert_not_called()
-        tray.assert_not_called()
 
 
 if __name__ == "__main__":

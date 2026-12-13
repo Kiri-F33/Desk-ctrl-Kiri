@@ -1,5 +1,4 @@
 from contextlib import redirect_stdout
-import ctypes as ct
 from dataclasses import replace
 import io
 import json
@@ -17,10 +16,7 @@ from desk_ctrl.app import DeskCtrlService, main
 from desk_ctrl.battery_common import BatteryManager, BatteryReading, format_battery_label
 from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.rgb_ms_argb import RGB_PRESETS, RgbController, WinUsbTransport
-from desk_ctrl.tray import (
-    AppState, MenuAction, MenuItem, MenuSeparator, SubMenu, build_menu_spec,
-    build_tooltip, WNDCLASSEXW, NOTIFYICONDATAW, Tray,
-)
+from desk_ctrl.tray import AppState, MenuAction
 
 
 MONITORS = (MonitorInfo("a", "LG", True, 74, 0, 100),
@@ -28,67 +24,7 @@ MONITORS = (MonitorInfo("a", "LG", True, 74, 0, 100),
 
 
 class TrayTests(unittest.TestCase):
-    def test_layout(self):
-        self.assertEqual(ct.sizeof(WNDCLASSEXW), 80)
-        self.assertEqual(ct.sizeof(NOTIFYICONDATAW), 976)
 
-    def test_menu(self):
-        nodes, actions = build_menu_spec(AppState(MONITORS, True))
-        menus = [node for node in nodes if isinstance(node, SubMenu)]
-        self.assertEqual([m.label for m in menus],
-                         ["Ambos os monitores", "LG (74%)", "Samsung (56%)", "Cor fixa"])
-        for menu, device in zip(menus, [None, "a", "b"]):
-            self.assertIsInstance(menu.children[5], MenuSeparator)
-            choices = [n for n in menu.children if isinstance(n, MenuItem)]
-            self.assertEqual([n.label for n in choices], ["20%", "40%", "60%", "80%", "100%", "+10%", "-10%"])
-            target = "monitor" if device else "all"
-            for node, value in zip(choices, [20, 40, 60, 80, 100, 10, -10]):
-                kind = "step" if abs(value) == 10 else "set"
-                self.assertEqual(actions[node.cmd_id], MenuAction(f"{kind}_{target}_brightness", value, device))
-        self.assertEqual([(n.label, actions[n.cmd_id].value) for n in menus[-1].children], list(RGB_PRESETS))
-        self.assertEqual({n.label: actions[n.cmd_id].kind for n in nodes if isinstance(n, MenuItem) and n.enabled},
-                         {"Atualizar baterias": "refresh_batteries", "Atualizar monitores": "refresh_monitors", "Desligar LEDs": "rgb_off",
-                          "Restaurar padrão da placa-mãe": "rgb_restore", "Sair": "exit"})
-
-    def test_empty(self):
-        nodes, actions = build_menu_spec(AppState())
-        self.assertIn(MenuItem("Nenhum monitor DDC/CI detectado"), nodes)
-        self.assertIn(MenuItem("Restaurar padrão (capture após boot)"), nodes)
-        self.assertIn(MenuItem("Nenhuma bateria detectada"), nodes)
-        self.assertNotIn(0, actions)
-        nodes, _ = build_menu_spec(AppState(MONITORS[:1]))
-        self.assertFalse(any(isinstance(n, SubMenu) and "Ambos" in n.label for n in nodes))
-
-    def test_tooltip(self):
-        monitors = (replace(MONITORS[0], friendly_name="LG FULL HD"),
-                    replace(MONITORS[1], friendly_name="SMT22A550"))
-        batteries = (
-            BatteryReading("v9", "MCHOSE V9 PRO", 20, "battery", True, "mchose"),
-            BatteryReading("x11", "Attack Shark X11", None, "charging", True, "xenta"),
-            BatteryReading("f75", "Aula F75", 78, "standby", False, "aula"),
-            BatteryReading("gm2", "thinkplus-GM2 pro", 90, "full", True, "bluetooth"),
-        )
-        state = AppState(monitors=monitors, batteries=batteries, has_rgb_snapshot=True)
-        self.assertEqual(build_tooltip(state).splitlines(), [
-            "desk-ctrl", "V9: 20%! · X11: ⚡ · F75: 78% zZ · GM2: 90%", "LG 74% · SMT 56%", "RGB: Padrão",
-        ])
-        tip = build_tooltip(replace(state, status_message="🚨" * 150, last_rgb_label="🟣" * 150))
-        self.assertEqual(tip.splitlines()[0], "desk-ctrl — " + "🚨" * 20)
-        self.assertEqual(len(tip.splitlines()), 4)
-        self.assertLessEqual(len(tip.encode("utf-16-le")), 254)
-
-    def test_generic_tooltip(self):
-        names = ("DELL U2723QE", "DELL P2422H", "AOC 24G2", "BenQ XL", "ASUS VG", "")
-        monitors = tuple(replace(MONITORS[0], friendly_name=n, device_name=r"\\.\DISPLAY1") for n in names)
-        bt = BatteryReading("bt", "Headphone Test", 70, "battery", True, "bluetooth")
-        state = AppState(monitors, batteries=(bt,))
-        self.assertEqual(build_tooltip(state).splitlines()[1:], [
-            "Headphone: 70%", "DELL U2723 74% · DELL P2422 74% · AOC 74% · BenQ 74% · ASUS 74% · DISPLAY1 74%",
-        ])
-        self.assertIn("DELL 74%", build_tooltip(AppState(monitors[:1])))
-        self.assertIn("#2", build_tooltip(AppState(monitors[:1] * 2)))
-        long_tip = build_tooltip(replace(state, batteries=(replace(bt, name="🎧" * 20),) * 8))
-        self.assertLessEqual(len(long_tip.encode("utf-16-le")), 254)
 
     def test_rgb_presence_without_write_handle(self):
         transport = WinUsbTransport()
@@ -122,17 +58,10 @@ class TrayTests(unittest.TestCase):
             service._execute(action)
             self.assertFalse(service.state.rgb_available)
             self.assertEqual(service.state.status_message, "")
-            self.assertNotIn("RGB:", build_tooltip(service.state))
-            menu, actions = build_menu_spec(service.state)
-            self.assertIn(MenuItem("RGB MS-ARGB não detectado"), menu)
-            self.assertFalse(any(a.kind.startswith("rgb_") for a in actions.values()))
             capture.side_effect = None
             service._execute(action)
             self.assertTrue(service.state.rgb_available)
 
-    def test_rgb_off_tooltip_has_fallback_without_snapshot(self):
-        state = AppState(rgb_mode="breathing", rgb_off=True)
-        self.assertEqual(build_tooltip(state).splitlines(), ["desk-ctrl", "RGB: Desligado"])
 
     def test_brightness_pending_survives_read_failure_until_last_write_and_clears_on_stop(self):
         manager = Mock()
@@ -185,20 +114,6 @@ class TrayTests(unittest.TestCase):
                         service._execute(action)
                     self.assertEqual(str(raised.exception), "Monitor indisponível: Samsung")
 
-    def test_popup_cleanup(self):
-        tray = object.__new__(Tray)
-        tray.u = Mock()
-        tray.hwnd = 1
-        tray.service = Mock(state=AppState())
-        tray._last_battery_refresh = float("-inf")
-        tray.u.TrackPopupMenuEx.return_value = 2
-        with patch("desk_ctrl.tray.monotonic", return_value=20):
-            tray._popup()
-            tray.u.TrackPopupMenuEx.return_value = 1
-            tray._popup()
-        self.assertEqual(tray.u.DestroyMenu.call_count, 2)
-        self.assertEqual([c.args[0].kind for c in tray.service.submit.call_args_list],
-                         ["refresh_batteries", "refresh_monitors", "refresh_batteries"])
 
     def test_serial_worker(self):
         manager, rgb = Mock(), Mock()
@@ -266,7 +181,6 @@ class TrayTests(unittest.TestCase):
         service._execute(MenuAction("rgb_off"))
         rgb.turn_off.assert_called_once_with()
         self.assertTrue(service.state.rgb_off)
-        self.assertEqual(build_tooltip(service.state).splitlines()[-1], "RGB: Desligado")
         self.assertEqual((service.state.rgb_mode, service.state.rgb_color, service.state.rgb_brightness),
                          ("breathing", red, 3))
         rgb.set_mode.reset_mock()
@@ -375,10 +289,8 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(manager.current_readings(), expected)
         self.assertFalse(any(r.connected or r.low_battery for r in expected))
         self.assertEqual(format_battery_label(expected[2]), "Aula F75: 82% (Standby)")
-        self.assertEqual(build_tooltip(AppState(batteries=expected)),
-                         "desk-ctrl\nV9: 0% zZ · X11: 64% zZ · F75: 82% zZ")
 
-    def test_battery_manager_menu_and_tooltip(self):
+    def test_battery_manager_reads_each_source_once(self):
         low = BatteryReading("mchose", "MCHOSE V9 PRO", 20, "battery", True, "mchose")
         charging = BatteryReading("xenta", "X11", 20, "charging", True, "xenta")
         aula = BatteryReading("aula_f75", "Aula F75", 84, "battery", True, "aula")
@@ -400,7 +312,6 @@ class TrayTests(unittest.TestCase):
                 aula_reader.read_battery.assert_not_called()
                 bt_reader.list_connected.assert_not_called()
                 self.assertEqual(manager.refresh_on_demand(), (low, charging, aula, gm2))
-                state = AppState(batteries=manager.current_readings())
                 mchose_reader.read_battery.assert_called_once_with()
                 aula_reader.read_battery.assert_called_once_with()
                 bt_reader.list_connected.assert_called_once_with()
@@ -412,23 +323,6 @@ class TrayTests(unittest.TestCase):
         xenta_monitor.start.assert_called_once_with(on_passive_update)
         xenta_monitor.stop.assert_called_once_with()
 
-        nodes, actions = build_menu_spec(state)
-        self.assertEqual(nodes[2:6], [
-            MenuItem("MCHOSE V9 PRO: 20% (Bateria baixa)"),
-            MenuItem("X11: 20% (Carregando)"),
-            MenuItem("Aula F75: 84%"),
-            MenuItem("thinkplus-GM2 pro: 90%"),
-        ])
-        self.assertEqual(actions[nodes[6].cmd_id], MenuAction("refresh_batteries"))
-        tip = build_tooltip(state)
-        self.assertEqual(tip, "desk-ctrl\nV9: 20%! · X11: 20%⚡ · F75: 84% · GM2: 90%")
-
-    def test_standby_battery_is_only_in_menu(self):
-        standby = BatteryReading("aula_f75", "Aula F75", None, "standby", False, "aula")
-        state = AppState(batteries=(standby,))
-        nodes, _ = build_menu_spec(state)
-        self.assertIn(MenuItem("Aula F75: Standby"), nodes)
-        self.assertEqual(build_tooltip(state), "desk-ctrl")
 
     def test_probe_batteries_serializes_aula(self):
         reading = BatteryReading("aula_f75", "Aula F75", 84, "battery", True, "aula")

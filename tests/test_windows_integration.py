@@ -24,51 +24,6 @@ class TestStartup(unittest.TestCase):
         self.reg = MagicMock()
         self.key = self.reg.OpenKey.return_value.__enter__.return_value
 
-    def test_reads_nonempty_string_from_current_user(self):
-        for value, enabled in (("desk-ctrl.exe", True), ("", False), (42, False)):
-            with self.subTest(value=value):
-                self.reg.QueryValueEx.return_value = (value, self.reg.REG_SZ)
-                self.assertIs(windows.is_startup_enabled(self.reg), enabled)
-        self.reg.OpenKey.assert_called_with(self.reg.HKEY_CURRENT_USER, windows.RUN_KEY_PATH, 0, self.reg.KEY_READ)
-        self.reg.QueryValueEx.assert_called_with(self.key, "DeskCtrl")
-
-    def test_missing_or_unreadable_startup(self):
-        self.reg.OpenKey.side_effect = FileNotFoundError
-        self.assertFalse(windows.is_startup_enabled(self.reg))
-        self.reg.OpenKey.side_effect = None
-        for error in (FileNotFoundError, PermissionError):
-            self.reg.QueryValueEx.side_effect = error
-            self.assertFalse(windows.is_startup_enabled(self.reg))
-
-    def test_writes_default_or_explicit_launch_command(self):
-        key = self.reg.CreateKeyEx.return_value.__enter__.return_value
-        for command in (None, "desk-ctrl.exe"):
-            with self.subTest(command=command):
-                self.assertTrue(windows.set_startup_enabled(True, command, self.reg))
-                self.reg.SetValueEx.assert_called_with(
-                    key, "DeskCtrl", 0, self.reg.REG_SZ, command or windows.build_launch_command(),
-                )
-        self.reg.CreateKeyEx.assert_called_with(
-            self.reg.HKEY_CURRENT_USER, windows.RUN_KEY_PATH, 0, self.reg.KEY_SET_VALUE,
-        )
-
-    def test_removes_startup_and_handles_already_removed(self):
-        self.assertFalse(windows.set_startup_enabled(False, reg=self.reg))
-        self.reg.OpenKey.assert_called_once_with(
-            self.reg.HKEY_CURRENT_USER, windows.RUN_KEY_PATH, 0, self.reg.KEY_SET_VALUE,
-        )
-        self.reg.DeleteValue.assert_called_once_with(self.key, "DeskCtrl")
-        self.reg.DeleteValue.side_effect = FileNotFoundError
-        self.assertFalse(windows.set_startup_enabled(False, reg=self.reg))
-        self.reg.OpenKey.side_effect = FileNotFoundError
-        self.assertFalse(windows.set_startup_enabled(False, reg=self.reg))
-
-    def test_write_and_delete_propagate_access_errors(self):
-        self.reg.SetValueEx.side_effect = PermissionError
-        self.reg.DeleteValue.side_effect = PermissionError
-        for enabled in (True, False):
-            with self.subTest(enabled=enabled), self.assertRaises(PermissionError):
-                windows.set_startup_enabled(enabled, reg=self.reg)
 
     def test_pythonw_priority_and_quoted_launch_command(self):
         with TemporaryDirectory() as directory:
@@ -156,7 +111,7 @@ class TestShortcut(unittest.TestCase):
             pythonw.touch()
             path = install_shortcut.start_menu_shortcut_path(root)
             self.assertEqual(path.relative_to(root).parts,
-                             ("Microsoft", "Windows", "Start Menu", "Programs", "TrayHub.lnk"))
+                             ("Microsoft", "Windows", "Start Menu", "Programs", "Desk-ctrl.lnk"))
             runner = Mock()
             self.assertEqual(install_shortcut.install_shortcut(path, root, runner), path)
             command, = runner.call_args.args
@@ -165,12 +120,12 @@ class TestShortcut(unittest.TestCase):
             base = str(root).replace("'", "''").replace("\u2019", "\u2019\u2019")
             for line in (
                 "$shell = New-Object -ComObject WScript.Shell",
-                f"$shortcut = $shell.CreateShortcut('{base}\\Microsoft\\Windows\\Start Menu\\Programs\\TrayHub.lnk')",
+                f"$shortcut = $shell.CreateShortcut('{base}\\Microsoft\\Windows\\Start Menu\\Programs\\Desk-ctrl.lnk')",
                 f"$shortcut.TargetPath = '{base}\\.venv\\Scripts\\pythonw.exe'",
                 f"""$shortcut.Arguments = '"{base}\\src\\desk_ctrl\\__main__.py"'""",
                 f"$shortcut.WorkingDirectory = '{base}'",
                 f"$shortcut.IconLocation = '{base}\\assets\\desk-ctrl.ico,0'",
-                "$shortcut.Description = 'TrayHub - Brilho, baterias e RGB'",
+                "$shortcut.Description = 'Desk-ctrl - Brilho, baterias e RGB'",
                 "$shortcut.Save()",
             ):
                 self.assertIn(line, command[-1].splitlines())

@@ -11,7 +11,6 @@ from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from desk_ctrl.battery import Device  # noqa: E402
-from desk_ctrl.flyout import FlyoutPanel, flyout_origin, flyout_origin_over  # noqa: E402
 from desk_ctrl.monitor import DeviceStatus  # noqa: E402
 from desk_ctrl.taskbar import Rect, TaskbarInfo, widget_origin  # noqa: E402
 from desk_ctrl.taskbar_widget import HEIGHT, TaskbarWidget  # noqa: E402
@@ -33,73 +32,6 @@ def bar(top: int, bottom: int, monitor: Rect = SCREEN, scale: float = 1.0) -> Ta
 
 
 # --- conta pura ---
-
-
-def test_barra_embaixo_painel_centrado_acima_do_widget():
-    widget = Rect(2000, 1400, 2200, 1432)  # centro x = 2100
-    x, y = flyout_origin_over(widget, SCREEN, BOTTOM_AREA, 360, 400, bar(1392, 1440))
-    assert x == 2100 - 180
-    assert y + 400 <= widget.top  # acima do widget
-    assert y == 1392 - 400 - 12  # e dentro da área útil, com a margem
-
-
-def test_barra_em_cima_painel_abaixo_do_widget():
-    widget = Rect(2000, 8, 2200, 40)
-    x, y = flyout_origin_over(widget, SCREEN, TOP_AREA, 360, 400, bar(0, 48))
-    assert x == 1920
-    assert y >= widget.bottom and y == 48 + 12
-
-
-def test_nao_sai_da_area_util_pela_direita_nem_pela_esquerda():
-    right = flyout_origin_over(Rect(2400, 1400, 2540, 1432), SCREEN, BOTTOM_AREA, 360, 400, None)
-    assert right[0] == 2560 - 360 - 12
-    left = flyout_origin_over(Rect(20, 1400, 120, 1432), SCREEN, BOTTOM_AREA, 360, 400, None)
-    assert left[0] == 12
-
-
-def test_monitor_que_nao_comeca_em_zero():
-    screen = Rect(2560, 0, 4480, 1080)
-    area = Rect(2560, 0, 4480, 1032)
-    x, _ = flyout_origin_over(Rect(2570, 1040, 2650, 1072), screen, area, 360, 400, None)
-    assert x == 2560 + 12
-    x, _ = flyout_origin_over(Rect(4400, 1040, 4470, 1072), screen, area, 360, 400, None)
-    assert x == 4480 - 360 - 12
-
-
-def test_sem_info_da_barra_decide_pelo_lado_do_widget():
-    _, bottom_y = flyout_origin_over(Rect(1000, 1400, 1100, 1432), SCREEN, BOTTOM_AREA, 360, 400)
-    assert bottom_y == 1392 - 400 - 12
-    _, top_y = flyout_origin_over(Rect(1000, 8, 1100, 40), SCREEN, TOP_AREA, 360, 400)
-    assert top_y == 48 + 12
-
-
-def test_barra_em_auto_ocultar_reserva_a_faixa_dela():
-    # Escondida, a área útil é a tela inteira; a barra aparece por cima ao clicar no widget.
-    x, y = flyout_origin_over(
-        Rect(2000, 1442, 2200, 1474), SCREEN, SCREEN, 360, 400, bar(1438, 1486)
-    )
-    assert y + 400 <= 1440 - 48
-    assert x == 1920
-
-
-def test_painel_mais_alto_que_a_area_mantem_o_topo_a_vista():
-    area = Rect(0, 0, 1366, 720)
-    _, y = flyout_origin_over(
-        Rect(600, 730, 700, 760),
-        Rect(0, 0, 1366, 768),
-        area,
-        360,
-        900,
-        bar(720, 768, Rect(0, 0, 1366, 768)),
-    )
-    assert y == 0
-
-
-def test_o_canto_continua_igual():
-    assert flyout_origin(SCREEN, BOTTOM_AREA, 360, 400, bar(1392, 1440)) == (
-        2560 - 360 - 12,
-        1392 - 400 - 12,
-    )
 
 
 # --- retângulo do widget na tela ---
@@ -211,93 +143,4 @@ def statuses(count: int) -> list[DeviceStatus]:
     return [DeviceStatus(Device(f"D{i}", f"Disp {i}", 80 - i), NOW, False) for i in range(count)]
 
 
-def test_painel_abre_centrado_acima_do_widget(qapp):
-    geo, _ = primary_geometry()
-    info = bar(geo.bottom - 48, geo.bottom, geo)
-    centre = geo.left + geo.width // 2
-    widget_rect = Rect(centre - 90, geo.bottom - 40, centre + 90, geo.bottom - 8)
-    panel = FlyoutPanel(taskbar_finder=lambda: info, anchor_finder=lambda: widget_rect)
-    panel.set_statuses(statuses(2), 20)
-    qapp.processEvents()
-    panel.show_at_corner()
-    try:
-        g = panel.geometry()
-        assert g.left() + g.width() // 2 == centre
-        assert g.bottom() < widget_rect.top
-        assert g.bottom() + 1 == geo.bottom - 48 - 12
-    finally:
-        panel.hide()
-
-
-def test_painel_preso_na_area_util_quando_o_widget_esta_na_ponta(qapp):
-    geo, _ = primary_geometry()
-    info = bar(geo.bottom - 48, geo.bottom, geo)
-    widget_rect = Rect(geo.right - 70, geo.bottom - 40, geo.right - 4, geo.bottom - 8)
-    panel = FlyoutPanel(taskbar_finder=lambda: info, anchor_finder=lambda: widget_rect)
-    panel.show_at_corner()
-    try:
-        assert panel.geometry().right() + 1 == geo.right - 12
-        assert panel.geometry().left() >= geo.left + 12
-    finally:
-        panel.hide()
-
-
-def test_sem_widget_ou_no_modo_bandeja_o_canto_e_como_antes(qapp):
-    geo, _ = primary_geometry()
-    info = bar(geo.bottom - 48, geo.bottom, geo)
-    corner = FlyoutPanel(taskbar_finder=lambda: info)
-    none = FlyoutPanel(taskbar_finder=lambda: info, anchor_finder=lambda: None)
-    for panel in (corner, none):
-        panel.show_at_corner()
-        try:
-            assert panel.geometry().right() + 1 == geo.right - PANEL_MARGIN_OFFSET
-            assert panel.geometry().bottom() + 1 == geo.bottom - 48 - 12
-        finally:
-            panel.hide()
-        qapp.processEvents()
-
-
 PANEL_MARGIN_OFFSET = 12
-
-
-@pytest.mark.parametrize("edge", ["bottom", "top"])
-def test_painel_aberto_continua_centrado_e_dentro_da_tela_quando_a_lista_muda(qapp, edge):
-    geo, _ = primary_geometry()
-    top = geo.top if edge == "top" else geo.bottom - 48
-    info = bar(top, top + 48, geo)
-    centre = geo.left + geo.width // 2
-    widget_rect = Rect(centre - 90, top + 8, centre + 90, top + 40)
-    panel = FlyoutPanel(taskbar_finder=lambda: info, anchor_finder=lambda: widget_rect)
-    qapp.processEvents()
-    panel.show_at_corner()
-    try:
-        for count in (0, 1, 3, 1):
-            panel.set_statuses(statuses(count), 20)
-            qapp.processEvents()
-            g = panel.geometry()
-            assert g.left() + g.width() // 2 == centre
-            assert g.top() >= geo.top + (48 if edge == "top" else 0)
-            if edge == "bottom":
-                assert g.bottom() + 1 <= geo.bottom - 48 - 12 + 1
-                assert g.bottom() < widget_rect.top
-            else:
-                assert g.top() > widget_rect.bottom
-    finally:
-        panel.hide()
-
-
-def test_reabrir_usa_o_widget_de_agora(qapp):
-    geo, _ = primary_geometry()
-    info = bar(geo.bottom - 48, geo.bottom, geo)
-    where = {"rect": Rect(geo.left + 100, geo.bottom - 40, geo.left + 280, geo.bottom - 8)}
-    panel = FlyoutPanel(taskbar_finder=lambda: info, anchor_finder=lambda: where["rect"])
-    panel.show_at_corner()
-    first = panel.geometry().center().x()
-    panel.hide()
-    qapp.processEvents()
-    where["rect"] = Rect(geo.left + 400, geo.bottom - 40, geo.left + 580, geo.bottom - 8)
-    panel.show_at_corner()
-    try:
-        assert panel.geometry().center().x() > first
-    finally:
-        panel.hide()

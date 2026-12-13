@@ -135,7 +135,7 @@ def test_startup_command_sem_pythonw_usa_o_proprio_python(tmp_path):
 
 
 def test_nome_da_entrada_real_nao_e_alterado_pelos_testes():
-    assert autostart.VALUE_NAME == "TrayHub"
+    assert autostart.VALUE_NAME == "Desk-ctrl"
     assert REAL_KEYS[0].endswith(r"CurrentVersion\Run")
     assert REAL_KEYS[1].endswith(r"StartupApproved\Run")
 
@@ -154,3 +154,13 @@ def test_empacotado_o_autostart_aponta_para_o_exe(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", r"C:\Apps\BatteryHub\BatteryHub.exe")
     assert autostart.startup_command() == r'"C:\Apps\BatteryHub\BatteryHub.exe"'
+
+
+def test_app_instalado_assume_o_inicio_da_copia_antiga(temp_key, temp_approved, monkeypatch):
+    monkeypatch.setattr(autostart, "startup_command", lambda: '"novo.exe"')
+    assert not autostart.point_to_this_app(temp_key, temp_approved)  # desligado continua desligado
+    autostart.set_enabled(True, "antigo", temp_key, approved_key=temp_approved)
+    assert autostart.point_to_this_app(temp_key, temp_approved)
+    with autostart.winreg.OpenKey(autostart.winreg.HKEY_CURRENT_USER, temp_key) as key:
+        assert autostart.winreg.QueryValueEx(key, autostart.VALUE_NAME)[0] == '"novo.exe"'
+    assert not autostart.point_to_this_app(temp_key, temp_approved)

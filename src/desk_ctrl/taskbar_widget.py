@@ -16,10 +16,11 @@ from PySide6.QtGui import (
     QGuiApplication,
     QMouseEvent,
     QPainter,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import QMenu, QToolTip, QWidget
 
-from desk_ctrl.flyout import COLOR_LOW_ON_DARK, GLYPH_CHARGING, ICON_FONTS, glyph_for
+from desk_ctrl.device_view import GLYPH_CHARGING, ICON_FONTS, glyph_for
 from desk_ctrl.identity import TASKBAR_WINDOW_TITLE
 from desk_ctrl.monitor import MAX_DEVICES, DeviceStatus, status_summary
 from desk_ctrl.taskbar import (
@@ -32,7 +33,14 @@ from desk_ctrl.taskbar import (
     widget_logical_rect,
     widget_origin,
 )
-from desk_ctrl.visual import DEFAULT_VISUAL, VISUAL_CLASSICO, make_font, metrics_for, theme_colors
+from desk_ctrl.visual import (
+    COLOR_LOW_ON_DARK,
+    DEFAULT_VISUAL,
+    VISUAL_CLASSICO,
+    make_font,
+    metrics_for,
+    theme_colors,
+)
 
 # (janela do widget, janela da barra, x, y, largura, altura) -> encaixou?
 Embedder = Callable[[int, int, int, int, int, int], bool]
@@ -102,6 +110,7 @@ class TaskbarWidget(QWidget):
     """
 
     clicked = Signal()
+    scrolled = Signal(int)  # roda do mouse: +1 para cima, -1 para baixo
 
     def __init__(
         self,
@@ -227,6 +236,10 @@ class TaskbarWidget(QWidget):
         else:
             self._placed = None
 
+    def taskbar(self) -> TaskbarInfo | None:
+        """A barra de agora (leitura), ou None se não há barra."""
+        return self._finder()
+
     def global_rect(self) -> Rect | None:
         """Onde o widget está na tela (pixels lógicos), ou None se não está à vista.
 
@@ -312,6 +325,12 @@ class TaskbarWidget(QWidget):
         self._hover = False
         self._repaint()
         super().leaveEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta:
+            self.scrolled.emit(1 if delta > 0 else -1)
+        event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

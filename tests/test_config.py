@@ -60,11 +60,11 @@ def test_migra_dados_do_python_da_store_sem_sobrescrever(tmp_path):
 
     local = tmp_path / "Local"
     source = local / "Packages" / "PythonSoftwareFoundation.Python.3.12_abc" / "LocalCache"
-    source = source / "Roaming" / "TrayHub"
+    source = source / "Roaming" / "Desk-ctrl"
     source.mkdir(parents=True)
     (source / "config.json").write_text('{"interval_s": 60}', encoding="utf-8")
     (source / "historico.csv").write_text("antigo", encoding="utf-8")
-    target = tmp_path / "Roaming" / "TrayHub"
+    target = tmp_path / "Roaming" / "Desk-ctrl"
     target.mkdir(parents=True)
     (target / "historico.csv").write_text("já existe", encoding="utf-8")
 

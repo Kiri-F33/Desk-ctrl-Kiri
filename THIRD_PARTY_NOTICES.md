@@ -1,0 +1,78 @@
+# Avisos de terceiros
+
+O Desk-ctrl é distribuído sob a [GNU GPL v3](LICENSE). Ele inclui ou deriva do trabalho abaixo.
+
+## desk-ctrl, de Patrick (patrickfgod)
+
+Base do projeto: painel, brilho DDC/CI, leitura de baterias, RGB Maxsun e o ícone.
+<https://github.com/patrickfgod/desk-ctrl>
+
+```
+MIT License
+
+Copyright (c) 2026 Patrick (patrickfgod)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Twinkle Tray, de Xander Frangos
+
+As opções de brilho (horários, inatividade, atalhos, calibração) seguem as do Twinkle Tray,
+reescritas em Python. <https://github.com/xanderfrangos/twinkle-tray>
+
+```
+MIT License
+
+Copyright (c) 2019 Xander Frangos
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## BatteryHub
+
+O widget da barra de tarefas, os alertas e os apelidos vêm de uma reescrita em Python do
+BatteryHub, distribuído sob a GNU GPL v3 (o mesmo texto de [LICENSE](LICENSE)).
+
+## OpenRGB
+
+O protocolo do ASUS AURA foi implementado a partir do que o projeto OpenRGB documentou.
+<https://gitlab.com/CalcProgrammer1/OpenRGB>
+
+## No instalador
+
+- **Qt 6 e PySide6** (The Qt Company): GNU LGPL v3. As bibliotecas ficam em arquivos separados, na
+  pasta `_internal`, e podem ser trocadas. Código-fonte: <https://download.qt.io/official_releases/>.
+- **Python** (Python Software Foundation): PSF License. <https://docs.python.org/3/license.html>
+- **PyInstaller**: GNU GPL v2, com exceção que permite distribuir o programa gerado.

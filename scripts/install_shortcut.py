@@ -33,7 +33,7 @@ def render_app_icon_ico(output_path: Path | None = None) -> Path:
 
 
 def start_menu_shortcut_path(appdata: Path | None = None) -> Path:
-    return (appdata or Path(os.environ["APPDATA"])) / "Microsoft/Windows/Start Menu/Programs/TrayHub.lnk"
+    return (appdata or Path(os.environ["APPDATA"])) / "Microsoft/Windows/Start Menu/Programs/Desk-ctrl.lnk"
 
 
 def _powershell_literal(value: str | Path) -> str:
@@ -53,7 +53,7 @@ def install_shortcut(shortcut_path=None, root=None, runner=subprocess.run) -> Pa
         f"$shortcut.Arguments = {_powershell_literal(arguments)}",
         f"$shortcut.WorkingDirectory = {_powershell_literal(root)}",
         f"$shortcut.IconLocation = {_powershell_literal(f'{find_icon_path(root)},0')}",
-        "$shortcut.Description = 'TrayHub - Brilho, baterias e RGB'",
+        "$shortcut.Description = 'Desk-ctrl - Brilho, baterias e RGB'",
         "$shortcut.Save()",
     ))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,7 +70,7 @@ def remove_shortcut(shortcut_path=None) -> bool:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Gerenciar o atalho do TrayHub no Menu Iniciar")
+    parser = argparse.ArgumentParser(description="Gerenciar o atalho do Desk-ctrl no Menu Iniciar")
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--remove", action="store_true", help="remover o atalho")
     options.add_argument("--generate-icon", action="store_true", help="gerar o ícone do aplicativo")

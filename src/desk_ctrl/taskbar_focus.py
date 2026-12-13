@@ -318,7 +318,7 @@ class BarKeeper:
 
     `close(motivo)` é quem esconde o painel. Tudo ligado em `opened` e desligado em `closed`.
     Um método ligado é guardado como referência fraca: o painel guarda esta vigia, e o ciclo
-    painel -> vigia -> painel só se desfaria no coletor (ver `tests/test_sem_ciclo_qt.py`).
+    painel -> vigia -> painel só se desfaria no coletor (nada o solta sozinho).
     """
 
     def __init__(self, api: NullFocus, close: Callable[[str], None]) -> None:

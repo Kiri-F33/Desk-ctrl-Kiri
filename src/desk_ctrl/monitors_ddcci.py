@@ -3,7 +3,7 @@
 from contextlib import contextmanager, ExitStack
 import ctypes as ct
 from ctypes import wintypes as w
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
 
 from .win32_common import bind, format_win32_error
@@ -81,6 +81,7 @@ class MonitorInfo:
     brightness: int
     min_brightness: int
     max_brightness: int
+    monitor_id: str = field(default="", compare=False)  # estável entre reinícios
 
 
 def clamp_brightness(value: int) -> int:
@@ -245,7 +246,7 @@ class MonitorManager:
                         except OSError:
                             continue
                         result.append(MonitorInfo(device, name or description or device,
-                                                  primary, value, low, high))
+                                                  primary, value, low, high, path or device))
             except OSError:
                 continue
         return result

@@ -18,13 +18,6 @@ class DeviceStatus:
     asleep: bool = False  # True: não respondeu na última leitura; `device.level` é antigo
 
 
-def last_seen_text(last_seen: datetime, now: datetime | None = None) -> str:
-    """Hora da última leitura: só `HH:MM` se foi hoje, `dd/mm HH:MM` se foi outro dia."""
-    now = now or datetime.now()
-    fmt = "%H:%M" if last_seen.date() == now.date() else "%d/%m %H:%M"
-    return last_seen.strftime(fmt)
-
-
 NBSP = " "  # espaço que não quebra a linha: a data e a hora nunca se separam
 
 

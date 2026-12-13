@@ -1,28 +1,30 @@
 """Compact Qt flyout for the Windows notification area."""
 
-from collections.abc import Iterable
-from pathlib import Path
 from time import monotonic, sleep
 import winreg
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtCore import (
+    QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
+)
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
-    QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 from .battery_common import BatteryReading, format_battery_label
-from .rgb_ms_argb import COLOR_MODES, RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS
-from .tray import AppState, MenuAction, build_tooltip
-from .windows_integration import SINGLE_INSTANCE_NAME, find_icon_path, is_startup_enabled, set_startup_enabled
+from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
+from .taskbar import Rect
+from .taskbar_focus import CLOSE_FOREGROUND, CLOSE_TOGGLE, POLL_MS as INPUT_POLL_MS, BarKeeper, default_focus
+from .tray import AppState, MenuAction
+from .windows_integration import SINGLE_INSTANCE_NAME
 
 CARD_WIDTH = 280
 DEBOUNCE_MS = 120
 OPEN_REFRESH_MS = 3500
 _SHOW_REQUEST = b"show\n"
-MODE_LABELS = dict(RGB_MODES)
+_QUIT_REQUEST = b"quit\n"
 BATTERY_COLORS = {
     True: ("#27272B", "#2E2E33", "#A1A1AA", "#F87171"),
     False: ("#EAEAEE", "#DCDCE0", "#52525B", "#DC2626"),
@@ -41,13 +43,6 @@ def detect_windows_dark_theme() -> bool:
         return _windows_dark_theme("AppsUseLightTheme")
     except OSError:
         return True
-
-
-def detect_windows_taskbar_dark_theme() -> bool:
-    try:
-        return _windows_dark_theme("SystemUsesLightTheme")
-    except OSError:
-        return detect_windows_dark_theme()
 
 
 def build_stylesheet(dark: bool) -> str:
@@ -100,9 +95,6 @@ def build_stylesheet(dark: bool) -> str:
         QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"] {{
             background-color: {active}; border-color: {active_border};
         }}
-        QPushButton#rgbSwatch {{ border: 2px solid transparent; border-radius: 10px; padding: 0; }}
-        QPushButton#rgbSwatch:hover,
-        QPushButton#rgbSwatch[selected="true"] {{ border-color: {active_border}; }}
         QSlider::groove:horizontal {{ height: 4px; border-radius: 2px; background: {groove}; }}
         QSlider::sub-page:horizontal {{ background: {fill}; border-radius: 2px; }}
         QSlider::handle:horizontal {{
@@ -115,6 +107,18 @@ def build_stylesheet(dark: bool) -> str:
     """
 
 
+def area_without_taskbar(screen, available, taskbar) -> QRect:
+    """Área útil sem a barra, também em auto-ocultar (aí o Windows diz que a tela toda é livre)."""
+    area = QRect(available)
+    if taskbar is None:
+        return area
+    if taskbar.edge == "top":
+        area.setTop(max(area.top(), screen.top() + taskbar.thickness))
+    else:
+        area.setBottom(min(area.bottom(), screen.bottom() - taskbar.thickness))
+    return area
+
+
 def compute_popup_position(available_rect, popup_size, tray_rect=None, margin=8) -> QPoint:
     left = available_rect.left() + margin
     right = max(left, available_rect.right() - popup_size.width() - margin)
@@ -125,20 +129,6 @@ def compute_popup_position(available_rect, popup_size, tray_rect=None, margin=8)
         y = top if tray_rect.bottom() <= available_rect.top() + 4 else bottom
         return QPoint(max(left, min(x, right)), y)
     return QPoint(right, bottom)
-
-
-def compute_tray_battery_state(batteries: Iterable[BatteryReading]) -> str:
-    state = "normal"
-    for reading in batteries:
-        if reading.state == "charging":
-            if state == "normal":
-                state = "charging"
-        elif reading.connected and reading.percent is not None:
-            if reading.percent <= 15:
-                return "critical"
-            if reading.percent <= 30:
-                state = "low"
-    return state
 
 
 def render_icon_image(size: int, color: str = "#FFFFFF", state: str = "normal") -> QImage:
@@ -193,27 +183,6 @@ def render_icon_image(size: int, color: str = "#FFFFFF", state: str = "normal") 
         painter.fillRect(QRectF(12, 1, 3, 1), ink)
         painter.drawRoundedRect(QRectF(11.5, 2.5, 4, 12), 0.75, 0.75)
     return image
-
-
-def create_tray_icon(dark: bool, state: str = "normal") -> QIcon:
-    icon = QIcon()
-    for size in (16, 24, 32, 48):
-        image = render_icon_image(size, "#FFFFFF" if dark else "#18181B", state)
-        pixmap = QPixmap.fromImage(image)
-        pixmap.setDevicePixelRatio(1.0)
-        icon.addPixmap(pixmap)
-    return icon
-
-
-def load_app_icon(dark: bool = True, icon_path: Path | None = None, state: str = "normal") -> QIcon:
-    if not dark or state != "normal":
-        return create_tray_icon(dark, state)
-    path = icon_path or find_icon_path()
-    if path.is_file():
-        icon = QIcon(str(path))
-        if not icon.isNull():
-            return icon
-    return create_tray_icon(True, "normal")
 
 
 def short_battery_name(reading: BatteryReading) -> str:
@@ -388,19 +357,120 @@ class BatteryPill(QFrame):
         painter.strokePath(outline, QPen(QColor(low if self.reading.low_battery else border), 1))
 
 
+class ColorBar(QWidget):
+    """Barra única de cor: branco na ponta esquerda e todos os tons no resto."""
+
+    picked = Signal(object)  # (r, g, b)
+    WHITE = 0.08  # parte da barra que é branca
+    KNOB = 14
+
+    def __init__(self):
+        super().__init__(accessibleName="Cor do gabinete", toolTip="Arraste para escolher a cor")
+        self.setFixedHeight(22)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._place = None  # 0 a 1; None: o modo atual não usa cor
+        self._dragging = False
+        self._waiting = None
+        self._timer = QTimer(self, singleShot=True, interval=DEBOUNCE_MS)
+        self._timer.timeout.connect(self._send)
+
+    def color_at(self, place):
+        if place < self.WHITE:
+            return 255, 255, 255
+        hue = (place - self.WHITE) / (1 - self.WHITE)
+        return QColor.fromHsvF(min(hue, 0.999), 1, 1).getRgb()[:3]
+
+    def show_color(self, rgb):
+        """Cor aplicada agora. Escolhendo, quem manda é o mouse."""
+        if self._dragging or self._waiting is not None:
+            return
+        if rgb is None:
+            self._place = None
+        elif self._place is None or self.color_at(self._place) != tuple(rgb):
+            color = QColor(*rgb)
+            white = color.hsvSaturationF() < 0.3
+            hue = max(0.0, color.hsvHueF())
+            self._place = self.WHITE / 2 if white else self.WHITE + hue * (1 - self.WHITE)
+        self.update()
+
+    def _pick(self, event):
+        span = max(1, self.width() - self.KNOB)
+        self._place = max(0.0, min(1.0, (event.position().x() - self.KNOB / 2) / span))
+        self._waiting = self.color_at(self._place)
+        if not self._timer.isActive():  # a cor acompanha o arrasto sem encher a fila
+            self._timer.start()
+        self.update()
+
+    def _send(self):
+        if self._waiting is not None:
+            color, self._waiting = self._waiting, None
+            self.picked.emit(color)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._pick(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self._pick(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            self._timer.stop()
+            self._send()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        half = self.KNOB / 2
+        track = QRectF(half - 4, self.height() / 2 - 4, self.width() - self.KNOB + 8, 8)
+        colors = QLinearGradient(half, 0, self.width() - half, 0)
+        colors.setColorAt(0, QColor("white"))
+        colors.setColorAt(self.WHITE - 0.001, QColor("white"))
+        for step in range(13):
+            place = self.WHITE + (1 - self.WHITE) * step / 12
+            colors.setColorAt(min(place, 1.0), QColor(*self.color_at(place)))
+        painter.setBrush(colors)
+        painter.setPen(QPen(QColor(128, 128, 128, 120), 1))  # o branco aparece no tema claro
+        painter.drawRoundedRect(track, 4, 4)
+        if self._place is not None:
+            x = half + self._place * (self.width() - self.KNOB)
+            painter.setPen(QPen(QColor("white"), 2))
+            painter.setBrush(QColor(*self.color_at(self._place)))
+            painter.drawEllipse(QPointF(x, self.height() / 2), half - 1, half - 1)
+            painter.setPen(QPen(QColor(0, 0, 0, 110), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(x, self.height() / 2), half, half)
+
+
 class WheelSlider(QSlider):
     def wheelEvent(self, event):
         delta = event.angleDelta().y() or event.angleDelta().x()
         if delta:
-            self.setValue(self.value() + (self.singleStep() if delta > 0 else -self.singleStep()))
+            step = getattr(self.window(), "scroll_step", self.singleStep())
+            self.setValue(self.value() + (step if delta > 0 else -step))
         event.accept()
 
 
+def _as_rect(rect) -> Rect:
+    return Rect(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
+
+
 class DeskCtrlFlyout(QWidget):
-    def __init__(self, submit, on_toggle_theme=None):
-        flags = (Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint
-                 | Qt.WindowType.NoDropShadowWindowHint)
+    resized = Signal()  # o conteúdo mudou de altura fora de `apply_state`
+    scroll_step = 5  # quanto a roda do mouse muda nos controles
+
+    def __init__(self, submit, on_toggle_theme=None, on_settings=None, focus=None):
+        # Não é Popup: um Popup toma o primeiro plano e a barra em auto-ocultar desce.
+        flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                 | Qt.WindowType.NoDropShadowWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                 | Qt.WindowType.WindowDoesNotAcceptFocus)
         super().__init__(None, flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedWidth(CARD_WIDTH)
         self.last_hidden_at = float("-inf")
@@ -415,19 +485,28 @@ class DeskCtrlFlyout(QWidget):
         self._charge_timer.timeout.connect(self._advance_charge)
         self._open_refresh_timer = QTimer(self, interval=OPEN_REFRESH_MS)
         self._open_refresh_timer.timeout.connect(self._refresh_batteries_silently)
+        self.anchor_finder = lambda: None  # retângulo do widget da barra
+        self._focus = focus if focus is not None else default_focus()
+        self._keeper = BarKeeper(self._focus, self._keeper_close)
+        self._close_reason = None
+        self._input_timer = QTimer(self, interval=INPUT_POLL_MS)
+        self._input_timer.timeout.connect(self._poll_input)
         self._charge_phase = 0.0
         self._dark = True
         self._monitor_keys = None
         self._batteries = None
+        self._finding = (False, False)  # monitores e baterias ainda na 1ª leitura
         self._battery_pills = []
         self._charging_pills = []
         self._sliders = {}
-        self._swatches = {}
+        self._monitor_rows = []  # (linha, rótulo do nome, nome)
         self._rgb_off = False
 
         self._card = card = QFrame(objectName="card")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        # Sem isto o layout aumenta a janela sozinho, antes de ela mudar de lugar, e o painel pula.
+        outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         outer.addWidget(card)
         self._body = QVBoxLayout(card)
         self._body.setContentsMargins(12, 9, 12, 11)
@@ -439,7 +518,13 @@ class DeskCtrlFlyout(QWidget):
         if on_toggle_theme is None:
             on_toggle_theme = lambda: self.apply_theme(not self._dark)
         self._theme_btn.clicked.connect(on_toggle_theme)
-        self._add_header("BATERIA", self._theme_btn, self._refresh_btn)
+        header = [self._theme_btn, self._refresh_btn]
+        if on_settings is not None:
+            self.settings_button = QPushButton("\u2699\ufe0e", objectName="iconBtn", toolTip="Configurações",
+                                               accessibleName="Configurações")
+            self.settings_button.clicked.connect(on_settings)
+            header.append(self.settings_button)
+        self._add_header("BATERIA", *header)
         self._battery_grid = QGridLayout()
         self._battery_grid.setSpacing(5)
         self._battery_grid.setColumnStretch(0, 1)
@@ -465,30 +550,16 @@ class DeskCtrlFlyout(QWidget):
         self.mode_button = QPushButton(objectName="modeBtn", accessibleName="Modo do gabinete")
         self._mode_menu = QMenu(self.mode_button)
         self._mode_actions = {}
-        for key, name in RGB_MODES:
-            choice = self._mode_menu.addAction(name)
-            choice.setCheckable(True)
-            choice.triggered.connect(lambda checked=False, mode=key: submit(MenuAction("rgb_mode", mode)))
-            self._mode_actions[key] = choice
+        self._rgb_modes = ()
+        self._fill_modes(RGB_MODES)
         self.mode_button.setMenu(self._mode_menu)
         self.off_button = QPushButton("Off", objectName="chipBtn")
         self.off_button.clicked.connect(lambda: submit(MenuAction("rgb_on" if self._rgb_off else "rgb_off")))
         self._add_header("GABINETE", self.mode_button, self.off_button, layout=section)
-        colors = QHBoxLayout()
-        colors.setContentsMargins(3, 2, 3, 0)
-        colors.setSpacing(0)
-        for i, (name, rgb) in enumerate(RGB_PRESETS):
-            if i:
-                colors.addStretch()
-            swatch = QPushButton(objectName="rgbSwatch", toolTip=name, accessibleName=name)
-            swatch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            swatch.setFixedSize(20, 20)
-            swatch.setStyleSheet(f"QPushButton {{ background-color: rgb{rgb}; }}")
-            swatch.clicked.connect(lambda checked=False, value=rgb: submit(MenuAction("rgb_color", value)))
-            self._swatches[rgb] = swatch
-            colors.addWidget(swatch)
-        section.addLayout(colors)
-        bar = QFrame(objectName="segmentedBar", accessibleName="Brilho do gabinete")
+        self.color_bar = ColorBar()
+        self.color_bar.picked.connect(lambda rgb: submit(MenuAction("rgb_color", rgb)))
+        section.addWidget(self.color_bar)
+        self._rgb_bar = bar = QFrame(objectName="segmentedBar", accessibleName="Brilho do gabinete")
         segments = QHBoxLayout(bar)
         segments.setContentsMargins(2, 2, 2, 2)
         segments.setSpacing(2)
@@ -501,6 +572,11 @@ class DeskCtrlFlyout(QWidget):
             self._rgb_brightness_buttons[level] = button
             segments.addWidget(button, 1)
         section.addWidget(bar)
+        self.rival_button = QPushButton("A ASUS está controlando as luzes. Assumir", objectName="chipBtn")
+        self.rival_button.setToolTip("Pausa o serviço de luzes da ASUS. O Windows vai pedir permissão.")
+        self.rival_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.rival_button.clicked.connect(lambda: submit(MenuAction("rgb_take_over")))
+        section.addWidget(self.rival_button)
         self._status = _plain_label()
         self._status.setParent(self._card)
         self._status.setObjectName("statusToast")
@@ -510,6 +586,19 @@ class DeskCtrlFlyout(QWidget):
         self._status.hide()
         self.apply_state(AppState())
         self.apply_theme(self._dark)
+
+    def _fill_modes(self, modes):
+        if modes == self._rgb_modes:
+            return
+        self._rgb_modes = modes
+        self._mode_menu.clear()
+        self._mode_actions.clear()
+        for key, name in modes:
+            choice = self._mode_menu.addAction(name)
+            choice.setCheckable(True)
+            choice.triggered.connect(
+                lambda checked=False, mode=key: self._submit(MenuAction("rgb_mode", mode)))
+            self._mode_actions[key] = choice
 
     def _add_header(self, title, *buttons, layout=None):
         row = QHBoxLayout()
@@ -534,7 +623,8 @@ class DeskCtrlFlyout(QWidget):
         self._battery_pills.clear()
         self._charging_pills.clear()
         if not readings:
-            placeholder = QLabel("Nenhuma bateria detectada", objectName="secondary")
+            placeholder = QLabel("Procurando baterias…" if self._finding[1] else "Nenhuma bateria detectada",
+                                 objectName="secondary")
             self._battery_grid.addWidget(placeholder, 0, 0, 1, 2)
             placeholder.show()
         for index, reading in enumerate(readings):
@@ -580,17 +670,26 @@ class DeskCtrlFlyout(QWidget):
         for pill in self._battery_pills:
             pill.set_dark(dark)
 
+    def set_update_interval(self, interval_ms):
+        self._brightness_timer.setInterval(interval_ms)
+
+    def break_link(self):
+        if self.link.isChecked():
+            self._set_link_visual(False)
+
     def _rebuild_monitors(self, monitors, keys):
         self._monitor_keys = keys
         _clear_widgets(self._monitors)
         self._sliders.clear()
+        self._monitor_rows.clear()
         can_link = len(monitors) >= 2
         self.link.setVisible(can_link)
         self.link.setEnabled(can_link)
         if not can_link:
             self.link.setChecked(False)
         if not monitors:
-            placeholder = QLabel("Nenhum monitor DDC/CI detectado", objectName="secondary")
+            placeholder = QLabel("Procurando monitores…" if self._finding[0]
+                                 else "Nenhum monitor DDC/CI detectado", objectName="secondary")
             self._monitors.addWidget(placeholder)
             placeholder.show()
         for monitor in monitors:
@@ -600,7 +699,8 @@ class DeskCtrlFlyout(QWidget):
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(0)
             header = QHBoxLayout()
-            header.addWidget(_ElidedLabel(monitor.friendly_name), 1)
+            name = _ElidedLabel(monitor.friendly_name)
+            header.addWidget(name, 1)
             percent = QLabel(objectName="secondary")
             header.addWidget(percent)
             row.addLayout(header)
@@ -615,6 +715,19 @@ class DeskCtrlFlyout(QWidget):
             self._monitors.addWidget(widget)
             widget.show()
             self._sliders[device] = slider, percent
+            self._monitor_rows.append((widget, name, monitor.friendly_name))
+        self._show_linked_rows()
+
+    def _show_linked_rows(self):
+        """Vinculados, os monitores viram um controle só."""
+        linked = self.link.isChecked()
+        for index, (row, label, name) in enumerate(self._monitor_rows):
+            row.setVisible(index == 0 or not linked)
+            label.setText("Todos os monitores" if linked else name)
+        self._monitors.invalidate()  # a altura nova vale já, mesmo com o painel fechado
+        self._body.activate()
+        self._card.updateGeometry()
+        self.layout().invalidate()
 
     def _set_brightness_display(self, device, value):
         slider, percent = self._sliders[device]
@@ -632,6 +745,8 @@ class DeskCtrlFlyout(QWidget):
         tooltip = "Desvincular brilho dos monitores" if checked else "Vincular brilho dos monitores"
         self.link.setToolTip(tooltip)
         self.link.setAccessibleName(tooltip)
+        self._show_linked_rows()
+        self.resized.emit()
 
     def _link_brightness(self, checked):
         self._set_link_visual(checked)
@@ -671,13 +786,20 @@ class DeskCtrlFlyout(QWidget):
             self._submit(action)
 
     def apply_state(self, state: AppState):
-        if self._batteries != state.batteries:
+        dragging = any(s.isSliderDown() for s, _ in self._sliders.values())
+        finding = (state.finding_monitors, state.finding_batteries)
+        # Arrastando, nada muda de tamanho: o controle sairia de baixo do mouse.
+        if not dragging and (
+            self._batteries != state.batteries or self._finding[1] != finding[1]
+        ):
+            self._finding = (self._finding[0], finding[1])
             self._update_batteries(state.batteries)
         # Keep active controls alive and ignore stale readings while editing.
         if (not state.applying_brightness and self._pending_action is None
-                and not any(s.isSliderDown() for s, _ in self._sliders.values())):
+                and not dragging):
             keys = tuple((m.device_name, m.friendly_name) for m in state.monitors)
-            if self._monitor_keys != keys:
+            if self._monitor_keys != keys or self._finding[0] != finding[0]:
+                self._finding = (finding[0], self._finding[1])
                 self._rebuild_monitors(state.monitors, keys)
             if self.link.isChecked() and len({m.brightness for m in state.monitors}) > 1:
                 self._set_link_visual(False)
@@ -692,7 +814,8 @@ class DeskCtrlFlyout(QWidget):
         self._rgb_section.setVisible(state.rgb_available)
         self._rgb_section.setEnabled(state.rgb_available)
         self._rgb_off = state.rgb_off
-        self.mode_button.setText(f'{MODE_LABELS.get(state.rgb_mode, "Padrão")} ▾')
+        self._fill_modes(state.rgb_modes)
+        self.mode_button.setText(f'{dict(state.rgb_modes).get(state.rgb_mode, "Modo")} ▾')
         self.mode_button.setEnabled(not state.rgb_off)
         self.off_button.setText("On" if state.rgb_off else "Off")
         self.off_button.setAccessibleName("Ligar gabinete" if state.rgb_off else "Desligar gabinete")
@@ -700,9 +823,11 @@ class DeskCtrlFlyout(QWidget):
         for key, choice in self._mode_actions.items():
             choice.setChecked(key == state.rgb_mode)
         _set_style_property(self.off_button, "active", state.rgb_off)
-        show_color = not state.rgb_off and state.rgb_mode in COLOR_MODES
-        for rgb, swatch in self._swatches.items():
-            _set_style_property(swatch, "selected", show_color and rgb == state.rgb_color)
+        show_color = not state.rgb_off and state.rgb_mode in state.rgb_color_modes
+        self.color_bar.show_color(state.rgb_color if show_color else None)
+        self.rival_button.setVisible(state.rgb_blocked)
+        self._rgb_bar.setEnabled(state.rgb_dims_every_mode or not state.rgb_mode
+                                 or state.rgb_mode in state.rgb_color_modes)
         for level, button in self._rgb_brightness_buttons.items():
             _set_style_property(button, "selected", level == state.rgb_brightness)
         # Propagate nested layout hints before sizing the popup, even while hidden.
@@ -727,6 +852,49 @@ class DeskCtrlFlyout(QWidget):
         if not self._status.isHidden():
             self._position_status_toast()
 
+    def fitted_size(self):
+        """Tamanho que o conteúdo pede, sem mexer na janela."""
+        self.ensurePolished()
+        layout = self.layout()
+        layout.activate()
+        height = layout.sizeHint().height()
+        if layout.hasHeightForWidth():
+            height = layout.totalHeightForWidth(CARD_WIDTH)
+        return QSize(CARD_WIDTH, height)
+
+    def open_panel(self):
+        """Mostra sem tomar o foco e mantém a barra em auto-ocultar levantada."""
+        self._keeper.remember_foreground()
+        self._close_reason = None
+        self.show()
+        self._keeper.opened(int(self.winId()))
+        self._input_timer.start()
+
+    def close_panel(self):
+        """Fecha a pedido do usuário e devolve o primeiro plano a quem o tinha."""
+        self._close_reason = CLOSE_TOGGLE
+        self.hide()
+
+    def _keeper_close(self, reason):
+        if not self.isVisible():
+            return
+        popup = QApplication.activePopupWidget()
+        if reason == CLOSE_FOREGROUND:
+            if popup is not None and self._focus.foreground() == int(popup.winId()):
+                return  # foi só o menu de modos que abriu
+            self._close_reason = reason
+            QTimer.singleShot(0, self.hide)  # fora do callback do Windows
+            return
+        self._close_reason = reason
+        self.hide()
+
+    def _poll_input(self):
+        if not self.isVisible():
+            return
+        popup = QApplication.activePopupWidget()
+        anchor = _as_rect(popup.frameGeometry()) if popup is not None else self.anchor_finder()
+        self._keeper.poll(_as_rect(self.frameGeometry()), anchor)
+
     def showEvent(self, event):
         super().showEvent(event)
         if self.isVisible():
@@ -736,6 +904,10 @@ class DeskCtrlFlyout(QWidget):
     def hideEvent(self, event):
         self._open_refresh_timer.stop()
         self._charge_timer.stop()
+        self._input_timer.stop()
+        self._mode_menu.close()
+        reason, self._close_reason = self._close_reason, None
+        self._keeper.closed(reason)
         self._flush_brightness()
         self.last_hidden_at = monotonic()
         super().hideEvent(event)
@@ -745,188 +917,8 @@ class _StateBridge(QObject):
     state_updated = Signal()
 
 
-class QtTrayHost(QObject):
-    def __init__(self, app, service, startup_reader=is_startup_enabled,
-                 startup_writer=set_startup_enabled, instance_server_name=None):
-        super().__init__()
-        self.app = app
-        self.service = service
-        self._theme_override: bool | None = None
-        self._startup_reader = startup_reader
-        self._startup_writer = startup_writer
-        self.flyout = DeskCtrlFlyout(service.submit, self.toggle_theme)
-        self._tray_icon_key: tuple[bool, str] | None = None
-        self.tray = QSystemTrayIcon(self)
-        self.menu = QMenu()
-        self.menu.addAction("Atualizar monitores", lambda: service.submit(MenuAction("refresh_monitors")))
-        self.menu.addAction("Atualizar baterias", lambda: service.submit(MenuAction("refresh_batteries")))
-        self._auto_theme_action = self.menu.addAction("Tema automático (Windows)", self.use_auto_theme)
-        self._auto_theme_action.setCheckable(True)
-        self._startup_action = self.menu.addAction("Iniciar com o Windows")
-        self._startup_action.setCheckable(True)
-        self._startup_action.triggered.connect(self._toggle_startup)
-        self.menu.aboutToShow.connect(self._sync_startup)
-        self._sync_startup()
-        self.menu.addSeparator()
-        self.menu.addAction("Sair", self.quit)
-        # Qt opens the attached menu on native Context activation.
-        self.tray.setContextMenu(self.menu)
-        self.tray.activated.connect(self._on_activated)
-        self._last_battery_refresh = float("-inf")
-        self._started = False
-        self._bridge = _StateBridge(self)
-        self._bridge.state_updated.connect(self.refresh_state, Qt.ConnectionType.QueuedConnection)
-        scheme_changed = getattr(app.styleHints(), "colorSchemeChanged", None)
-        if scheme_changed is not None:
-            scheme_changed.connect(self._on_system_theme_changed)
-        self.apply_theme()
-        self.refresh_state()
-        self._instance_server = None
-        if instance_server_name is not None:
-            server = QLocalServer(self)
-            QLocalServer.removeServer(instance_server_name)
-            if not server.listen(instance_server_name):
-                raise OSError(server.errorString())
-            server.newConnection.connect(self._accept_instance_requests)
-            self._instance_server = server
-
-    @Slot()
-    def _sync_startup(self):
-        with QSignalBlocker(self._startup_action):
-            self._startup_action.setChecked(bool(self._startup_reader()))
-
-    @Slot(bool)
-    def _toggle_startup(self, checked):
-        try:
-            self._startup_writer(checked)
-        except OSError as error:
-            self.service.report_error(error)
-            self.show_flyout()
-        finally:
-            self._sync_startup()
-
-    @Slot()
-    def _accept_instance_requests(self):
-        while self._instance_server.hasPendingConnections():
-            socket = self._instance_server.nextPendingConnection()
-            socket.readyRead.connect(self._read_instance_request)
-            socket.disconnected.connect(socket.deleteLater)
-            self._read_instance_request(socket)
-            if socket.state() == QLocalSocket.LocalSocketState.UnconnectedState:
-                socket.deleteLater()
-
-    @Slot()
-    def _read_instance_request(self, socket=None):
-        if socket is None:
-            socket = self.sender()
-        if socket.bytesAvailable() >= len(_SHOW_REQUEST):
-            request = socket.read(len(_SHOW_REQUEST))
-            socket.disconnectFromServer()
-            if request == _SHOW_REQUEST:
-                self.show_flyout()
-
-    @Slot()
-    def _on_system_theme_changed(self):
-        if self._theme_override is None:
-            self.apply_theme()
-
-    @Slot()
-    def toggle_theme(self):
-        self._theme_override = not self.flyout._dark
-        self.apply_theme()
-
-    @Slot()
-    def use_auto_theme(self):
-        self._theme_override = None
-        self.apply_theme()
-
-    @Slot()
-    def apply_theme(self):
-        dark = detect_windows_dark_theme() if self._theme_override is None else self._theme_override
-        self.flyout.apply_theme(dark)
-        self.menu.setStyleSheet(build_stylesheet(dark))
-        icon = load_app_icon(True, state="normal")
-        self.app.setWindowIcon(icon)
-        self.flyout.setWindowIcon(icon)
-        self._update_tray_icon(self.service.state)
-        self._auto_theme_action.setChecked(self._theme_override is None)
-
-    def _update_tray_icon(self, state: AppState):
-        key = (detect_windows_taskbar_dark_theme(), compute_tray_battery_state(state.batteries))
-        if key != self._tray_icon_key:
-            self.tray.setIcon(create_tray_icon(key[0], key[1]))
-            self._tray_icon_key = key
-
-    @Slot()
-    def refresh_state(self):
-        state = self.service.state
-        old_pos = self.flyout.pos()
-        old_height = self.flyout.height()
-        self.flyout.apply_state(state)
-        self._update_tray_icon(state)
-        self.tray.setToolTip(build_tooltip(state))
-        if self.flyout.isVisible():
-            # Commit layout changes before measuring the new popup height.
-            self.flyout.layout().activate()
-            self.flyout.adjustSize()
-            height_change = old_height - self.flyout.height()
-            if height_change:
-                top = self.flyout.screen().availableGeometry().top() + 8
-                self.flyout.move(old_pos.x(), max(top, old_pos.y() + height_change))
-
-    def position_flyout(self):
-        self.flyout.adjustSize()
-        tray_rect = self.tray.geometry()
-        anchor = QCursor.pos() if tray_rect.isEmpty() else tray_rect.center()
-        screen = self.app.screenAt(anchor) or self.app.primaryScreen()
-        self.flyout.move(compute_popup_position(screen.availableGeometry(), self.flyout.size(), tray_rect))
-
-    def _on_activated(self, reason):
-        if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self.toggle_flyout()
-
-    def toggle_flyout(self):
-        if self.flyout.isVisible():
-            self.flyout.hide()
-            return
-        if monotonic() - self.flyout.last_hidden_at > 0.25:
-            self.show_flyout()
-
-    def show_flyout(self):
-        was_visible = self.flyout.isVisible()
-        if not was_visible:
-            self.refresh_state()
-            self.position_flyout()
-            self.flyout.show()
-        self.flyout.raise_()
-        self.flyout.activateWindow()
-        if not was_visible:
-            now = monotonic()
-            if now - self._last_battery_refresh >= 3:
-                self._last_battery_refresh = now
-                self.service.submit(MenuAction("refresh_batteries"))
-
-    def start(self):
-        self._started = True
-        self.service.start(self._bridge.state_updated.emit)
-        self.tray.show()
-
-    def stop(self):
-        if self._instance_server is not None:
-            self._instance_server.close()
-        self.flyout.hide()
-        self.tray.hide()
-        if self._started:
-            self._started = False
-            self.service.stop()
-
-    @Slot()
-    def quit(self):
-        self.stop()
-        self.app.quit()
-
-
-def notify_existing_instance(server_name: str = SINGLE_INSTANCE_NAME, timeout_ms: int = 500) -> bool:
+def notify_existing_instance(server_name: str = SINGLE_INSTANCE_NAME, timeout_ms: int = 500,
+                             request: bytes = _SHOW_REQUEST) -> bool:
     deadline = monotonic() + max(0, timeout_ms) / 1000
     socket = QLocalSocket()
     while True:
@@ -940,7 +932,7 @@ def notify_existing_instance(server_name: str = SINGLE_INSTANCE_NAME, timeout_ms
             return False
         # The first process may have acquired the mutex before opening its pipe.
         sleep(min(0.025, remaining))
-    if socket.write(_SHOW_REQUEST) != len(_SHOW_REQUEST):
+    if socket.write(request) != len(request):
         socket.abort()
         return False
     while socket.bytesToWrite():
@@ -949,14 +941,3 @@ def notify_existing_instance(server_name: str = SINGLE_INSTANCE_NAME, timeout_ms
             return False
     socket.disconnectFromServer()
     return True
-
-
-def run_qt_tray(service):
-    app = QApplication([])
-    app.setQuitOnLastWindowClosed(False)
-    host = QtTrayHost(app, service, instance_server_name=SINGLE_INSTANCE_NAME)
-    try:
-        host.start()
-        return app.exec()
-    finally:
-        host.stop()

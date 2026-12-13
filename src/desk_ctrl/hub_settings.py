@@ -1,0 +1,891 @@
+"""Configurações do app: as opções do BatteryHub e do Twinkle Tray numa janela só.
+
+Um cartão por opção, com menu lateral. Cada mudança vale na hora, sem botão Salvar.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, replace
+
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QGuiApplication,
+    QKeyEvent,
+    QKeySequence,
+    QPalette,
+)
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QHBoxLayout,
+    QKeySequenceEdit,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QPushButton,
+    QSpinBox,
+    QStackedWidget,
+    QTimeEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from desk_ctrl import aura_service, autostart
+from desk_ctrl.config import (
+    ALIAS_MAX,
+    THRESHOLD_MAX,
+    THRESHOLD_MIN,
+    VISUALS,
+    Config,
+    clean_alias,
+    save_config,
+)
+from desk_ctrl.device_view import (
+    ICON_CHOICES,
+    INTERVAL_PRESETS,
+    interval_label,
+    status_detail,
+)
+from desk_ctrl.display_settings import (
+    DisplaySettings,
+    Hotkey,
+    ScheduleItem,
+    load_display_settings,
+    save_display_settings,
+    settings_from_dict,
+)
+from desk_ctrl.identity import APP_NAME, APP_VERSION, RELEASES_URL
+from desk_ctrl.monitor import DeviceStatus
+from desk_ctrl.monitors_ddcci import MonitorInfo
+from desk_ctrl.settings_rows import (
+    CONTROL_HEIGHT,
+    LIVE,
+    OVERLAY_CHOICES,
+    Card,
+    Expander,
+    HotkeyRow,
+    ItemList,
+    MonitorRow,
+    OrderList,
+    Page,
+    ScheduleRow,
+    Switch,
+    WheelGuard,
+    combo,
+    glyph_icon,
+    named,
+    note,
+    spin,
+)
+from desk_ctrl.title_bar import paint_title_bar
+from desk_ctrl.visual import VISUAL_LABELS
+
+THEME_CHOICES = (
+    ("system", "Preferências do sistema (padrão)"),
+    ("dark", "Escuro"),
+    ("light", "Claro"),
+)
+RATE_CHOICES = (
+    (120, "Imediato"),
+    (250, "Rápido (250 ms)"),
+    (500, "Normal (500 ms)"),
+    (1000, "Lento (1 segundo)"),
+    (2000, "Muito lento (2 segundos)"),
+)
+OFF_CHOICES = (
+    ("software", "Sinal do Windows (padrão)"),
+    ("hardware", "Desligar o monitor (DDC/CI)"),
+    ("both", "Os dois"),
+    ("none", "Nenhum (esconder do menu)"),
+)
+SPEED_CHOICES = (
+    ("instant", "Instantâneo"),
+    ("very_fast", "Muito rápido"),
+    ("fast", "Rápido"),
+    ("normal", "Normal"),
+    ("slow", "Lento"),
+    ("very_slow", "Muito lento"),
+)
+APPLY_DELAY_MS = 350
+DARK = {
+    "page": "#202020", "card": "#2B2B2B", "selected": "#3D3D3D", "hover": "#2D2D2D",
+    "line": "#1D1D1D", "hint": "#A6A6A6", "error": "#FF99A4",
+}  # fmt: skip
+LIGHT = {
+    "page": "#F3F3F3", "card": "#FBFBFB", "selected": "#E2E2E2", "hover": "#EAEAEA",
+    "line": "#E5E5E5", "hint": "#5F5F5F", "error": "#C42B1C",
+}  # fmt: skip
+
+
+class DeviceCard(Card):
+    """Apelido e ícone de um aparelho com bateria."""
+
+    def __init__(self, status: DeviceStatus, alias: str, icon: str) -> None:
+        self.edit = QLineEdit(alias)
+        self.edit.setMaxLength(ALIAS_MAX)
+        self.edit.setPlaceholderText("Apelido")
+        self.edit.setMinimumSize(170, CONTROL_HEIGHT)
+        self.icon = combo(ICON_CHOICES, icon)
+        super().__init__("", " ", MonitorRow._side_by_side(self.edit, self.icon))
+        self.set_status(status)
+
+    def set_status(self, status: DeviceStatus) -> None:
+        self.title.setText(status.device.name)
+        self.hint.setText(status_detail(status))
+
+
+class HubSettingsWindow(QWidget):
+    saved = Signal(object, object)  # Config (None se não mudou), DisplaySettings
+    features_wanted = Signal()  # reler os recursos DDC/CI
+
+    def __init__(
+        self,
+        config: Config,
+        settings: DisplaySettings,
+        autostart_enabled: bool,
+        monitors: Sequence[MonitorInfo] = (),
+        devices: Sequence[DeviceStatus] = (),
+        detect: Callable[[str], None] = lambda device: None,
+        send_feature: Callable[[MonitorInfo, int, int], None] = lambda monitor, code, value: None,
+        apply_autostart: Callable[[bool], None] = autostart.set_enabled,
+        save: Callable[[Config], None] = save_config,
+        save_display: Callable[[DisplaySettings], None] = save_display_settings,
+        reload: Callable[[], Config | None] | None = None,
+    ) -> None:
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} · Configurações")
+        self.setObjectName("hubSettings")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self._config = config
+        self._base = copy.deepcopy(settings)
+        self._save, self._save_display, self._reload = save, save_display, reload
+        self._apply_autostart = apply_autostart
+        self._detect, self._send_feature = detect, send_feature
+        self._monitors = sorted(monitors, key=lambda m: settings.prefs(m.monitor_id).order)
+        self._names = [
+            (m.monitor_id, settings.prefs(m.monitor_id).name or m.friendly_name)
+            for m in self._monitors
+        ]
+        self._guard = WheelGuard(self)
+        self._apply_timer = QTimer(self)
+        self._apply_timer.setSingleShot(True)
+        self._apply_timer.setInterval(APPLY_DELAY_MS)
+        self._apply_timer.timeout.connect(self.apply_now)
+
+        self.nav = named(QListWidget(), "nav")
+        self.nav.setFixedWidth(260)
+        self.nav.setIconSize(QSize(20, 20))
+        self.stack = QStackedWidget()
+        self.pages: dict[str, int] = {}
+        self._glyphs: list[str] = []
+        for name, glyph, page in (
+            ("Geral", "\ue713", self._general_page(autostart_enabled)),
+            ("Monitores", "\ue7f4", self._monitors_page()),
+            ("Brilho automático", "\ue706", self._automatic_page()),
+            ("Baterias", "\ue83f", self._battery_page()),
+            ("Atalhos e mouse", "\ue765", self._hotkeys_page()),
+            ("Avançado", "\ue90f", self._advanced_page()),
+        ):
+            page.body.addStretch(1)
+            self.pages[name] = self.stack.addWidget(page)
+            self._glyphs.append(glyph)
+            self.nav.addItem(QListWidgetItem(name))
+        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.setCurrentRow(0)
+
+        self.error_label = named(QLabel(), "error")
+        self.error_label.setWordWrap(True)
+        self.error_label.hide()
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        right.addWidget(self.stack, 1)
+        right.addWidget(self.error_label)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(self.nav)
+        root.addLayout(right, 1)
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self._restyle)
+        self._restyle()
+        self.set_devices(devices)
+        self._wire()
+        self.setMinimumSize(760, 480)
+        self.resize(1000, 700)
+
+    def _restyle(self, *_args) -> None:
+        palette = QGuiApplication.palette()
+        text = palette.color(QPalette.ColorRole.WindowText)
+        c = DARK if text.lightness() > 128 else LIGHT
+        accent = palette.color(QPalette.ColorRole.Accent).name()
+        self.setStyleSheet(
+            f"QWidget#hubSettings, QWidget#pageHost {{ background: {c['page']}; }}"
+            f"QScrollArea, QStackedWidget {{ background: {c['page']}; border: none; }}"
+            f"QListWidget#nav {{ background: {c['page']}; border: none; padding: 14px 8px;"
+            " font-size: 13px; outline: none; }"
+            "QListWidget#nav::item { height: 36px; padding-left: 10px; margin: 2px 0;"
+            f" border-radius: 5px; border-left: 3px solid transparent; color: {text.name()}; }}"
+            f"QListWidget#nav::item:hover {{ background: {c['hover']}; }}"
+            f"QListWidget#nav::item:selected {{ background: {c['selected']};"
+            f" border-left: 3px solid {accent}; }}"
+            f"QFrame#card {{ background: {c['card']}; border: none; border-radius: 4px; }}"
+            f"QFrame#row {{ background: transparent; border: none;"
+            f" border-top: 1px solid {c['line']}; }}"
+            "QFrame#expandHeader { background: transparent; border: none; }"
+            f"QFrame#nestedItem {{ background: {c['page']}; border: none; border-radius: 4px; }}"
+            "QPushButton#expandArrow { font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets';"
+            " font-size: 12px; background: transparent; border: none; border-radius: 4px; }"
+            f"QPushButton#expandArrow:hover {{ background: {c['selected']}; }}"
+            "QListWidget#orderList { background: transparent; border: none; outline: none; }"
+            "QListWidget#orderList::item { border-radius: 4px; padding-left: 8px;"
+            f" color: {text.name()}; }}"
+            f"QListWidget#orderList::item:hover, QListWidget#orderList::item:selected"
+            f" {{ background: {c['selected']}; }}"
+            "QLabel#pageTitle { font-size: 26px; font-weight: 600; }"
+            "QLabel#sectionTitle { font-size: 15px; font-weight: 600; padding: 4px 0; }"
+            "QLabel#cardTitle { font-size: 14px; }"
+            f"QLabel#cardHint {{ font-size: 12px; color: {c['hint']}; }}"
+            f"QLabel#error {{ color: {c['error']}; padding: 10px 24px; }}"
+        )
+        paint_title_bar(self, QColor(c["page"]), text)
+        for index, glyph in enumerate(self._glyphs):
+            self.nav.item(index).setIcon(glyph_icon(glyph, text))
+        if self.order is not None:
+            self.order.set_icon(glyph_icon("\ue7f4", text))
+
+    def _wire(self) -> None:
+        """Toda mudança em qualquer campo agenda a gravação. Pode ser chamado de novo."""
+        for kind, signal in (
+            (QCheckBox, "toggled"),
+            (QComboBox, "currentIndexChanged"),
+            (QSpinBox, "valueChanged"),
+            (QDoubleSpinBox, "valueChanged"),
+            (QTimeEdit, "timeChanged"),
+            (QLineEdit, "textChanged"),
+            (QKeySequenceEdit, "keySequenceChanged"),
+        ):
+            for widget in self.findChildren(kind):
+                if widget.property("wired"):
+                    continue
+                widget.setProperty("wired", True)
+                if kind in (QComboBox, QSpinBox, QDoubleSpinBox, QTimeEdit):
+                    widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                    widget.installEventFilter(self._guard)
+                if not widget.property(LIVE):
+                    getattr(widget, signal).connect(self.touch)
+
+    def touch(self, *_args) -> None:
+        self._apply_timer.start()
+
+    def _list_changed(self) -> None:
+        self._wire()
+        self.touch()
+
+    # -- páginas --
+
+    def _general_page(self, autostart_enabled: bool) -> Page:
+        page = Page("Geral")
+        self.start = Switch(autostart_enabled)
+        self.start.setProperty(LIVE, True)  # vai para o registro do Windows, não para o arquivo
+        self.start.toggled.connect(self._toggle_autostart)
+        page.card("Abrir ao iniciar o Windows", "", self.start)
+        self.theme = combo(THEME_CHOICES, self._base.theme)
+        page.card("Tema", "", self.theme)
+        self.visual = combo([(key, VISUAL_LABELS[key]) for key in VISUALS], self._config.visual)
+        page.card("Visual do widget", "Aparência na barra de tarefas.", self.visual)
+        page.section("Sobre")
+        button = QPushButton("Abrir no GitHub")
+        button.setMinimumHeight(CONTROL_HEIGHT)
+        button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
+        page.card(f"{APP_NAME} {APP_VERSION}", "Veja se há uma versão nova na página.", button)
+        return page
+
+    def _battery_page(self) -> Page:
+        c = self._config
+        page = Page("Baterias")
+        presets = dict(INTERVAL_PRESETS)
+        presets.setdefault(c.interval_s, interval_label(c.interval_s))
+        self.interval = combo(sorted(presets.items()), c.interval_s)
+        page.card("Ler os dispositivos a cada", "", self.interval)
+        self.threshold = spin(THRESHOLD_MIN, THRESHOLD_MAX, c.alert_threshold, "%")
+        page.card(
+            "Bateria baixa a partir de", "O Windows avisa quando um aparelho chega nesse valor.",
+            self.threshold,
+        )  # fmt: skip
+        self.asleep = Switch(c.show_asleep)
+        page.card("Mostrar dispositivos dormindo", "Com a última leitura conhecida.", self.asleep)
+        page.section("Dispositivos")
+        self.no_devices = note("Nenhum dispositivo conhecido ainda.")
+        page.body.addWidget(self.no_devices)
+        self.device_cards: dict[str, DeviceCard] = {}
+        self._device_list = QVBoxLayout()
+        self._device_list.setSpacing(6)
+        page.body.addLayout(self._device_list)
+        return page
+
+    def _monitors_page(self) -> Page:
+        page = Page("Monitores")
+        self.order: OrderList | None = None
+        if len(self._monitors) > 1:
+            group = Expander("Reordenar monitores", "Arraste para mudar a ordem no painel.")
+            self.order = OrderList(self._names)
+            self.order.moved.connect(self.touch)
+            group.add_widget(self.order, padded=True)
+            page.body.addWidget(group)
+        self.monitor_rows = [
+            MonitorRow(m, self._base.prefs(m.monitor_id), self._send_feature, self._detect)
+            for m in self._monitors
+        ]
+        self.feature_boxes = [row.features for row in self.monitor_rows]
+        for row in self.monitor_rows:
+            row.edited.connect(self._list_changed)
+            row.features.changed.connect(self._features_edited)
+            if self.order is not None:
+                row.name.textChanged.connect(
+                    lambda _text, r=row: self.order.rename(r.monitor.monitor_id, r.shown_name())
+                )
+            else:
+                row.arrow.setChecked(True)  # um monitor só: nada a escolher antes
+            page.body.addWidget(row)
+        if not self.monitor_rows:
+            page.body.addWidget(note("Nenhum monitor com controle de brilho (DDC/CI) detectado."))
+        return page
+
+    def _features_edited(self) -> None:
+        self.apply_now()
+        self.features_wanted.emit()
+
+    def _automatic_page(self) -> Page:
+        s = self._base
+        page = Page("Brilho automático")
+        self.schedule_enabled = Switch(s.schedule_enabled)
+        group = Expander(
+            "Horários", "Muda o brilho sozinho nas horas escolhidas, todo dia.",
+            self.schedule_enabled,
+        )  # fmt: skip
+        page.body.addWidget(group)
+        self.individual = Switch(s.schedule_individual)
+        self.schedule_list = ItemList(
+            "Adicionar horário",
+            self._schedule_row,
+            ScheduleItem,
+            nested=True,
+        )
+        self.schedule_list.set_items(s.schedule)
+        self.schedule_list.changed.connect(self._list_changed)
+        self.individual.toggled.connect(
+            lambda: self.schedule_list.set_items(self.schedule_list.values())
+        )
+        group.add_widget(self.schedule_list, padded=True)
+        self.latitude, self.longitude = QDoubleSpinBox(), QDoubleSpinBox()
+        for box, limit, value in (
+            (self.latitude, 90, s.latitude),
+            (self.longitude, 180, s.longitude),
+        ):
+            box.setRange(-limit, limit)
+            box.setDecimals(4)
+            box.setValue(value)
+            box.setMinimumWidth(110)
+        self.locate_button = QPushButton("Detectar")
+        self.locate_button.clicked.connect(self._locate)
+        self.locate_card = group.add(
+            "Sua localização",
+            "Latitude e longitude, para calcular os horários do sol.",
+            MonitorRow._side_by_side(self.latitude, self.longitude, self.locate_button),
+        )
+        self.speed = combo(SPEED_CHOICES, s.schedule_speed)
+        self.animate = Switch(s.schedule_animate)
+        self.schedule_startup = Switch(s.schedule_at_startup)
+        self._schedule_options = [
+            group.add("Um brilho para cada monitor", "", self.individual),
+            group.add(
+                "Mudar aos poucos o dia todo",
+                "O brilho caminha de um horário até o próximo, em vez de trocar na hora.",
+                self.animate,
+            ),
+            group.add("Aplicar também ao abrir o app", "", self.schedule_startup),
+        ]
+        self._speed_row = group.add("Velocidade da troca", "", self.speed)
+        self.schedule_list.changed.connect(self._sync_schedule)
+        self.animate.toggled.connect(self._sync_schedule)
+        self._sync_schedule()
+
+        self.idle_enabled = Switch(s.idle_enabled)
+        group = Expander(
+            "Escurecer com o PC parado", "Volta ao brilho de antes quando você mexe.",
+            self.idle_enabled,
+        )  # fmt: skip
+        page.body.addWidget(group)
+        self.idle_minutes = spin(0, 1439, s.idle_seconds // 60, " min")
+        self.idle_secs = spin(0, 59, s.idle_seconds % 60, " s")
+        group.add(
+            "Escurecer depois de", "", MonitorRow._side_by_side(self.idle_minutes, self.idle_secs)
+        )
+        self.idle_brightness = spin(0, 100, s.idle_brightness, "%")
+        group.add("Brilho quando parado", "", self.idle_brightness)
+        self.idle_fullscreen = Switch(s.idle_fullscreen_blocks)
+        group.add("Não escurecer em tela cheia", "", self.idle_fullscreen)
+        self.idle_media = Switch(s.idle_media_blocks)
+        group.add("Não escurecer com vídeo ou música", "", self.idle_media)
+
+        page.section("Voltar ao último brilho")
+        self.startup_brightness = Switch(s.brightness_at_startup)
+        page.card("Ao abrir o app", "", self.startup_brightness)
+        self.auto_apply = Switch(s.auto_apply)
+        page.card("Ao acordar o PC ou conectar uma tela", "", self.auto_apply)
+        return page
+
+    def _schedule_row(self, item: ScheduleItem) -> ScheduleRow:
+        row = ScheduleRow(item, self._names, self.individual.isChecked())
+        row.sun.currentIndexChanged.connect(self._sync_schedule)
+        return row
+
+    def _sync_schedule(self, *_args) -> None:
+        """Só mostra o que faz diferença para os horários que existem."""
+        items = self.schedule_list.values()
+        self.locate_card.setVisible(any(item.sun for item in items))
+        for row in self._schedule_options:
+            row.setVisible(bool(items))
+        self._speed_row.setVisible(bool(items) and not self.animate.isChecked())
+
+    def _hotkeys_page(self) -> Page:
+        s = self._base
+        page = Page("Atalhos e mouse")
+        page.section("Teclas de atalho")
+        page.body.addWidget(
+            note("Funcionam em qualquer programa. A mesma combinação pode ter mais de uma ação.")
+        )
+        self.hotkey_list = ItemList(
+            "Adicionar tecla de atalho", lambda item: HotkeyRow(item, self._names), Hotkey
+        )
+        self.hotkey_list.set_items(s.hotkeys)
+        self.hotkey_list.changed.connect(self._list_changed)
+        page.body.addWidget(self.hotkey_list)
+        self.break_link = Switch(s.hotkeys_break_link)
+        self._break_link_card = page.card(
+            "Atalho de um monitor só desfaz o vínculo",
+            "Vale quando o painel está ajustando todos os monitores juntos.",
+            self.break_link,
+        )
+        self._sync_hotkeys()
+        self.hotkey_list.changed.connect(self._sync_hotkeys)
+        page.section("Roda do mouse")
+        self.scroll_enabled = Switch(s.scroll_enabled)
+        group = Expander(
+            "Sobre o widget da barra", "Muda o brilho de todos os monitores.", self.scroll_enabled
+        )
+        page.body.addWidget(group)
+        self.scroll_amount = spin(1, 25, s.scroll_amount, "%")
+        group.add("Quanto muda por passo", "", self.scroll_amount)
+        self.scroll_invert = Switch(s.scroll_invert)
+        group.add("Inverter o sentido", "", self.scroll_invert)
+        self.panel_scroll = spin(1, 25, s.scroll_panel_amount, "%")
+        page.card("Sobre os controles do painel", "Quanto muda por passo.", self.panel_scroll)
+        page.section("Na tela")
+        self.overlay = combo(OVERLAY_CHOICES, s.overlay)
+        page.card(
+            "Aviso com o valor do brilho", "Aparece ao usar um atalho ou a roda sobre o widget.",
+            self.overlay,
+        )  # fmt: skip
+        return page
+
+    def _sync_hotkeys(self, *_args) -> None:
+        self._break_link_card.setVisible(bool(self.hotkey_list.rows))
+
+    def _advanced_page(self) -> Page:
+        s = self._base
+        page = Page("Avançado", "Só mexa aqui se algo não estiver funcionando bem.")
+        self.rate = combo(RATE_CHOICES, s.update_interval_ms)
+        page.card(
+            "Intervalo ao arrastar o brilho", "Aumente se o monitor piscar enquanto você arrasta.",
+            self.rate,
+        )  # fmt: skip
+        self.check_on_open = Switch(s.check_on_open)
+        page.card(
+            "Reler o brilho ao abrir o painel",
+            "Ligue se você também muda o brilho pelo botão do monitor.",
+            self.check_on_open,
+        )
+        self.auto_refresh = Switch(s.auto_refresh)
+        page.card(
+            "Procurar monitores de novo", "Ao acordar o PC ou conectar uma tela.",
+            self.auto_refresh,
+        )  # fmt: skip
+        self.event_delay = spin(0, 120, s.event_delay_s, " s")
+        page.card(
+            "Esperar o monitor responder", "Tempo depois de acordar ou conectar.", self.event_delay
+        )
+        self.on_lock = Switch(s.disable_on_lock)
+        page.card("Não mexer no brilho com o Windows bloqueado", "", self.on_lock)
+        page.section("Desligar as telas")
+        self.off_action = combo(OFF_CHOICES, s.off_action)
+        page.card(
+            "Como desligar",
+            "O sinal do Windows acorda ao mexer no mouse. O DDC/CI corta a energia do monitor, e "
+            "nem todos aceitam.",
+            self.off_action,
+        )
+        self.power_off_value = combo(
+            ((5, "Desligado (mais compatível)"), (4, "Espera (mais fácil de religar)")),
+            s.power_off_value,
+        )
+        self._power_card = page.card("Sinal enviado por DDC/CI", "", self.power_off_value)
+        self.off_action.currentIndexChanged.connect(self._sync_power)
+        self._sync_power()
+        if aura_service.is_paused():
+            page.section("Gabinete")
+            give_back = QPushButton("Devolver")
+            give_back.setMinimumSize(110, CONTROL_HEIGHT)
+            give_back.clicked.connect(self._give_lights_back)
+            page.card(
+                "Devolver as luzes à ASUS",
+                "Religa o serviço de luzes do Armoury Crate. O Windows vai pedir permissão.",
+                give_back,
+            )
+        page.section("Solução de problemas")
+        self.report_button, self.reset_button = QPushButton("Salvar…"), QPushButton("Redefinir…")
+        for button in (self.report_button, self.reset_button):
+            button.setMinimumSize(110, CONTROL_HEIGHT)
+        self.report_button.clicked.connect(self._save_report)
+        self.reset_button.clicked.connect(self._reset)
+        page.card(
+            "Gerar relatório", "Texto com os monitores e as opções deles.", self.report_button
+        )
+        page.card(
+            "Redefinir opções de monitor",
+            "Apaga horários e atalhos. As opções de bateria ficam.",
+            self.reset_button,
+        )
+        return page
+
+    def _give_lights_back(self) -> None:
+        try:
+            aura_service.give_back()
+        except OSError as exc:
+            self._show_error(str(exc))
+
+    def _sync_power(self, *_args) -> None:
+        self._power_card.setVisible(self.off_action.currentData() in ("hardware", "both"))
+
+    def _locate(self) -> None:
+        from PySide6.QtPositioning import QGeoPositionInfoSource  # só carrega quando pedem
+
+        self._position = source = QGeoPositionInfoSource.createDefaultSource(self)
+        if source is None:
+            self.locate_card.hint.setText("O Windows não ofereceu a localização neste PC.")
+            return
+        source.positionUpdated.connect(self._located)
+        source.errorOccurred.connect(
+            lambda *_: self.locate_card.hint.setText(
+                "Sem resposta. Veja se a localização está ligada nas configurações do Windows."
+            )
+        )
+        self.locate_card.hint.setText("Perguntando ao Windows…")
+        source.requestUpdate(15_000)
+
+    def _located(self, info) -> None:
+        place = info.coordinate()
+        self.latitude.setValue(place.latitude())
+        self.longitude.setValue(place.longitude())
+        self.locate_card.hint.setText("Coordenadas preenchidas.")
+
+    # -- atualização com a janela aberta --
+
+    def set_devices(self, statuses: Sequence[DeviceStatus]) -> None:
+        for status in statuses:
+            key = status.device.id
+            if key in self.device_cards:
+                self.device_cards[key].set_status(status)
+                continue
+            card = DeviceCard(
+                status, self._config.aliases.get(key, ""), self._config.icons.get(key, "")
+            )
+            self.device_cards[key] = card
+            self._device_list.addWidget(card)
+        self.no_devices.setVisible(not self.device_cards)
+        self._wire()
+
+    def set_features(self, readings) -> None:
+        for box in self.feature_boxes:
+            box.set_features([r for r in readings if r.device_name == box.monitor.device_name])
+
+    def set_capabilities(self, capabilities: dict) -> None:
+        for box in self.feature_boxes:
+            if box.monitor.device_name in capabilities:
+                box.set_capabilities(capabilities[box.monitor.device_name])
+
+    def set_theme(self, theme: str) -> None:
+        """O tema mudou pelo painel: a janela não pode gravar o antigo por cima."""
+        self._base.theme = theme
+        with QSignalBlocker(self.theme):
+            self.theme.setCurrentIndex(self.theme.findData(theme))
+
+    def set_visual(self, visual: str) -> None:
+        with QSignalBlocker(self.visual):
+            self.visual.setCurrentIndex(self.visual.findData(visual))
+
+    # -- gravação --
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.setVisible(bool(message))
+
+    def _toggle_autostart(self, enabled: bool) -> None:
+        try:
+            self._apply_autostart(enabled)
+        except OSError as exc:
+            with QSignalBlocker(self.start):
+                self.start.setChecked(not enabled)
+            self._show_error(f"Não foi possível mudar o início com o Windows: {exc}")
+            return
+        self.touch()
+
+    def current_config(self, base: Config) -> Config:
+        """`base` com o que esta janela mostra; aparelhos fora da lista ficam como estão."""
+        aliases, icons = dict(base.aliases), dict(base.icons)
+        for key, card in self.device_cards.items():
+            for target, value in (
+                (aliases, clean_alias(card.edit.text())),
+                (icons, card.icon.currentData()),
+            ):
+                if value:
+                    target[key] = value
+                else:
+                    target.pop(key, None)
+        return replace(
+            base,
+            start_with_windows=self.start.isChecked(),
+            interval_s=self.interval.currentData(),
+            alert_threshold=self.threshold.value(),
+            visual=self.visual.currentData(),
+            show_asleep=self.asleep.isChecked(),
+            aliases=aliases,
+            icons=icons,
+        )
+
+    def current_settings(self) -> DisplaySettings:
+        monitors = dict(self._base.monitors)  # os desconectados ficam como estavam
+        boxes = {box.monitor.monitor_id: box for box in self.feature_boxes}
+        order = self.order.ids() if self.order is not None else []
+        for index, row in enumerate(self.monitor_rows):
+            box = boxes[row.monitor.monitor_id]
+            if order:
+                index = order.index(row.monitor.monitor_id)
+            monitors[row.monitor.monitor_id] = replace(
+                row.value(), order=index, features=list(box.extra), inputs=list(box.inputs)
+            )
+        return replace(
+            self._base,
+            theme=self.theme.currentData(),
+            update_interval_ms=self.rate.currentData(),
+            check_on_open=self.check_on_open.isChecked(),
+            off_action=self.off_action.currentData(),
+            scroll_enabled=self.scroll_enabled.isChecked(),
+            scroll_amount=self.scroll_amount.value(),
+            scroll_invert=self.scroll_invert.isChecked(),
+            scroll_panel_amount=self.panel_scroll.value(),
+            monitors=monitors,
+            power_off_value=self.power_off_value.currentData(),
+            schedule_enabled=self.schedule_enabled.isChecked(),
+            schedule=self.schedule_list.values(),
+            schedule_individual=self.individual.isChecked(),
+            schedule_at_startup=self.schedule_startup.isChecked(),
+            schedule_animate=self.animate.isChecked(),
+            schedule_speed=self.speed.currentData(),
+            latitude=self.latitude.value(),
+            longitude=self.longitude.value(),
+            idle_enabled=self.idle_enabled.isChecked(),
+            idle_seconds=max(5, self.idle_minutes.value() * 60 + self.idle_secs.value()),
+            idle_brightness=self.idle_brightness.value(),
+            idle_fullscreen_blocks=self.idle_fullscreen.isChecked(),
+            idle_media_blocks=self.idle_media.isChecked(),
+            hotkeys=self.hotkey_list.values(),
+            hotkeys_break_link=self.break_link.isChecked(),
+            overlay=self.overlay.currentData(),
+            brightness_at_startup=self.startup_brightness.isChecked(),
+            auto_refresh=self.auto_refresh.isChecked(),
+            auto_apply=self.auto_apply.isChecked(),
+            event_delay_s=self.event_delay.value(),
+            disable_on_lock=self.on_lock.isChecked(),
+        )
+
+    def _problem(self) -> str:
+        """O que ainda não vale por estar incompleto (o resto já foi gravado)."""
+        for row in self.hotkey_list.rows:
+            if problem := row.problem():
+                return problem
+        if any(item.sun for item in self.schedule_list.values()) and not (
+            self.latitude.value() or self.longitude.value()
+        ):
+            return "Os horários do sol só valem depois de preencher a latitude e a longitude."
+        return ""
+
+    def apply_now(self) -> None:
+        """Grava e aplica o que mudou, e só o que mudou."""
+        self._apply_timer.stop()
+        try:
+            on_disk = self._reload() if self._reload else None
+            config = self.current_config(on_disk or self._config)
+            config_changed = config != (on_disk or self._config)
+            if config_changed:
+                self._save(config)
+            settings = settings_from_dict(asdict(self.current_settings()))
+            settings_changed = settings != self._base
+            if settings_changed:
+                self._save_display(settings)
+        except OSError as exc:
+            self._show_error(f"Não foi possível gravar as configurações: {exc}")
+            return
+        self._show_error(self._problem())
+        self._config, self._base = config, settings
+        if config_changed or settings_changed:
+            self.saved.emit(config if config_changed else None, copy.deepcopy(settings))
+
+    def _reset(self) -> None:
+        answer = QMessageBox.question(
+            self,
+            APP_NAME,
+            "Voltar todas as opções de monitor ao padrão? Horários e atalhos serão "
+            "apagados. As opções de bateria ficam como estão.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._apply_timer.stop()
+        try:
+            self._save_display(DisplaySettings())
+        except OSError as exc:
+            self._show_error(f"Não foi possível redefinir: {exc}")
+            return
+        self.saved.emit(None, DisplaySettings())
+        self.close()
+
+    def report_text(self) -> str:
+        lines = [APP_NAME, "", "Monitores:"]
+        lines += [
+            f"- {m.friendly_name} | {m.device_name} | {m.brightness}% "
+            f"(faixa {m.min_brightness}-{m.max_brightness}) | {m.monitor_id}"
+            for m in self._monitors
+        ] or ["- nenhum"]
+        options = json.dumps(asdict(self.current_settings()), indent=2, ensure_ascii=False)
+        return "\n".join([*lines, "", "Opções de monitor:", options, ""])
+
+    def _save_report(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Salvar relatório", f"{APP_NAME}-relatorio.txt", "Texto (*.txt)"
+        )
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(self.report_text())
+        except OSError as exc:
+            self._show_error(f"Não foi possível salvar o relatório: {exc}")
+
+    def closeEvent(self, event) -> None:
+        if self._apply_timer.isActive():  # mudou e fechou em seguida
+            self.apply_now()
+        super().closeEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.matches(QKeySequence.StandardKey.Cancel):
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+
+class HubSettingsOpener:
+    """Uma janela por vez: reabrir só traz a existente para a frente."""
+
+    def __init__(
+        self,
+        load: Callable[[], Config],
+        on_saved: Callable[[Config | None, DisplaySettings], None],
+        load_display: Callable[[], DisplaySettings] = load_display_settings,
+        autostart_state: Callable[[], bool] = autostart.is_enabled,
+        devices: Callable[[], Sequence[DeviceStatus]] = tuple,
+        monitors: Callable[[], Sequence[MonitorInfo]] = tuple,
+        read_features: Callable[[], None] = lambda: None,
+        **window_options,
+    ) -> None:
+        """`window_options` vai direto para a janela (`save`, `save_display`, `detect`…)."""
+        self._load, self._on_saved, self._load_display = load, on_saved, load_display
+        self._autostart_state, self._devices = autostart_state, devices
+        self._monitors, self._read_features = monitors, read_features
+        self._window_options = window_options
+        self.window: HubSettingsWindow | None = None
+        self._visual: str | None = None  # escolhido pelo menu; vale mesmo se a gravação falhou
+        self._shown: tuple = (None, None)  # recursos e capacidades já na tela
+
+    def _open_window(self) -> HubSettingsWindow | None:
+        return self.window if self.window is not None and self.window.isVisible() else None
+
+    def set_visual(self, visual: str) -> None:
+        self._visual = visual
+        if window := self._open_window():
+            window.set_visual(visual)
+
+    def set_theme(self, theme: str) -> None:
+        if window := self._open_window():
+            window.set_theme(theme)
+
+    def update_devices(self) -> None:
+        if window := self._open_window():
+            window.set_devices(self._devices())
+
+    def update_state(self, state) -> None:
+        window = self._open_window()
+        if window is None:
+            return
+        if {m.monitor_id for m in self._monitors()} != {m.monitor_id for m in window._monitors}:
+            self._rebuild(window)  # ligaram ou tiraram um monitor com a janela aberta
+            return
+        features, capabilities = self._shown
+        self._shown = state.features, state.capabilities
+        if state.features is not features:
+            window.set_features(state.features)
+        if state.capabilities is not capabilities:
+            window.set_capabilities(state.capabilities)
+
+    def _rebuild(self, window: HubSettingsWindow) -> None:
+        page, place, active = window.nav.currentRow(), window.geometry(), window.isActiveWindow()
+        window.close()  # grava o que estiver na espera
+        new = self.open(activate=active)
+        new.nav.setCurrentRow(page)
+        new.setGeometry(place)
+
+    def open(self, activate: bool = True) -> HubSettingsWindow:
+        window = self._open_window()
+        if window is None:
+            if self.window is not None:
+                self.window.deleteLater()  # a anterior, já fechada: não acumula a cada abertura
+            config = self._load()
+            if self._visual is not None:
+                config = replace(config, visual=self._visual)
+            window = self.window = HubSettingsWindow(
+                config,
+                self._load_display(),
+                self._autostart_state(),
+                monitors=self._monitors(),
+                devices=self._devices(),
+                **self._window_options,
+            )
+            window.saved.connect(self._on_saved)
+            window.features_wanted.connect(self._read_features)
+            self._shown = (None, None)
+            window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not activate)
+            window.show()
+            self._read_features()  # a resposta chega por `update_state`
+        if not activate:
+            return window
+        window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+        window.raise_()
+        window.activateWindow()
+        return window

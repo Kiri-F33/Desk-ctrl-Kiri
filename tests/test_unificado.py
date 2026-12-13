@@ -16,7 +16,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QRect  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QRect  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QSystemTrayIcon  # noqa: E402
 
@@ -40,7 +40,7 @@ V9 = BatteryReading("mchose_v9", "MCHOSE V9 PRO", 80, "battery", True, "mchose")
 X11 = BatteryReading("xenta", "Attack Shark X11", 55, "charging", True, "xenta")
 GM2 = BatteryReading("bt:aabbccddeeff", "thinkplus-GM2 pro", 90, "battery", True, "bluetooth")
 AK820 = Device("sonix:05AC:024F", "AJAZZ AK820 MAX", 61, via="2.4 GHz", kind="keyboard")
-MONITOR = MonitorInfo("\\\\.\\DISPLAY1", "Monitor A", True, 40, 0, 100)
+MONITOR = MonitorInfo("\\\\.\\DISPLAY1", "Monitor A", True, 40, 0, 100, "mon-a")
 
 
 @pytest.fixture(scope="module")
@@ -149,7 +149,7 @@ class Harness:
             config_reload=lambda: self.cfg,
             startup_reader=lambda: self.startup["enabled"],
             startup_writer=self._write_startup,
-            server_name=f"trayhub_test_{uuid4().hex}",
+            server_name=f"deskctrl_test_{uuid4().hex}",
             widget=self.widget,
             dark_detector=lambda: True,
         )
@@ -316,6 +316,65 @@ def test_painel_abre_junto_de_onde_se_clicou(make_app, monkeypatch):
     assert app.flyout.x() >= 8
 
 
+def test_painel_muda_de_altura_e_lugar_num_passo_so(make_app):
+    # Em dois passos (cresce, depois sobe) o painel pula na tela.
+    app = make_app()
+    app.host.show_panel(QRect(400, 570, 100, 24))
+    flyout, seen = app.flyout, []
+    bottom, before = flyout.geometry().bottom(), flyout.height()
+
+    class Watch(QObject):
+        def eventFilter(self, watched, event):  # noqa: N802
+            if event.type() in (QEvent.Type.Move, QEvent.Type.Resize):
+                seen.append(watched.geometry().bottom())
+            return False
+
+    watch = Watch()
+    flyout.installEventFilter(watch)
+    many = tuple(replace(V9, key=f"m{i}") for i in range(6))
+    app.service._update(batteries=many)
+    app.host.refresh_state()
+    QApplication.processEvents()
+    assert flyout.height() > before
+    assert seen and set(seen) == {bottom}  # a base nunca sai do lugar
+
+
+def test_abrir_painel_e_configuracoes_nao_pisca_janelas_soltas(make_app):
+    # Um widget mostrado antes de ter pai vira uma janela do Windows e pisca na tela.
+    app = make_app()
+    app.start()
+    shown = []
+
+    class Watch(QObject):
+        def eventFilter(self, watched, event):  # noqa: N802
+            if event.type() == QEvent.Type.Show and watched.isWidgetType() and watched.isWindow():
+                shown.append(type(watched).__name__)
+            return False
+
+    watch = Watch()
+    QApplication.instance().installEventFilter(watch)
+    try:
+        app.host.show_panel()
+        assert wait_for(lambda: app.flyout._sliders and app.flyout._battery_pills)
+        app.host.open_settings()
+        QApplication.processEvents()
+    finally:
+        QApplication.instance().removeEventFilter(watch)
+    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "HubSettingsWindow"]
+
+
+def test_reabrir_as_configuracoes_nao_acumula_janelas(make_app):
+    app = make_app()
+    gone = []
+    for _ in range(3):
+        app.host.open_settings()
+        window = app.host.settings.window
+        window.destroyed.connect(lambda *_: gone.append(1))
+        window.close()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert len(gone) == 2  # só a última continua
+
+
 # ---------- sem duplicar o receptor do X11, sem o AK820 derrubar nada ----------
 
 
@@ -398,7 +457,7 @@ def test_apelido_novo_salvo_nas_configuracoes_chega_ao_painel(make_app):
     assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
     novo = replace(app.cfg, aliases={"mchose_v9": "Mouse renomeado"})
     app.cfg = novo
-    app.host._on_settings_saved(novo)
+    app.host._on_settings_saved(novo, app.host.display)
     assert wait_for(lambda: pill_for(app.flyout, "mchose_v9").reading.name == "Mouse renomeado")
 
 
@@ -424,11 +483,8 @@ def test_ids_sao_estaveis_entre_execucoes_e_nao_dependem_do_nome(make_app):
 
 MENU = [
     "Configurações",
-    "Atualizar monitores",
-    "Atualizar baterias",
-    "Tema automático",
-    "Iniciar com o Windows",
-    "Visual",
+    "Desligar as telas",
+    "Pausar brilho automático",  # escondido enquanto não há horário nem inatividade ligados
     "",
     "Sair",
 ]
@@ -447,50 +503,20 @@ def test_menu_e_o_mesmo_em_todos_os_icones_e_no_widget(make_app):
 
 def test_acoes_do_menu(make_app):
     app = make_app()
-    submitted = []
-    real_submit = app.service.submit
-    app.service.submit = lambda action: (submitted.append(action), real_submit(action))[1]
     app.start()
-    assert wait_for(lambda: len(app.controller._icons) == 3)
     acts = {a.text(): a for a in app.controller.menu.actions()}
+    pause = acts["Pausar brilho automático"]
+    assert not pause.isVisible()
+    app.host._on_settings_saved(None, replace(app.host.display, idle_enabled=True))
+    assert pause.isVisible()
+    pause.trigger()
+    assert app.host.automation.idle_paused and app.host.automation.schedule_paused
+    app.host._on_settings_saved(None, replace(app.host.display, idle_enabled=False))
+    assert not pause.isVisible() and not app.host.automation.idle_paused
 
-    submitted.clear()
-    acts["Atualizar monitores"].trigger()
-    acts["Atualizar baterias"].trigger()
-    assert submitted == [MenuAction("refresh_monitors"), MenuAction("refresh_batteries")]
-
-    assert acts["Tema automático"].isCheckable() and acts["Tema automático"].isChecked()
-    app.flyout._theme_btn.click()  # o botão do painel passa a mandar no tema
-    assert not acts["Tema automático"].isChecked() and app.flyout._dark is False
-    acts["Tema automático"].trigger()
-    assert acts["Tema automático"].isChecked() and app.flyout._dark is True
-
-    assert acts["Iniciar com o Windows"].isCheckable()
-    assert not acts["Iniciar com o Windows"].isChecked()
-    acts["Iniciar com o Windows"].trigger()
-    assert app.startup["writes"] == [True] and acts["Iniciar com o Windows"].isChecked()
-
-    opened = []
-    app.controller.settings_requested.connect(lambda: opened.append(1))
     acts["Configurações"].trigger()
-    assert opened == [1]
     assert app.host.settings.window is not None
     app.host.settings.window.close()
-
-
-def test_erro_ao_mudar_o_iniciar_com_o_windows_aparece_no_painel(make_app):
-    app = make_app()
-
-    def recusa(enabled):
-        raise OSError("registro recusou")
-
-    app.host._startup_writer = recusa
-    app.start()
-    acts = {a.text(): a for a in app.controller.menu.actions()}
-    acts["Iniciar com o Windows"].trigger()
-    assert app.flyout.isVisible()
-    assert wait_for(lambda: "registro recusou" in app.flyout._status.text())
-    assert not acts["Iniciar com o Windows"].isChecked()
 
 
 # ---------- sem histórico na interface ----------
@@ -514,7 +540,7 @@ def test_nenhuma_tela_tem_historico(make_app):
     assert window is not None
     assert not hasattr(window, "history_check")
     assert not any("istórico" in t for t in _textos(window))
-    assert "TrayHub" in window.windowTitle()
+    assert "Desk-ctrl" in window.windowTitle()
     assert "BatteryHub" not in window.windowTitle()
     assert not any("BatteryHub" in t for t in _textos(window))
     window.close()
@@ -590,6 +616,25 @@ def test_segunda_instancia_mostra_o_painel_da_primeira(make_app):
     assert wait_for(app.flyout.isVisible)
 
 
+def test_pedido_do_instalador_fecha_o_app(make_app):
+    app = make_app()
+    app.start()
+    quits = []
+    app.controller.quit = lambda: quits.append(1)
+    name = app.host._server.serverName()
+    script = (
+        "import sys\n"
+        "sys.path.insert(0, 'src')\n"
+        "from desk_ctrl.ui_qt import _QUIT_REQUEST, notify_existing_instance\n"
+        "sys.exit(not notify_existing_instance(sys.argv[1], 1000, _QUIT_REQUEST))\n"
+    )
+    with subprocess.Popen([sys.executable, "-B", "-c", script, name], cwd=ROOT) as client:
+        assert wait_for(lambda: client.poll() is not None, 10)
+        assert client.returncode == 0
+    assert wait_for(lambda: quits == [1])
+    assert not app.flyout.isVisible()
+
+
 def test_segunda_execucao_nao_sobe_nada_e_chama_a_primeira(monkeypatch):
     chamadas = []
 
@@ -605,11 +650,75 @@ def test_segunda_execucao_nao_sobe_nada_e_chama_a_primeira(monkeypatch):
     monkeypatch.setattr(unified, "SingleInstance", Ocupado)
     monkeypatch.setattr(unified, "show_running_instance", lambda *a: chamadas.append("mostrar"))
     monkeypatch.setattr(unified, "QApplication", sem_qt)
-    monkeypatch.setattr(unified, "DeskCtrlService", sem_qt)
+    monkeypatch.setattr(unified, "DisplayService", sem_qt)
     assert unified.run_unified() == 0
     assert chamadas == ["mostrar"]
 
 
 def test_servidor_local_tem_nome_proprio():
-    assert INSTANCE_SERVER_NAME == "TrayHub_single_instance"
+    assert INSTANCE_SERVER_NAME == "Desk-ctrl_single_instance"
     assert unified.INSTANCE_SERVER_NAME == INSTANCE_SERVER_NAME
+
+
+def test_partida_completa_com_o_servico_de_monitores(qapp, monkeypatch, tmp_path):
+    """`run_unified` monta tudo e encerra; monitores, RGB e baterias são falsos."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    hosts = []
+
+    class Service(unified.DisplayService):
+        def __init__(self, settings, batteries):
+            assert settings().theme == "system"  # antes de o app existir
+            super().__init__(settings, FakeManager(), FakeRgb(), batteries, sleep=lambda s: None)
+
+    class Host(unified.UnifiedApp):
+        def __init__(self, app, service, system_window):
+            super().__init__(
+                app,
+                service,
+                system_window=system_window,
+                startup_reader=lambda: False,
+                server_name=None,
+                widget=TaskbarWidget(finder=lambda: None, light_theme=lambda: False),
+            )
+            hosts.append(self)
+
+    class Free:
+        acquired = True
+
+        def release(self):
+            hosts.append("release")
+
+    class App:
+        def __new__(cls, args):
+            return qapp
+
+    def run():
+        assert wait_for(lambda: hosts[0].flyout._sliders)
+        hosts[0].flyout.settings_button.click()
+        window = hosts[0].settings.window
+        assert window.isVisible() and len(window.monitor_rows) == 1
+        window.monitor_rows[0].name.setText("Mesa")
+        window.close()  # grava o que ainda estava na espera
+        key = MONITOR.monitor_id
+        assert not window.isVisible() and hosts[0].display.monitors[key].name == "Mesa"
+        assert unified.load_display_settings().monitors == hosts[0].display.monitors
+        return 7
+
+    monkeypatch.setattr(unified, "SingleInstance", Free)
+    monkeypatch.setattr(unified, "QApplication", App)
+    monkeypatch.setattr(unified.autostart, "migrate_old_name", lambda: False)  # registro real
+    monkeypatch.setattr(unified, "set_app_user_model_id", lambda app_id: None)
+    monkeypatch.setattr(unified, "DisplayService", Service)
+    monkeypatch.setattr(unified, "UnifiedApp", Host)
+    monkeypatch.setattr(
+        unified,
+        "UnifiedBatteries",
+        lambda ak820: bu.UnifiedBatteries(FakeBase(), bu.Ak820Source(lambda: [AK820], min_gap_s=0)),
+    )
+    monkeypatch.setattr(qapp, "exec", run, raising=False)
+    try:
+        assert unified.run_unified() == 7
+    finally:
+        hosts[0].controller._loop.stop(1.0)
+        qapp.aboutToQuit.disconnect(hosts[0].shutdown)
+    assert hosts[-1] == "release" and hosts[0].service._closing.is_set()

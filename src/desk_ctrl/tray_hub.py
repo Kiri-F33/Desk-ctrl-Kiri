@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -10,8 +9,6 @@ from datetime import datetime
 
 from PySide6.QtCore import QObject, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QAction,
-    QActionGroup,
     QColor,
     QFont,
     QIcon,
@@ -23,28 +20,18 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from desk_ctrl.alerts import Alert, AlertTracker
-from desk_ctrl.app_icon import app_icon
 from desk_ctrl.battery import read_all
 from desk_ctrl.config import (
-    MODE_TASKBAR,
     MODE_TRAY,
     VISUALS,
     Config,
     load_config,
-    migrate_store_python_data,
-    reread_config,
     save_config,
 )
-from desk_ctrl.flyout import FlyoutPanel, kind_of, level_color
-from desk_ctrl.history import start_history
+from desk_ctrl.device_view import kind_of, level_color
 from desk_ctrl.identity import APP_NAME
 from desk_ctrl.monitor import DeviceStatus, status_summary
 from desk_ctrl.reader_loop import ReadLoop
-from desk_ctrl.screen_windows import panel_material
-from desk_ctrl.settings_window import SettingsOpener
-from desk_ctrl.single_instance import SingleInstance
-from desk_ctrl.taskbar_widget import TaskbarWidget
-from desk_ctrl.visual import VISUAL_LABELS
 
 COLOR_TEXT = QColor("#ffffff")
 COLOR_BOLT = QColor("#facc15")
@@ -177,19 +164,6 @@ class TrayController(QObject):
         self._visual = config_provider().visual
         self._menu = QMenu()
         self._menu.addAction("Configurações", self.settings_requested.emit)
-        self._visual_menu = self._menu.addMenu("Visual")
-        self._visual_actions = {}
-        group = self._visual_group = QActionGroup(self)  # exclusivo: só um visual marcado
-        group.setExclusive(True)
-        for key in VISUALS:
-            action = self._visual_menu.addAction(VISUAL_LABELS[key])
-            action.setCheckable(True)
-            action.setChecked(key == self._visual)
-            action.setData(key)
-            group.addAction(action)
-            self._visual_actions[key] = action
-        # Método ligado, não lambda que captura `self`: ver `HistoryView.__init__`.
-        group.triggered.connect(self._on_visual_action)
         self._menu.addAction("Sair", self.quit)
         self._updated.connect(self._on_reading)
         self._failed.connect(self._show_error)
@@ -204,21 +178,17 @@ class TrayController(QObject):
     def menu(self) -> QMenu:
         return self._menu
 
-    def _on_visual_action(self, action: QAction) -> None:
-        self.set_visual(str(action.data()))
-
     @property
     def visual(self) -> str:
         return self._visual
 
     def set_visual(self, visual: str, persist: bool = True) -> None:
-        """Troca o visual na hora (menu e Configurações) e, com `persist`, grava na config.
+        """Troca o visual na hora (Configurações) e, com `persist`, grava na config.
 
         Se a gravação falhar, o visual vale nesta sessão e `visual_save_failed` avisa.
         """
         if visual not in VISUALS:
             return
-        self._visual_actions[visual].setChecked(True)
         if persist and visual != self._config_provider().visual:
             try:
                 self._config_saver(replace(self._config_provider(), visual=visual))
@@ -253,6 +223,11 @@ class TrayController(QObject):
 
     def _tray_mode(self) -> bool:
         return self._config_provider().mode == MODE_TRAY
+
+    def icon_rects(self) -> list[QRect]:
+        """Onde estão os ícones à vista na bandeja."""
+        icons = (*self._icons.values(), self._placeholder)
+        return [icon.geometry() for icon in icons if icon is not None and icon.isVisible()]
 
     def refresh_now(self) -> None:
         self._loop.refresh_now()
@@ -348,6 +323,16 @@ class TrayController(QObject):
             alert.title, alert.text, QSystemTrayIcon.MessageIcon.Warning, ALERT_DURATION_MS
         )
 
+    def show_message(self, title: str, text: str) -> None:
+        """Aviso do Windows por um ícone à vista; sem nenhum, o neutro aparece por instantes."""
+        icons = (*self._icons.values(), self._placeholder)
+        icon = next((i for i in icons if i is not None and i.isVisible()), None)
+        if icon is None:
+            self._show_placeholder(text[:127])
+            icon = self._placeholder
+            QTimer.singleShot(int(ALERT_ICON_HOLD_S * 1000), self.reapply)
+        icon.showMessage(title, text, QSystemTrayIcon.MessageIcon.Warning, ALERT_DURATION_MS)
+
     def _alert_showing(self, device_id: str) -> bool:
         return self._clock() < self._alert_until.get(device_id, float("-inf"))
 
@@ -371,74 +356,3 @@ class TrayController(QObject):
         self.error_occurred.emit(message)
         if not self._icons:  # nada na tela, mesmo que haja dormindo oculto
             self._show_placeholder(f"{APP_NAME}: erro ao ler a bateria ({message})"[:127])
-
-
-def wire_visual(
-    controller: TrayController,
-    panel: FlyoutPanel,
-    widget: TaskbarWidget,
-    settings: SettingsOpener,
-) -> None:
-    """A troca de visual (menu ou Configurações) chega ao painel, ao widget e às Configurações."""
-    controller.visual_changed.connect(panel.set_visual)
-    controller.visual_changed.connect(widget.set_visual)
-    controller.visual_changed.connect(settings.set_visual)
-
-
-def follow_translucenttb() -> bool:
-    """A opção "seguir o TranslucentTB", lida do arquivo a cada abertura do painel."""
-    return load_config().follow_translucenttb
-
-
-def run_tray() -> int:
-    instance = SingleInstance()
-    if not instance.acquired:
-        return 0  # já há uma bandeja aberta (por exemplo, a do "Iniciar com o Windows")
-    if getattr(sys, "frozen", False):
-        try:
-            migrate_store_python_data()
-        except OSError:
-            pass  # sem os dados antigos o app começa do zero, mas abre
-    app = QApplication(sys.argv[:1])
-    app.setQuitOnLastWindowClosed(False)
-    app.setWindowIcon(app_icon())  # antes de qualquer janela: Configurações herdam o ícone
-    controller = TrayController()
-    history, recorder = start_history()
-    controller.readings_changed.connect(recorder.record)
-    widget = TaskbarWidget(visual=controller.visual)
-    panel = FlyoutPanel(
-        history=history,
-        anchor_finder=widget.global_rect,
-        visual=controller.visual,
-        material_finder=panel_material,
-        follow=follow_translucenttb,
-    )
-    panel.set_history_enabled(load_config().show_history)  # a opção salva vale desde a abertura
-    controller.statuses_changed.connect(panel.set_statuses)
-    controller.error_occurred.connect(panel.set_error)
-    controller.icon_clicked.connect(panel.toggle)
-    widget.set_menu(controller.menu)
-    controller.statuses_changed.connect(widget.set_statuses)
-    controller.mode_changed.connect(lambda mode: widget.set_enabled(mode == MODE_TASKBAR))
-    widget.clicked.connect(panel.toggle)
-
-    def on_settings_saved(cfg: Config) -> None:
-        controller.set_visual(cfg.visual, persist=False)  # já gravado pela janela
-        panel.set_history_enabled(cfg.show_history)
-        controller.reapply()
-        controller.refresh_now()
-
-    settings = SettingsOpener(
-        load_config,
-        on_saved=on_settings_saved,
-        devices=controller.known_statuses,
-        reload=reread_config,
-    )
-    wire_visual(controller, panel, widget, settings)
-    controller.statuses_changed.connect(lambda *_args: settings.update_devices())
-    controller.settings_requested.connect(settings.open)
-    controller.start()
-    try:
-        return app.exec()
-    finally:
-        instance.release()

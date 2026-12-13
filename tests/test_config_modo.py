@@ -14,10 +14,10 @@ def test_json_sem_a_chave_mode_usa_taskbar(tmp_path):
     assert load_config(path).mode == MODE_TASKBAR
 
 
-def test_mode_tray_continua_tray(tmp_path):
+def test_mode_tray_antigo_volta_ao_widget(tmp_path):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"mode": MODE_TRAY}), encoding="utf-8")
-    assert load_config(path).mode == MODE_TRAY
+    assert load_config(path).mode == MODE_TASKBAR
 
 
 def test_mode_desconhecido_vira_taskbar(tmp_path):

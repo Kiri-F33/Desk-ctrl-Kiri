@@ -42,11 +42,6 @@ def test_find_taskbar_devolve_barra_horizontal_ou_none():
     assert info is None or (info.bar.width > info.bar.height and info.hwnd != 0)
 
 
-def test_consultas_do_windows_devolvem_booleanos():
-    assert isinstance(taskbar.taskbar_uses_light_theme(), bool)
-    assert taskbar.window_alive(0) is False
-
-
 def test_encaixar_janela_invalida_nao_levanta():
     assert taskbar.embed_in_taskbar(0, 0, 0, 0, 10, 10) is False
 

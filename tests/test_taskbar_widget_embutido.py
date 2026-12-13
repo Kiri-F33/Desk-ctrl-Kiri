@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu  # noqa: E402
 
 from desk_ctrl.battery import Device  # noqa: E402
-from desk_ctrl.flyout import COLOR_LOW, GLYPHS  # noqa: E402
+from desk_ctrl.device_view import COLOR_LOW, GLYPHS
 from desk_ctrl.monitor import MAX_DEVICES, DeviceStatus  # noqa: E402
 from desk_ctrl.taskbar import Rect, TaskbarInfo, widget_origin  # noqa: E402
 from desk_ctrl.taskbar_widget import (  # noqa: E402

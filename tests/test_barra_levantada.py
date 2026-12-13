@@ -5,12 +5,11 @@ no teclado de verdade.
 """
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt
+from PySide6.QtWidgets import QApplication, QLabel
 
 from desk_ctrl import taskbar_focus
-from desk_ctrl.flyout import FlyoutPanel
-from desk_ctrl.taskbar import Rect
+from desk_ctrl.taskbar import Rect, TaskbarInfo
 from desk_ctrl.taskbar_focus import (
     CLOSE_CLICK,
     CLOSE_ESC,
@@ -24,6 +23,8 @@ from desk_ctrl.taskbar_focus import (
     NullFocus,
     Win32Focus,
 )
+from desk_ctrl.tray import AppState
+from desk_ctrl.ui_qt import DeskCtrlFlyout, area_without_taskbar, compute_popup_position
 
 BAR = 100  # Shell_TrayWnd
 SECOND_BAR = 101  # Shell_SecondaryTrayWnd
@@ -113,31 +114,26 @@ class FakeFocus(NullFocus):
         return ("foreground", BAR) in self.calls
 
 
-def make(qapp, focus: FakeFocus, anchor: Rect | None = WIDGET) -> FlyoutPanel:
-    clock = [0.0]
-    panel = FlyoutPanel(
-        clock=lambda: clock[0],
-        taskbar_finder=lambda: None,
-        anchor_finder=lambda: anchor,
-        focus=focus,
-    )
-    panel._test_clock = clock  # para andar o relógio do REOPEN_GUARD_S
+def make(qapp, focus: FakeFocus, anchor: Rect | None = WIDGET) -> DeskCtrlFlyout:
+    panel = DeskCtrlFlyout(lambda action: None, focus=focus)
+    panel.anchor_finder = lambda: anchor
+    panel.setGeometry(QRect(QPoint(900, 900), panel.fitted_size()))
     return panel
 
 
-def opened(qapp, focus: FakeFocus, anchor: Rect | None = WIDGET) -> FlyoutPanel:
+def opened(qapp, focus: FakeFocus, anchor: Rect | None = WIDGET) -> DeskCtrlFlyout:
     panel = make(qapp, focus, anchor)
-    panel.show_at_corner()
+    panel.open_panel()
     assert panel.isVisible()
     return panel
 
 
-def inside(panel: FlyoutPanel) -> tuple[int, int]:
+def inside(panel: DeskCtrlFlyout) -> tuple[int, int]:
     geo = panel.frameGeometry()
     return geo.x() + 10, geo.y() + 10
 
 
-def press(qapp, panel: FlyoutPanel, focus: FakeFocus, vk: int, pos=None) -> None:
+def press(qapp, panel: DeskCtrlFlyout, focus: FakeFocus, vk: int, pos=None) -> None:
     """Aperta (e solta) uma tecla ou botão, como o timer de 40 ms veria."""
     if pos is not None:
         focus.cursor = pos
@@ -167,7 +163,7 @@ def test_painel_nao_e_popup_e_nao_aceita_foco(qapp):
 
 def test_abrir_nao_ativa_o_painel(qapp, monkeypatch):
     called = []
-    monkeypatch.setattr(FlyoutPanel, "activateWindow", lambda self: called.append(1))
+    monkeypatch.setattr(DeskCtrlFlyout, "activateWindow", lambda self: called.append(1))
     panel = opened(qapp, FakeFocus())
     try:
         assert called == []
@@ -227,19 +223,6 @@ def test_windows_que_nega_o_primeiro_plano_degrada_em_silencio(qapp):
     assert focus.calls.count(("foreground", PREVIOUS)) == 0  # não mudou nada: não devolve
 
 
-def test_visual_classico_tem_o_mesmo_comportamento(qapp):
-    from desk_ctrl.config import VISUAL_CLASSICO
-
-    focus = FakeFocus()
-    panel = FlyoutPanel(taskbar_finder=lambda: None, visual=VISUAL_CLASSICO, focus=focus)
-    panel.show_at_corner()
-    try:
-        assert focus.forced_bar()
-        assert panel.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus
-    finally:
-        panel.hide()
-
-
 # --- Fechar ------------------------------------------------------------------------------------
 
 
@@ -280,22 +263,6 @@ def test_clique_dentro_nao_fecha(qapp):
         assert panel.isVisible()
     finally:
         panel.hide()
-
-
-def test_clique_no_widget_nao_fecha_pelo_timer_e_vai_para_o_toggle(qapp):
-    focus = FakeFocus()
-    panel = opened(qapp, focus)
-    press(qapp, panel, focus, VK_LBUTTON, pos=(1050, 1420))  # dentro do widget
-    assert panel.isVisible()
-    panel.toggle()  # o clique do widget chega aqui
-    assert not panel.isVisible()
-    assert focus.calls[-1] == ("foreground", PREVIOUS)
-    panel.toggle()  # o mesmo clique repetido logo depois não reabre
-    assert not panel.isVisible()
-    panel._test_clock[0] += 1.0
-    panel.toggle()
-    assert panel.isVisible()
-    panel.hide()
 
 
 def test_clique_fora_sem_widget_fecha(qapp):
@@ -341,7 +308,7 @@ def test_gancho_e_timer_so_vivem_com_o_painel_aberto(qapp):
     focus = FakeFocus()
     panel = make(qapp, focus)
     assert focus.hooks == 0 and not panel._input_timer.isActive()
-    panel.show_at_corner()
+    panel.open_panel()
     assert focus.hooks == 1 and panel._input_timer.isActive()
     panel.hide()
     assert focus.hooks == 0 and not panel._input_timer.isActive()
@@ -378,7 +345,7 @@ def test_janela_anterior_invisivel_ou_minimizada_nao_e_reativada(qapp, state):
     assert ("restore", PREVIOUS) not in focus.calls
 
 
-def tap(qapp, panel: FlyoutPanel, focus: FakeFocus, vk: int, pos=None) -> None:
+def tap(qapp, panel: DeskCtrlFlyout, focus: FakeFocus, vk: int, pos=None) -> None:
     """Aperto e soltura entre duas consultas (toque do touchpad): só o bit 0x0001 mostra."""
     if pos is not None:
         focus.cursor = pos
@@ -552,3 +519,75 @@ def test_estado_da_tecla_le_os_dois_bits_numa_consulta(raw, expected):
 
 def test_fora_da_tela_do_windows_nao_ha_api_real(qapp):
     assert type(taskbar_focus.default_focus()) is NullFocus  # testes em "offscreen"
+
+
+# --- Lugar e tamanho do painel -----------------------------------------------------------------
+
+
+def test_clique_no_widget_fecha_pelo_pedido_e_devolve_o_primeiro_plano(qapp):
+    focus = FakeFocus()
+    panel = opened(qapp, focus)
+    press(qapp, panel, focus, VK_LBUTTON, pos=(1050, 1420))  # dentro do widget
+    assert panel.isVisible()
+    panel.close_panel()  # o clique do widget chega aqui
+    assert not panel.isVisible()
+    assert focus.calls[-1] == ("foreground", PREVIOUS)
+
+
+def test_menu_de_modos_aberto_nao_fecha_o_painel(qapp):
+    focus = FakeFocus()
+    panel = opened(qapp, focus)
+    try:
+        menu = panel._mode_menu
+        menu.popup(QPoint(100, 100))
+        qapp.processEvents()
+        focus.current = int(menu.winId())
+        focus.callback(focus.current)
+        qapp.processEvents()
+        box = menu.frameGeometry()
+        press(qapp, panel, focus, VK_LBUTTON, pos=(box.x() + 5, box.y() + 5))
+        assert panel.isVisible()
+        press(qapp, panel, focus, VK_LBUTTON, pos=(5, 5))
+        assert not panel.isVisible() and not menu.isVisible()
+    finally:
+        panel.hide()
+
+
+SCREEN = QRect(0, 0, 2560, 1440)
+
+
+@pytest.mark.parametrize("bar_top", [1438, 1392])  # escondida e levantada
+def test_painel_nao_cobre_a_barra_em_auto_ocultar(bar_top):
+    bar = Rect(0, bar_top, 2560, bar_top + 48)
+    info = TaskbarInfo(bar, bar, Rect(0, 0, 2560, 1440))
+    area = area_without_taskbar(SCREEN, SCREEN, info)
+    size = QRect(0, 0, 280, 300).size()
+    anchor = QRect(2000, bar_top + 8, 120, 32)
+    place = QRect(compute_popup_position(area, size, anchor), size)
+    assert 1370 < place.bottom() < 1392
+
+
+def test_painel_com_barra_em_cima_fica_abaixo_dela():
+    bar = Rect(0, -46, 2560, 2)
+    info = TaskbarInfo(bar, bar, Rect(0, 0, 2560, 1440))
+    area = area_without_taskbar(SCREEN, SCREEN, info)
+    size = QRect(0, 0, 280, 300).size()
+    assert 48 <= compute_popup_position(area, size, QRect(2000, -38, 120, 32)).y() < 70
+
+
+def test_sem_barra_conhecida_vale_a_area_util_do_windows():
+    available = QRect(0, 0, 2560, 1392)
+    assert area_without_taskbar(SCREEN, available, None) == available
+
+
+def test_primeira_leitura_diz_procurando_e_depois_nenhum(qapp):
+    panel = make(qapp, FakeFocus())
+
+    def texts():
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        return {label.text() for label in panel.findChildren(QLabel)}
+
+    panel.apply_state(AppState(finding_monitors=True, finding_batteries=True))
+    assert {"Procurando monitores…", "Procurando baterias…"} <= texts()
+    panel.apply_state(AppState())
+    assert {"Nenhum monitor DDC/CI detectado", "Nenhuma bateria detectada"} <= texts()

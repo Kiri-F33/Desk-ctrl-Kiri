@@ -12,27 +12,28 @@ import threading
 
 from .battery_common import BatteryManager
 from .monitors_ddcci import MonitorManager, step_brightness
-from .rgb_ms_argb import COLOR_MODES, RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS, RgbController
-from .tray import AppState, MenuAction, Tray
+from .rgb_aura import AuraController, AutoRgb
+from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_PRESETS, RgbController
+from .tray import AppState, MenuAction
 from .identity import APP_NAME
-from .win32_common import bind, format_win32_error
-from .windows_integration import SINGLE_INSTANCE_NAME
+from .win32_common import bind
 
 
 APP_USER_MODEL_ID = "DeskCtrl.Tray"
 
 BRIGHTNESS_WRITE_ACTIONS = frozenset({
     "set_monitor_brightness", "set_all_brightness",
-    "step_monitor_brightness", "step_all_brightness",
+    "step_monitor_brightness", "step_all_brightness", "set_levels",
 })
 
 
 class DeskCtrlService:
     def __init__(self, manager=None, rgb=None, batteries=None):
         self.manager = manager or MonitorManager()
-        self.rgb = rgb or RgbController()
+        self.rgb = rgb or AutoRgb()
         self.batteries = BatteryManager() if batteries is None else batteries
-        self._state = AppState(can_restore_rgb=self.rgb.can_restore_default())
+        self._state = AppState(can_restore_rgb=self.rgb.can_restore_default(),
+                               finding_monitors=True, finding_batteries=True)
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._closing = threading.Event()
@@ -118,6 +119,7 @@ class DeskCtrlService:
                         self.on_state_changed()
                 self.batteries.refresh_on_demand()
             finally:
+                self._update(finding_batteries=False)
                 try:
                     if silent:
                         self._update_batteries()
@@ -137,7 +139,8 @@ class DeskCtrlService:
                 self._rgb_action(action)
             finally:
                 self._update(has_rgb_snapshot=self.rgb.has_default_snapshot(),
-                             can_restore_rgb=self.rgb.can_restore_default())
+                             can_restore_rgb=self.rgb.can_restore_default(),
+                             rgb_blocked=self._rgb_blocked())
             return
 
         try:
@@ -162,7 +165,7 @@ class DeskCtrlService:
                             errors.append(str(error))
                 if errors:
                     raise OSError(", ".join(errors))
-            elif kind != "refresh_monitors":
+            elif kind != "refresh_monitors" and not self._execute_display(action):
                 raise ValueError(kind)
         finally:
             monitors = None
@@ -176,7 +179,12 @@ class DeskCtrlService:
                         self._state,
                         monitors=self._state.monitors if monitors is None else monitors,
                         applying_brightness=self._brightness_actions_pending > 0,
+                        finding_monitors=False,
                     )
+
+    def _execute_display(self, action) -> bool:
+        """Ações extras de brilho (ver `display_service`); True se tratou a ação."""
+        return False
 
     def _set_monitor_brightness(self, device_name, value):
         try:
@@ -196,8 +204,17 @@ class DeskCtrlService:
                         break
             raise
 
+    def _rgb_blocked(self):
+        aura = getattr(self.rgb, "active", None)
+        return isinstance(aura, AuraController) and aura.is_blocked()
+
     def _rgb_action(self, action):
         kind = action.kind
+        if kind == "rgb_check":  # só reler quem controla as luzes
+            return
+        if kind == "rgb_take_over":
+            self.rgb.take_over()
+            return
         if kind == "capture_rgb_snapshot":
             try:
                 checker = getattr(self.rgb, "is_available", None)
@@ -209,42 +226,54 @@ class DeskCtrlService:
                 self._update(rgb_available=False)
                 return
             self._update(rgb_available=True)
+            if isinstance(getattr(self.rgb, "active", None), AuraController):
+                self._resume_aura(self.rgb.active)
             return
         state = self.state
         if kind == "rgb_off":
             self.rgb.turn_off()
             self._update(rgb_off=True, last_rgb_label="Desligado")
         elif kind == "rgb_on":
-            self._set_rgb_mode(state.rgb_mode, state.rgb_color, state.rgb_brightness)
+            self._set_rgb_mode(state.rgb_mode or "static", state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_restore":
             if not self.rgb.restore_default(brightness=state.rgb_brightness):
                 raise OSError("Padrão RGB indisponível")
-            self._update(rgb_mode="default", rgb_off=False, last_rgb_label=dict(RGB_MODES)["default"])
+            self._update(rgb_mode="default", rgb_off=False, last_rgb_label=dict(state.rgb_modes)["default"])
         elif kind == "rgb_brightness":
             level = action.value
             if type(level) is not int or level not in dict(RGB_BRIGHTNESS_LEVELS).values():
                 raise ValueError(f"Brilho RGB inválido: {level}")
             self._update(rgb_brightness=level)
-            if not state.rgb_off:
+            if not state.rgb_off and state.rgb_mode:
                 self._set_rgb_mode(state.rgb_mode, state.rgb_color, level)
         elif kind == "rgb_mode":
             self._set_rgb_mode(action.value, state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_color":
             mode = "static"
-            if not state.rgb_off and state.rgb_mode in COLOR_MODES:
+            if not state.rgb_off and state.rgb_mode in state.rgb_color_modes:
                 mode = state.rgb_mode
             self._set_rgb_mode(mode, action.value, state.rgb_brightness)
         else:
             raise ValueError(kind)
 
+    def _resume_aura(self, aura):
+        """Modos do AURA e a última escolha, que a placa esquece quando o PC desliga."""
+        # Sem escolha anterior o modo fica vazio: o AURA não informa o efeito atual.
+        self._update(rgb_modes=aura.modes, rgb_color_modes=aura.color_modes,
+                     rgb_dims_every_mode=aura.dims_every_mode, rgb_mode="")
+        choice = aura.resume()
+        if choice is not None:
+            self._update(rgb_mode=choice.mode, rgb_color=choice.color,
+                         rgb_brightness=choice.brightness, rgb_off=choice.off)
+
     def _set_rgb_mode(self, mode, color, brightness):
-        label = dict(RGB_MODES).get(mode)
+        label = dict(self.state.rgb_modes).get(mode)
         if label is None:
             raise ValueError(f"Modo RGB inválido: {mode}")
-        if mode in COLOR_MODES:
-            label = next((name for name, rgb in RGB_PRESETS if rgb == color), None)
-            if label is None:
+        if mode in self.state.rgb_color_modes:
+            if len(color) != 3 or not all(type(c) is int and 0 <= c <= 255 for c in color):
                 raise ValueError(f"Cor RGB inválida: {color}")
+            label = next((name for name, rgb in RGB_PRESETS if rgb == color), "Cor própria")
         applied = self.rgb.set_mode(mode, color, brightness)
         if mode == "default" and not applied:
             raise OSError("Padrão RGB indisponível")
@@ -258,38 +287,6 @@ def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> None:
         set_id(app_id)
     except (AttributeError, OSError):
         pass
-
-
-def run_tray(legacy: bool = False):
-    kernel = ct.WinDLL("kernel32", use_last_error=True)
-    create = bind(kernel.CreateMutexW, w.HANDLE, ct.c_void_p, w.BOOL, w.LPCWSTR)
-    close = bind(kernel.CloseHandle, w.BOOL, w.HANDLE)
-    module = bind(kernel.GetModuleHandleW, w.HMODULE, w.LPCWSTR)
-    ct.set_last_error(0)
-    mutex = create(None, False, f"Local\\{SINGLE_INSTANCE_NAME}")
-    if not mutex:
-        raise format_win32_error("CreateMutexW")
-    try:
-        if ct.get_last_error() == 183:
-            if not legacy:
-                try:
-                    from .ui_qt import notify_existing_instance
-                except ImportError:
-                    pass
-                else:
-                    notify_existing_instance()
-            return 0
-        set_app_user_model_id()
-        if not legacy:
-            try:
-                from .ui_qt import run_qt_tray
-            except ImportError:
-                pass
-            else:
-                return run_qt_tray(DeskCtrlService())
-        return Tray(DeskCtrlService()).run(module(None))
-    finally:
-        close(mutex)
 
 
 def main(argv=None):

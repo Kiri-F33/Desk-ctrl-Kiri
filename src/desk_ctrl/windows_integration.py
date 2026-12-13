@@ -3,7 +3,6 @@
 from pathlib import Path
 import struct
 import sys
-import winreg
 
 
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -36,29 +35,6 @@ def build_launch_command(root: Path | None = None) -> str:
     root = root or project_root()
     main_py = root / "src" / "desk_ctrl" / "__main__.py"
     return f'"{find_pythonw(root)}" "{main_py}"'
-
-
-def is_startup_enabled(reg=winreg, key_path=RUN_KEY_PATH, value_name=RUN_VALUE_NAME) -> bool:
-    try:
-        with reg.OpenKey(reg.HKEY_CURRENT_USER, key_path, 0, reg.KEY_READ) as key:
-            value, _ = reg.QueryValueEx(key, value_name)
-        return isinstance(value, str) and bool(value)
-    except OSError:
-        return False
-
-
-def set_startup_enabled(enabled: bool, command: str | None = None, reg=winreg,
-                        key_path=RUN_KEY_PATH, value_name=RUN_VALUE_NAME) -> bool:
-    if enabled:
-        with reg.CreateKeyEx(reg.HKEY_CURRENT_USER, key_path, 0, reg.KEY_SET_VALUE) as key:
-            reg.SetValueEx(key, value_name, 0, reg.REG_SZ, command or build_launch_command())
-        return True
-    try:
-        with reg.OpenKey(reg.HKEY_CURRENT_USER, key_path, 0, reg.KEY_SET_VALUE) as key:
-            reg.DeleteValue(key, value_name)
-    except FileNotFoundError:
-        pass
-    return False
 
 
 def _validate_png(frame: bytes, size: int) -> None:
