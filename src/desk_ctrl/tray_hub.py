@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -147,6 +147,7 @@ class TrayController(QObject):
         reader: Callable[[], list] = read_all,
         clock: Callable[[], float] = time.monotonic,
         config_saver: Callable[[Config], None] = save_config,
+        attached: Callable[[], Sequence[str] | None] = lambda: None,
     ) -> None:
         super().__init__()
         self._config_provider = config_provider
@@ -172,6 +173,7 @@ class TrayController(QObject):
             on_update=self._updated.emit,
             on_error=self._failed.emit,
             reader=reader,
+            attached=attached,
         )
 
     @property

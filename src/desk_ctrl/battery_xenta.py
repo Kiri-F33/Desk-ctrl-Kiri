@@ -59,6 +59,7 @@ class XentaPassiveMonitor:
         self.open_device = getattr(device_opener, "open", device_opener)
         self._lock = Lock()
         self._stopping = Event()
+        self._rescan = Event()
         self._thread = None
         self._stop_handle = None
         self._reading = None
@@ -94,6 +95,7 @@ class XentaPassiveMonitor:
         if self._thread is None:
             return
         self._stopping.set()
+        self._rescan.set()
         set_event(self._stop_handle)
         if self._thread.ident is not None:
             self._thread.join()
@@ -105,31 +107,50 @@ class XentaPassiveMonitor:
         return BatteryReading("xenta", MODEL_NAMES.get(model, GENERIC_NAME), percent,
                               state, percent is not None, "xenta")
 
+    def rescan(self):
+        """Procura o receptor de novo, se ele não estava sendo ouvido."""
+        self._rescan.set()
+
     def _listen(self, on_update):
+        while not self._stopping.is_set():
+            self._rescan.clear()
+            try:
+                self._listen_once(on_update)
+            except OSError:
+                pass  # receptor tirado ou ocupado: tenta de novo no próximo aviso
+            if not self._stopping.is_set():
+                self._rescan.wait()
+
+    def _listen_once(self, on_update):
         spike_filter = XentaSpikeFilter()
-        try:
-            collection = self._select()
-            if collection is None or self._stopping.is_set():
-                return
-            with self._lock:
-                self._reading = self._make_reading()
-            on_update()
-            with self.open_device(collection.path, write=False) as device:
-                while not self._stopping.is_set():
-                    frame = device.read(collection.input_len, INFINITE, stop_event=self._stop_handle)
-                    if not frame:
-                        break
-                    decoded = decode_xenta_frame(frame, collection.product)
-                    if decoded is not None and (confirmed := spike_filter.feed(*decoded)) is not None:
-                        reading = self._make_reading(*confirmed)
-                        with self._lock:
-                            now = monotonic()
-                            changed = reading != self._reading or now - self._last_seen > STALE_SECONDS
-                            self._reading, self._last_seen = reading, now
-                        if changed:
-                            on_update()
-        except OSError:
+        collection = self._select()
+        if self._stopping.is_set():
             return
+        with self._lock:
+            known = self._reading is not None
+            if collection is None:
+                self._reading = self._last_seen = None
+            elif not known:
+                self._reading = self._make_reading()
+        if known != (collection is not None):
+            on_update()
+        if collection is None:
+            return
+        with self.open_device(collection.path, write=False) as device:
+            while not self._stopping.is_set():
+                frame = device.read(collection.input_len, INFINITE, stop_event=self._stop_handle)
+                if not frame:
+                    break
+                decoded = decode_xenta_frame(frame, collection.product)
+                if decoded is not None and (confirmed := spike_filter.feed(*decoded)) is not None:
+                    reading = self._make_reading(*confirmed)
+                    with self._lock:
+                        now = monotonic()
+                        changed = (reading != self._reading or self._last_seen is None
+                                   or now - self._last_seen > STALE_SECONDS)
+                        self._reading, self._last_seen = reading, now
+                    if changed:
+                        on_update()
 
     def current_reading(self, now=None) -> BatteryReading | None:
         with self._lock:

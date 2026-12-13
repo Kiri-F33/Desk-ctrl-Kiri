@@ -23,9 +23,6 @@ GLYPHS = {
     "headset_mic": "",  # Headset
     "speaker": "",  # Speakers
 }
-GLYPH_CHARGING = (
-    "⚡"  # o mesmo raio no painel e no widget (um glifo da fonte de ícones sairia vazio)
-)
 
 _KIND_WORDS = (
     ("controller", ("controller", "dualsense", "gamepad", "xbox")),

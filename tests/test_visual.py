@@ -201,10 +201,10 @@ def test_widget_classico_usa_fontes_e_cores_de_antes(qapp):
 # -- Moderno -----------------------------------------------------------------------------------
 
 
-def test_widget_moderno_pinta_carregando_de_verde(qapp):
+def test_widget_moderno_so_pinta_o_numero_se_estiver_baixo(qapp):
     theme = theme_colors(dark=False, visual=VISUAL_MODERNO)
     items = build_items([_status(97, charging=True)], 20, True, VISUAL_MODERNO)
-    assert items[0].color.name() == theme.charge.name()
+    assert items[0].charging and items[0].color.name() == "#1a1a1a"  # quem avisa é o raio
     low = build_items([_status(12)], 20, True, VISUAL_MODERNO)[0]
     assert low.color.name() == theme.low_on_bar.name()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -64,7 +65,13 @@ class Monitor:
         self._asleep_since: dict[str, datetime] = {}
         self._forget_after = forget_after
 
-    def update(self, devices: list[Device], now: datetime) -> None:
+    def update(
+        self, devices: list[Device], now: datetime, attached: Sequence[str] | None = None
+    ) -> None:
+        """`attached`: quem está ligado ao PC, na ordem de exibição (None: não se sabe).
+
+        Quem não responde mas continua ligado está dormindo; quem saiu do PC some da lista.
+        """
         seen = {d.id for d in devices}
         for key, status in self._known.items():
             if key not in seen and not status.asleep:
@@ -73,6 +80,10 @@ class Monitor:
             self._known[device.id] = DeviceStatus(device, now)
             self._asleep_since.pop(device.id, None)
         self._forget_stale(now)
+        if attached is not None:
+            for key in [k for k in self._known if k not in attached]:
+                self.forget(key)
+            self._known = {k: self._known[k] for k in attached if k in self._known}
 
     def mark_all_asleep(self, now: datetime) -> bool:
         """Leitura falhou: ninguém foi visto agora. True se a lista mudou (dormiu ou saiu)."""

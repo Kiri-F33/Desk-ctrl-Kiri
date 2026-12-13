@@ -136,6 +136,10 @@ class DeviceCard(Card):
         self.title.setText(status.device.name)
         self.hint.setText(status_detail(status))
 
+    def set_gone(self) -> None:
+        """Saiu do PC com a janela aberta: o apelido ainda pode ser mudado."""
+        self.hint.setText("Desconectado")
+
 
 class HubSettingsWindow(QWidget):
     saved = Signal(object, object)  # Config (None se não mudou), DisplaySettings
@@ -604,6 +608,8 @@ class HubSettingsWindow(QWidget):
             )
             self.device_cards[key] = card
             self._device_list.addWidget(card)
+        for key in self.device_cards.keys() - {s.device.id for s in statuses}:
+            self.device_cards[key].set_gone()
         self.no_devices.setVisible(not self.device_cards)
         self._wire()
 

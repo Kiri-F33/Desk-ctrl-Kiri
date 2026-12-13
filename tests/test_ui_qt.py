@@ -184,17 +184,18 @@ class TestFlyout(unittest.TestCase):
         self.assertEqual([p.property("lowBattery") for p in pills], [True, False, False, False])
         self.assertEqual([p.toolTip() for p in pills], [format_battery_label(r) for r in BATTERIES])
         self.assertEqual([[label.text() for label in p.findChildren(QLabel)] for p in pills],
-                         [["V9 Pro", "20%"], ["X11", "20% ⚡\ufe0e"], ["Aula F75", "—"], ["GM2 pro", "100% ✓"]])
+                         [["V9 Pro", "20%"], ["X11", "20%"], ["Aula F75", "—"], ["GM2 pro", "100% ✓"]])
         for pill, reading in zip(pills, BATTERIES):
             self.assertIsInstance(pill, ui_qt.BatteryPill)
             icon = pill.findChild(ui_qt._DeviceIcon)
-            self.assertEqual(icon.size(), QSize(12, 12))
+            self.assertEqual(icon.size(), QSize(15, 16))
+            self.assertEqual(icon.charging, reading.state == "charging")
             self.assertEqual(icon.source, reading.source)
         self.assertEqual(ui_qt.short_battery_name(replace(BATTERIES[0], name="Periférico comprido")),
                          "Periférico…")
         self.flyout._refresh_btn.click()
         self.service.submit.assert_called_once_with(MenuAction("refresh_batteries"))
-        self.assertEqual(len(self.flyout.findChildren(ui_qt.WheelSlider)), 2)
+        self.assertEqual(len(self.flyout.findChildren(ui_qt.WheelSlider)), 3)  # 2 monitores e o de todos
         self.assertTrue(self.flyout.link.isEnabled())
 
     def test_buttons_do_not_take_focus(self):
@@ -280,26 +281,19 @@ class TestFlyout(unittest.TestCase):
         self.service.submit.assert_called_once_with(MenuAction("set_sdr", 45, "lg"))
         self.assertFalse(self.flyout._monitor_rows[0][0].isHidden())
 
-    def test_linked_block_moves_the_sdr_of_every_hdr_monitor(self):
-        only_second = (MONITORS[0], replace(MONITORS[1], sdr=60))
-        self.flyout.apply_state(replace(STATE, monitors=only_second))
-        group = self.flyout._group_sdr
-        self.assertTrue(group.isHidden())
-        self.flyout.link.click()
-        self.assertEqual((group.isHidden(), group.slider.value()), (False, 60))
+    def test_linked_wheel_moves_the_sdr_of_every_hdr_monitor(self):
         both = tuple(replace(m, sdr=30, brightness=74) for m in MONITORS)
         self.flyout.apply_state(replace(STATE, monitors=both))
-        self.assertIsNone(self.flyout._group_sdr)
-        self.assertTrue(self.flyout.link.isChecked())
+        self.flyout.link.click()
         self.flyout._brightness_timer.stop()
         self.service.submit.reset_mock()
         self.wheel(self.flyout._sdr_rows["lg"], 120)
         self.assertEqual([c.args[0] for c in self.service.submit.call_args_list],
                          [MenuAction("set_sdr", 35, "lg"), MenuAction("set_sdr", 35, "samsung")])
+        self.assertEqual(self.flyout._sdr_rows["samsung"].slider.value(), 35)
         self.flyout.link.click()
         self.flyout.apply_state(STATE)
         self.assertEqual(self.flyout._sdr_rows, {})
-
 
     def test_wheel_coalesces_and_clamps(self):
         slider, label = self.flyout._sliders["lg"]
@@ -339,19 +333,55 @@ class TestFlyout(unittest.TestCase):
         self.wait_for_debounce()
         self.assertEqual(self.service.submit.call_count, 3)
 
-    def test_linked_monitors_become_one_control(self):
-        resized = []
-        self.flyout.resized.connect(lambda: resized.append(1))
-        rows = self.flyout._monitor_rows
-        both = self.flyout.fitted_size().height()
+    def test_panel_keeps_its_size_when_linking_or_changing_devices(self):
+        size = self.flyout.fitted_size()
         self.flyout.link.click()
-        self.assertEqual([row.isHidden() for row, *_ in rows], [False, True])
-        self.assertEqual(rows[0][1].text(), "Todos os monitores")
-        self.assertLess(self.flyout.fitted_size().height(), both)
+        self.assertEqual(self.flyout.fitted_size(), size)
+        for count in range(5):
+            self.flyout.apply_state(replace(STATE, batteries=BATTERIES[:count]))
+            self.assertEqual(self.flyout.fitted_size(), size, count)
+
+    def test_linked_monitors_become_one_control_in_the_same_space(self):
+        self.flyout.show()
+        QApplication.processEvents()
+        blocks = [block for block, *_ in self.flyout._monitor_rows]
+        height = self.flyout._monitor_pages.height()
         self.flyout.link.click()
-        self.assertEqual([row.isHidden() for row, *_ in rows], [False, False])
-        self.assertEqual(rows[0][1].text(), rows[0][2])
-        self.assertEqual(len(resized), 2)
+        QApplication.processEvents()
+        group = self.flyout._group
+        self.assertTrue(group.isVisible())
+        self.assertFalse(any(block.isVisible() for block in blocks))
+        self.assertEqual(self.flyout._monitor_pages.height(), height)
+        self.assertEqual((group.slider.value(), group.percent.text()), (74, "74%"))
+        self.flyout._brightness_timer.stop()
+        self.service.submit.reset_mock()
+        self.wheel(group, -120)
+        self.service.submit.assert_called_once_with(MenuAction("set_all_brightness", 69))
+        self.assertEqual([s.value() for s, _ in self.flyout._sliders.values()], [69, 69])
+        self.flyout.link.click()
+        QApplication.processEvents()
+        self.assertFalse(group.isVisible())
+        self.assertTrue(all(block.isVisible() for block in blocks))
+
+    def test_dragging_the_linked_control_is_not_interrupted(self):
+        self.flyout.link.click()
+        self.flyout._group.slider.setSliderDown(True)
+        self.assertTrue(self.flyout._editing())
+
+    def test_linked_sdr_works_when_only_the_second_monitor_has_hdr(self):
+        self.flyout.apply_state(replace(STATE, monitors=(MONITORS[0], replace(MONITORS[1], sdr=60))))
+        self.flyout.link.click()
+        self.assertEqual(self.flyout._group_sdr.slider.value(), 60)
+        self.flyout._brightness_timer.stop()
+        self.service.submit.reset_mock()
+        self.wheel(self.flyout._group_sdr, 120)
+        self.service.submit.assert_called_once_with(MenuAction("set_sdr", 65, "samsung"))
+
+    def test_two_devices_use_a_full_row_each(self):
+        self.flyout.apply_state(replace(STATE, batteries=BATTERIES[:2]))
+        grid = self.flyout._battery_grid
+        self.assertEqual([grid.getItemPosition(i) for i in range(grid.count())],
+                         [(0, 0, 1, 2), (1, 0, 1, 2)])
 
     def test_link_skips_hardware_when_both_monitors_are_aligned(self):
         aligned = (MONITORS[0], replace(MONITORS[1], brightness=74))
@@ -591,7 +621,7 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(timer.isActive())
         unknown_pill = self.flyout._charging_pills[0]
         self.assertFalse(unknown_pill.grab().isNull())
-        self.assertIn("⚡", unknown_pill.findChild(QLabel, "batteryValue").text())
+        self.assertTrue(unknown_pill.findChild(ui_qt._DeviceIcon).charging)
 
     def test_standby_percent_and_fit_in_both_themes(self):
         standby = replace(BATTERIES[2], percent=82)

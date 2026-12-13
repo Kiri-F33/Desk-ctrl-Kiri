@@ -18,7 +18,6 @@ from desk_ctrl.monitor import (  # noqa: E402
     state_text,
     status_summary,
 )
-from desk_ctrl.taskbar_widget import tooltip_for  # noqa: E402
 from desk_ctrl.tray_hub import tooltip_text  # noqa: E402
 
 NOW = datetime(2026, 12, 5, 14, 30)
@@ -62,17 +61,16 @@ def test_linha_via_estado():
 # -- as quatro telas dizem o mesmo --------------------------------------------------------
 
 
-def test_dormindo_do_widget_diz_a_leitura_e_a_hora():
+def test_dormindo_diz_a_leitura_e_a_hora():
     status = _status(asleep=True)
-    tip = tooltip_for([status])
+    tip = tooltip_text(status, NOW)
     assert "última leitura 64%" in tip
     assert f"às{NBSP}21:15" in tip
 
 
-def test_dicas_da_bandeja_e_do_widget_sao_a_mesma_linha():
+def test_dica_da_bandeja_e_o_resumo():
     for status in (_status(), _status(charging=True), _status(asleep=True)):
         assert tooltip_text(status, NOW) == status_summary(status, NOW)
-        assert tooltip_for([status], NOW) == status_summary(status, NOW)
 
 
 def test_dica_carregando_tem_via_e_estado():

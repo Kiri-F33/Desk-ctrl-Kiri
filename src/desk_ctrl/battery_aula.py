@@ -50,6 +50,13 @@ class AulaBatteryReader:
         self.open_device = getattr(device_opener, "open", device_opener)
         self._last_unanswered = False
 
+    def present(self) -> bool:
+        """O receptor está ligado ao PC?"""
+        try:
+            return bool(self.enumerator(VID, PID))
+        except OSError:
+            return False
+
     def read_battery(self) -> BatteryReading | None:
         def reading(percent, state, connected):
             return BatteryReading("aula_f75", "Aula F75", percent, state, connected, "aula")

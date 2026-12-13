@@ -19,7 +19,7 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 
 - **Clique no widget** da barra de tarefas para abrir o painel.
 - **Gire a roda do mouse** sobre o widget para mudar o brilho de todos os monitores, ou sobre um controle do painel para mudar só aquele.
-- **Clique na corrente**, ao lado de "Monitores", para controlar todos juntos.
+- **Clique na corrente**, ao lado de "Monitores", para ter um controle só para todos.
 - **Clique na engrenagem** para abrir as Configurações.
 
 ## O que faz
@@ -55,9 +55,10 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 | Apple Studio Display (em teste) | Pelo cabo USB. Também falta testar num de verdade. |
 | Aparelhos Bluetooth | Quando o Windows informa a bateria. |
 | MCHOSE V9 PRO | Receptor 2,4 GHz `291D:385D` |
+| Controle DualSense (PS5) | Bluetooth ou cabo, em faixas de 10%. Por Bluetooth, só quando o Windows ou um jogo liga o modo completo do controle. |
 | Attack Shark X11 | Receptor 2,4 GHz `1D57:FA60` |
 | Aula F75 | Receptor 2,4 GHz `3554:FA09` |
-| Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F` |
+| Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F`. O teclado não avisa que está carregando: o app deduz pela subida da bateria, em alguns minutos. |
 | Luzes Maxsun MS-ARGB | USB `0CF2:7750` |
 | Luzes ASUS AURA (em teste) | USB `0B05:19AF`, testado numa TUF GAMING B650M-E WIFI |
 

@@ -24,7 +24,6 @@ from desk_ctrl.taskbar_widget import (  # noqa: E402
     TEXT_ON_LIGHT,
     TaskbarWidget,
     build_items,
-    tooltip_for,
 )
 
 NOW = datetime(2026, 11, 29, 20, 30)
@@ -131,17 +130,10 @@ def test_tema_claro_usa_texto_escuro_e_vermelho_da_marca():
 def test_limita_a_sete_itens():
     statuses = [st(str(i), f"Mouse{i}", 50) for i in range(10)]
     assert len(build_items(statuses, 20, False)) == 7
-    assert len(tooltip_for(statuses).splitlines()) == 7
 
 
 def test_limite_do_widget_igual_ao_do_monitor():
     assert MAX_ITEMS == MAX_DEVICES
-
-
-def test_tooltip_lista_os_dispositivos():
-    text = tooltip_for([st("A", "Mouse", 80), st("B", "Teclado", 15, asleep=True)])
-    assert "Mouse: 80%" in text
-    assert "Teclado: Bluetooth · dormindo · última leitura 15% " in text
 
 
 def test_janela_sem_foco_e_sem_moldura(widget):

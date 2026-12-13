@@ -41,6 +41,13 @@ class MchoseBatteryReader:
         self.max_attempts = max_attempts
         self._last_unanswered = False
 
+    def present(self) -> bool:
+        """O receptor está ligado ao PC?"""
+        try:
+            return bool(self.enumerator(VID, PID))
+        except OSError:
+            return False
+
     def read_battery(self) -> BatteryReading | None:
         def reading(percent, state, connected):
             return BatteryReading("mchose_v9", "MCHOSE V9 PRO", percent, state, connected, "mchose")

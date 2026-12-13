@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from desk_ctrl.battery import Device, read_all
@@ -28,7 +28,9 @@ class ReadLoop:
         on_error: ErrorCallback,
         reader: Callable[[], list[Device]] = read_all,
         clock: Callable[[], datetime] = datetime.now,
+        attached: Callable[[], Sequence[str] | None] = lambda: None,
     ) -> None:
+        self._attached = attached  # chamado logo depois de `reader`; ver `Monitor.update`
         self._config_provider = config_provider
         self._on_update = on_update
         self._on_error = on_error
@@ -70,7 +72,7 @@ class ReadLoop:
     def _read_once(self) -> None:
         try:
             devices = self._reader()
-            self._monitor.update(devices, self._clock())
+            self._monitor.update(devices, self._clock(), self._attached())
             statuses = self._visible()
             self._known = self._monitor.statuses()
         except Exception as exc:  # a thread não pode morrer por uma leitura ruim

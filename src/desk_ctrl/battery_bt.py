@@ -115,7 +115,7 @@ def _read_name(read):
     )
 
 
-def _device_properties(enumerator):
+def bluetooth_nodes(enumerator):
     api = _bt_setup_api()
     devices = api.SetupDiGetClassDevsW(None, enumerator, None, DIGCF_ALLCLASSES | DIGCF_PRESENT)
     if devices == INVALID_HANDLE:
@@ -142,7 +142,7 @@ def _device_properties(enumerator):
 
 
 class BluetoothBatteryReader:
-    def __init__(self, enumerate_devices=_device_properties):
+    def __init__(self, enumerate_devices=bluetooth_nodes):
         self.enumerate_devices = enumerate_devices
 
     def list_connected(self) -> list[BatteryReading]:

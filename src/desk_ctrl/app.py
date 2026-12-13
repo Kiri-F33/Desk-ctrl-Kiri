@@ -9,6 +9,7 @@ import queue
 import re
 import sys
 import threading
+from time import monotonic
 
 from .battery_common import BatteryManager
 from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
@@ -21,6 +22,8 @@ from .win32_common import bind
 
 APP_USER_MODEL_ID = "DeskCtrl.Tray"
 
+CHECK_CONNECTIONS = MenuAction("refresh_batteries", "connections")
+MESSAGE_S = 4.0  # tempo mínimo de um aviso no painel
 BRIGHTNESS_WRITE_ACTIONS = frozenset({
     "set_monitor_brightness", "set_all_brightness",
     "step_monitor_brightness", "step_all_brightness", "set_levels", "set_sdr",
@@ -47,6 +50,8 @@ class DeskCtrlService:
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._closing = threading.Event()
+        self._message_at = float("-inf")
+        self._checking_connections = False  # à parte: não pode adiar a leitura da bateria
         self._battery_refresh_active = 0
         self._brightness_actions_pending = 0
         self._applied = {}  # brilho gravado na ação atual, por monitor
@@ -58,6 +63,8 @@ class DeskCtrlService:
             return self._state
 
     def _update(self, **changes):
+        if changes.get("status_message"):
+            self._message_at = monotonic()
         with self._lock:
             self._state = replace(self._state, **changes)
 
@@ -86,7 +93,11 @@ class DeskCtrlService:
         with self._lock:
             if self._closing.is_set():
                 return
-            if action.kind == "refresh_batteries":
+            if action == CHECK_CONNECTIONS:
+                if self._checking_connections or self._battery_refresh_active:
+                    return
+                self._checking_connections = True
+            elif action.kind == "refresh_batteries":
                 if action.value == "silent" and self._battery_refresh_active:
                     return
                 self._battery_refresh_active += 1
@@ -112,7 +123,11 @@ class DeskCtrlService:
                 break
             try:
                 self._execute(action)
-                if action.kind != "capture_rgb_snapshot":
+                # Leitura de fundo não apaga um aviso que o usuário ainda não teve tempo de ler.
+                background = action.kind == "refresh_batteries" and action.value is not None
+                if background and monotonic() - self._message_at < MESSAGE_S:
+                    pass
+                elif action.kind != "capture_rgb_snapshot":
                     self._update(status_message="")
             except Exception as error:
                 self._update(status_message=str(error))
@@ -122,13 +137,16 @@ class DeskCtrlService:
     def _execute(self, action):
         kind = action.kind
         if kind == "refresh_batteries":
-            silent = action.value == "silent"
+            silent = action.value is not None
             try:
                 if not silent:
                     self._update(refreshing_batteries=True)
                     if not self._closing.is_set():
                         self.on_state_changed()
-                self.batteries.refresh_on_demand()
+                if action == CHECK_CONNECTIONS:
+                    self.batteries.check_connections()
+                else:
+                    self.batteries.refresh_on_demand()
             finally:
                 self._update(finding_batteries=False)
                 try:
@@ -142,7 +160,9 @@ class DeskCtrlService:
                             raise
                 finally:
                     with self._lock:
-                        if self._battery_refresh_active:
+                        if action == CHECK_CONNECTIONS:
+                            self._checking_connections = False
+                        elif self._battery_refresh_active:
                             self._battery_refresh_active -= 1
             return
         if kind.startswith("rgb_") or kind == "capture_rgb_snapshot":

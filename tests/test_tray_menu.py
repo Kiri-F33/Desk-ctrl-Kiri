@@ -22,6 +22,8 @@ from desk_ctrl.tray import AppState, MenuAction
 MONITORS = (MonitorInfo("a", "LG", True, 74, 0, 100),
             MonitorInfo("b", "Samsung", False, 56, 0, 100))
 
+NO_CONTROLLER = Mock(**{"list_connected.return_value": []})
+
 
 class TrayTests(unittest.TestCase):
 
@@ -267,7 +269,7 @@ class TrayTests(unittest.TestCase):
     def test_battery_manager_preserves_session_percent_only_for_standby(self):
         mchose, xenta, aula, bt = Mock(), Mock(), Mock(), Mock()
         bt.list_connected.return_value = ()
-        manager = BatteryManager(mchose, xenta, aula, bt)
+        manager = BatteryManager(mchose, xenta, aula, bt, NO_CONTROLLER)
         active = (
             BatteryReading("v9", "MCHOSE V9 PRO", 0, "battery", True, "mchose"),
             BatteryReading("x11", "Attack Shark X11", 64, "charging", True, "xenta"),
@@ -304,7 +306,8 @@ class TrayTests(unittest.TestCase):
         xenta_monitor.current_reading.return_value = charging
         aula_reader.read_battery.return_value = aula
         bt_reader.list_connected.return_value = [gm2]
-        manager = BatteryManager(mchose_reader, xenta_monitor, aula_reader, bt_reader)
+        manager = BatteryManager(
+            mchose_reader, xenta_monitor, aula_reader, bt_reader, NO_CONTROLLER)
         on_passive_update = Mock()
         with patch("threading.Timer") as timer:
             manager.start(on_passive_update)
@@ -343,6 +346,6 @@ class TrayTests(unittest.TestCase):
                         "mchose": None,
                         "xenta": None,
                         "aula": {"key": "aula_f75", "name": "Aula F75", "percent": 84,
-                                 "state": "battery", "connected": True, "source": "aula"} if expected else None,
+                                 "state": "battery", "connected": True, "source": "aula", "low_at": 20} if expected else None,
                         "bluetooth": [],
                     })

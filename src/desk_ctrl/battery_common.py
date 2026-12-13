@@ -12,10 +12,11 @@ class BatteryReading:
     state: str
     connected: bool
     source: str
+    low_at: int = 20  # daqui para baixo é "bateria baixa" (opção das Configurações)
 
     @property
     def low_battery(self) -> bool:
-        return self.percent is not None and self.percent <= 20 and self.state == "battery"
+        return self.percent is not None and self.percent <= self.low_at and self.state == "battery"
 
 
 def format_battery_label(reading: BatteryReading) -> str:
@@ -33,9 +34,11 @@ def format_battery_label(reading: BatteryReading) -> str:
 
 
 class BatteryManager:
-    def __init__(self, mchose_reader=None, xenta_monitor=None, aula_reader=None, bt_reader=None):
+    def __init__(self, mchose_reader=None, xenta_monitor=None, aula_reader=None, bt_reader=None,
+                 controller_reader=None):
         from .battery_aula import AulaBatteryReader
         from .battery_bt import BluetoothBatteryReader
+        from .battery_dualsense import DualSenseBatteryReader
         from .battery_mchose import MchoseBatteryReader
         from .battery_xenta import XentaPassiveMonitor
 
@@ -43,6 +46,7 @@ class BatteryManager:
         self.xenta_monitor = XentaPassiveMonitor() if xenta_monitor is None else xenta_monitor
         self.aula_reader = AulaBatteryReader() if aula_reader is None else aula_reader
         self.bt_reader = BluetoothBatteryReader() if bt_reader is None else bt_reader
+        self.controller_reader = controller_reader or DualSenseBatteryReader()
         self._lock = Lock()
         self._last_percents: dict[str, int] = {}
         self._mchose = None
@@ -67,11 +71,29 @@ class BatteryManager:
     def refresh_on_demand(self) -> tuple[BatteryReading, ...]:
         mchose = self.mchose_reader.read_battery()
         aula = self.aula_reader.read_battery()
-        bluetooth = tuple(self.bt_reader.list_connected())
+        windows = self._read_windows()
         with self._lock:
             self._mchose = self._apply_cached_percent(mchose)
             self._aula = self._apply_cached_percent(aula)
-            self._bluetooth = bluetooth
+            self._bluetooth = windows
+        return self.current_readings()
+
+    def _read_windows(self):
+        """O que o Windows ou o controle já informa: leva poucos milissegundos."""
+        return (*self.bt_reader.list_connected(), *self.controller_reader.list_connected())
+
+    def check_connections(self) -> tuple[BatteryReading, ...]:
+        """Nota quem foi ligado ou desligado, sem pedir a bateria de novo a quem continua aqui."""
+        self.xenta_monitor.rescan()
+        windows = self._read_windows()
+        with self._lock:
+            self._bluetooth = windows
+        for name in ("_mchose", "_aula"):
+            reader = getattr(self, f"{name[1:]}_reader")
+            if reader.present() != (getattr(self, name) is not None):
+                reading = reader.read_battery()
+                with self._lock:
+                    setattr(self, name, self._apply_cached_percent(reading))
         return self.current_readings()
 
     def current_readings(self) -> tuple[BatteryReading, ...]:

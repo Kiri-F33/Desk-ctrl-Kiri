@@ -18,13 +18,23 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 
-from desk_ctrl.battery import KIND_HEADSET, KIND_KEYBOARD, KIND_MOUSE, VIA_BLUETOOTH, Device
+from desk_ctrl.battery import (
+    KIND_CONTROLLER,
+    KIND_HEADSET,
+    KIND_KEYBOARD,
+    KIND_MOUSE,
+    VIA_BLUETOOTH,
+    Device,
+)
 from desk_ctrl.battery_common import BatteryManager, BatteryReading
+from desk_ctrl.battery_dualsense import SOURCE as CONTROLLER_SOURCE
 from desk_ctrl.hid_battery import SONIX, VIA_DONGLE, read_hid_devices
+from desk_ctrl.win32_hid import enumerate_hid_collections
 
 AK820_SOURCE = "ak820"
 AK820_MIN_GAP_S = 10.0  # o painel aberto pede leitura a cada poucos segundos; o teclado não precisa
 AK820_DEFAULT_INTERVAL_S = 300
+SILENT_READS = 3  # uma falha solta não apaga o que já se sabe da carga
 FIRST_READ_WAIT_S = 10.0  # a bandeja espera a 1ª leitura até aqui, para não piscar "nenhum"
 
 # Tipo do ícone por origem da leitura (o Bluetooth fica vazio: o nome decide, como no BatteryHub).
@@ -33,6 +43,7 @@ _KIND_BY_SOURCE = {
     "xenta": KIND_MOUSE,
     "aula": KIND_KEYBOARD,
     AK820_SOURCE: KIND_KEYBOARD,
+    CONTROLLER_SOURCE: KIND_CONTROLLER,
 }
 _NOT_READING_STATES = frozenset({"standby", "waiting", "disconnected"})
 
@@ -45,13 +56,14 @@ def reading_to_device(reading: BatteryReading) -> Device | None:
     """
     if reading.percent is None or not reading.connected or reading.state in _NOT_READING_STATES:
         return None
-    bluetooth = reading.source == "bluetooth"
+    # O controle pode estar no cabo ou no Bluetooth: sem certeza, a via fica em branco.
+    via = {"bluetooth": VIA_BLUETOOTH, CONTROLLER_SOURCE: ""}.get(reading.source, VIA_DONGLE)
     return Device(
         id=reading.key,
         name=reading.name,
         level=max(0, min(100, reading.percent)),
         charging=reading.state == "charging",
-        via=VIA_BLUETOOTH if bluetooth else VIA_DONGLE,
+        via=via,
         connected=True,
         kind=_KIND_BY_SOURCE.get(reading.source, ""),
     )
@@ -65,6 +77,7 @@ def display_readings(
     readings: Iterable[BatteryReading],
     aliases: Mapping[str, str],
     icons: Mapping[str, str],
+    low_at: int = 20,
 ) -> tuple[BatteryReading, ...]:
     """Leituras para o painel, com o apelido no lugar do nome e o ícone escolhido.
 
@@ -73,7 +86,7 @@ def display_readings(
     """
     shown = []
     for reading in readings:
-        changes = {}
+        changes = {} if reading.low_at == low_at else {"low_at": low_at}
         if reading.key in aliases:
             changes["name"] = aliases[reading.key]
         if reading.key in icons:
@@ -85,6 +98,48 @@ def display_readings(
 def read_ak820() -> list[Device]:
     """Só o teclado AK820 (protocolo Sonix); o X11 não passa por aqui."""
     return read_hid_devices(protocols={SONIX})
+
+
+def ak820_present() -> bool:
+    """O receptor (ou o cabo) do AK820 está ligado ao PC?"""
+    try:
+        return bool(enumerate_hid_collections(0x05AC, 0x024F))
+    except OSError:
+        return True  # na dúvida, o teclado fica como dormindo em vez de sumir
+
+
+class ChargeGuess:
+    """Deduz pela subida da bateria se um aparelho está carregando.
+
+    O AK820 só informa a porcentagem, que oscila 1 ponto parada, sobe no cabo e cai quando ele
+    sai. Por isso "carregando" aparece alguns minutos depois de ligar o cabo.
+    """
+
+    RISE = 3  # pontos acima do menor valor recente para dizer que está carregando
+    DROP = 2  # pontos abaixo do maior valor para dizer que parou
+    QUIET_S = 30 * 60  # sem novo máximo por esse tempo: bateria cheia ou cabo fora
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.charging = False
+        self._low = self._peak = None
+        self._peak_at = 0.0
+
+    def add(self, level: int, now: float) -> bool:
+        if self._low is None:
+            self._low = level
+        if self.charging:
+            if level > self._peak:
+                self._peak, self._peak_at = level, now
+            elif level <= self._peak - self.DROP or now - self._peak_at > self.QUIET_S:
+                self.charging, self._low = False, level
+        else:
+            self._low = min(self._low, level)
+            if level >= self._low + self.RISE:
+                self.charging, self._peak, self._peak_at = True, level, now
+        return self.charging
 
 
 class Ak820Source:
@@ -100,7 +155,12 @@ class Ak820Source:
         interval_s: Callable[[], int] = lambda: AK820_DEFAULT_INTERVAL_S,
         min_gap_s: float = AK820_MIN_GAP_S,
         clock: Callable[[], float] = time.monotonic,
+        present: Callable[[], bool] = ak820_present,
     ) -> None:
+        self._present = present
+        self._charge = ChargeGuess()
+        self._silent = 0  # leituras seguidas sem resposta
+        self._was_present = True  # a 1ª leitura, ao abrir, já procura o teclado
         self._reader = reader
         self._interval_s = interval_s
         self._min_gap_s = min_gap_s
@@ -132,6 +192,16 @@ class Ak820Source:
         """Pede uma leitura sem esperar por ela."""
         self._wake.set()
 
+    def check_connection(self) -> None:
+        """Tirado do PC, some na hora; de volta, pede uma leitura."""
+        present = self._present()
+        with self._lock:
+            if not present:
+                self._reading = None
+        back, self._was_present = present and not self._was_present, present
+        if back:  # só na volta: um teclado desligado não pode ser chamado sem parar
+            self.request()
+
     def current(self) -> BatteryReading | None:
         with self._lock:
             return self._reading
@@ -150,6 +220,14 @@ class Ak820Source:
         except Exception:  # falha do HID: o teclado fica como dormindo, nada mais é afetado
             devices = []
         device = next((d for d in devices if d.id.startswith("sonix:")), None)
+        charging = False
+        if device is None:
+            self._silent += 1
+            if self._silent >= SILENT_READS:  # ao voltar, pode ter carregado longe daqui
+                self._charge.reset()
+        else:
+            self._silent = 0
+            charging = self._charge.add(device.level, self._last_read) or device.charging
         with self._lock:
             previous = self._reading
             if device is not None:
@@ -157,10 +235,12 @@ class Ak820Source:
                     device.id,
                     device.name,
                     device.level,
-                    "charging" if device.charging else "battery",
+                    "charging" if charging else "battery",
                     True,
                     AK820_SOURCE,
                 )
+            elif not self._present():
+                new = None
             elif previous is not None and previous.percent is not None:
                 new = replace(previous, state="standby", connected=False)
             else:
@@ -210,6 +290,11 @@ class UnifiedBatteries:
             self.base.refresh_on_demand()
         finally:
             self.first_refresh.set()
+        return self.current_readings()
+
+    def check_connections(self) -> tuple[BatteryReading, ...]:
+        self.ak820.check_connection()
+        self.base.check_connections()
         return self.current_readings()
 
     def current_readings(self) -> tuple[BatteryReading, ...]:

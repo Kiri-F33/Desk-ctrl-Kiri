@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
-from html import escape
 
-from PySide6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -18,11 +16,12 @@ from PySide6.QtGui import (
     QPainter,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 
-from desk_ctrl.device_view import GLYPH_CHARGING, ICON_FONTS, glyph_for
+from desk_ctrl.charge_badge import bolt_path, clip_around, draw_bolt
+from desk_ctrl.device_view import ICON_FONTS, glyph_for
 from desk_ctrl.identity import TASKBAR_WINDOW_TITLE
-from desk_ctrl.monitor import MAX_DEVICES, DeviceStatus, status_summary
+from desk_ctrl.monitor import MAX_DEVICES, DeviceStatus
 from desk_ctrl.taskbar import (
     Rect,
     TaskbarInfo,
@@ -63,6 +62,7 @@ class Item:
     glyph: str
     text: str
     color: QColor
+    charging: bool = False  # raio no canto do ícone
 
 
 def build_items(
@@ -82,24 +82,11 @@ def build_items(
             color.setAlpha(130)  # leitura velha: apagado
         elif device.level <= threshold:
             color = low
-        elif metrics_for(visual).modern and device.charging:
-            color = theme.charge  # no Moderno a cor só aparece onde informa
         else:
             color = base
-        bolt = GLYPH_CHARGING if device.charging and not status.asleep else ""
-        items.append(Item(glyph_for(device), f"{bolt}{device.level}%", color))
+        charging = device.charging and not status.asleep
+        items.append(Item(glyph_for(device), f"{device.level}%", color, charging))
     return items
-
-
-def tooltip_for(statuses: list[DeviceStatus], now: datetime | None = None) -> str:
-    return "\n".join(status_summary(status, now) for status in statuses[:MAX_ITEMS])
-
-
-def plain_tooltip(text: str) -> str:
-    """Texto que o Qt mostra ao pé da letra, mesmo se um nome parecer HTML (`<b>x</b>`, `&lt;`)."""
-    if "<" not in text and "&lt;" not in text:
-        return text  # o Qt já o trata como texto puro
-    return f"<qt>{escape(text).replace('\n', '<br>')}</qt>"
 
 
 class TaskbarWidget(QWidget):
@@ -203,7 +190,6 @@ class TaskbarWidget(QWidget):
             x += glyph_w + m.widget_glyph_gap + text_w + m.widget_item_gap
         width = max(x - m.widget_item_gap + PADDING, 1) if self._items else 1
         self.setFixedSize(width, HEIGHT)
-        self.setToolTip(plain_tooltip(tooltip_for(self._statuses)))
         self._repaint()
 
     # -- posição e visibilidade --
@@ -298,25 +284,24 @@ class TaskbarWidget(QWidget):
         for item, (glyph_x, text_x) in zip(self._items, self._slots, strict=True):
             painter.setPen(item.color)
             painter.setFont(self._glyph_font)
+            painter.save()
+            if item.charging:
+                bolt = bolt_path(glyph_x + 9, 14)
+                clip_around(painter, QRectF(self.rect()), bolt)
             painter.drawText(
                 QRect(glyph_x, 0, text_x - glyph_x, HEIGHT),
                 Qt.AlignmentFlag.AlignVCenter,
                 item.glyph,
             )
+            painter.restore()
+            if item.charging:
+                draw_bolt(painter, bolt, dark=not self._light)
             painter.setFont(self._text_font)
             painter.drawText(
                 QRect(text_x, 0, self.width() - text_x, HEIGHT),
                 Qt.AlignmentFlag.AlignVCenter,
                 item.text,
             )
-
-    def event(self, event: QEvent) -> bool:
-        # Dentro da barra o Qt não sabe a posição real da janela: a dica vai para o cursor.
-        if event.type() == QEvent.Type.ToolTip:
-            if self.toolTip():
-                QToolTip.showText(QCursor.pos(), self.toolTip(), self)
-            return True
-        return super().event(event)
 
     def enterEvent(self, event) -> None:
         self._hover = True

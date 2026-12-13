@@ -32,7 +32,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
 from desk_ctrl import autostart
-from desk_ctrl.app import set_app_user_model_id
+from desk_ctrl.app import CHECK_CONNECTIONS, set_app_user_model_id
 from desk_ctrl.app_icon import app_icon
 from desk_ctrl.automation import Automation
 from desk_ctrl.battery_unified import (
@@ -79,6 +79,7 @@ from desk_ctrl.ui_qt import (
 from desk_ctrl.win_events import SystemWindow, TrayWheel, cursor_over
 
 REOPEN_GUARD_S = 0.25  # o clique que fecha o popup não pode reabri-lo
+CONNECTIONS_MS = 5000  # de quanto em quanto tempo se nota quem foi ligado ou desligado
 OPEN_REFRESH_GAP_S = 3.0
 CLICK_BOX = 24  # lado do retângulo em volta do cursor, quando o Windows não diz onde o ícone está
 
@@ -135,6 +136,7 @@ class UnifiedApp(QObject):
         self._last_readings: tuple = ()
         self._last_battery_refresh = float("-inf")
         self._first_read_done = False
+        self._attached: tuple[str, ...] = ()  # quem está ligado ao PC, respondendo ou não
         self._config = config_provider()
         self._bridge = _StateBridge(self)
         self._bridge.state_updated.connect(self.refresh_state, Qt.ConnectionType.QueuedConnection)
@@ -153,10 +155,13 @@ class UnifiedApp(QObject):
         self._panel_place: tuple[QRect, QRect | None] | None = None  # área útil e âncora
         self.automation.link_broken.connect(self.flyout.break_link)
         self.flyout.setWindowTitle(APP_NAME)
-        self.flyout.resized.connect(self._place_panel)
 
         self.controller = HubTrayController(
-            config_provider, reader=self._read_devices, clock=clock, config_saver=config_saver
+            config_provider,
+            reader=self._read_devices,
+            clock=clock,
+            config_saver=config_saver,
+            attached=lambda: self._attached,
         )
         self.controller.quit_requested.connect(self.shutdown)
         self.controller.icon_clicked.connect(self._on_icon_clicked)
@@ -197,6 +202,10 @@ class UnifiedApp(QObject):
         self._poll = QTimer(self)
         self._poll.setSingleShot(True)
         self._poll.timeout.connect(self._poll_batteries)
+        self._connections = QTimer(self, interval=CONNECTIONS_MS)
+        self._connections.timeout.connect(
+            lambda: service.submit(CHECK_CONNECTIONS)
+        )
 
         scheme_changed = getattr(app.styleHints(), "colorSchemeChanged", None)
         if scheme_changed is not None:
@@ -230,7 +239,9 @@ class UnifiedApp(QObject):
             if first is not None:
                 first.wait(FIRST_READ_WAIT_S)
             self._first_read_done = True
-        return readings_to_devices(batteries.current_readings())
+        readings = batteries.current_readings()
+        self._attached = tuple(reading.key for reading in readings)
+        return readings_to_devices(readings)
 
     def _poll_batteries(self) -> None:
         """Leitura de fundo a cada `interval_s`: é o único laço que pede o hardware."""
@@ -350,7 +361,12 @@ class UnifiedApp(QObject):
             self.controller.refresh_now()  # ícones, widget e alertas leem os MESMOS dados
         shown = replace(
             state,
-            batteries=display_readings(state.batteries, self._config.aliases, self._config.icons),
+            batteries=display_readings(
+                state.batteries,
+                self._config.aliases,
+                self._config.icons,
+                self._config.alert_threshold,
+            ),
         )
         self.flyout.apply_state(shown)
         if self.flyout.isVisible():
@@ -422,6 +438,8 @@ class UnifiedApp(QObject):
             return
         area, anchor = self._panel_place
         size = self.flyout.fitted_size()
+        if self.flyout.isVisible():  # aberto, não encolhe: os botões sairiam de baixo do mouse
+            size.setHeight(max(size.height(), self.flyout.height()))
         target = QRect(compute_popup_position(area, size, anchor), size)
         if target != self.flyout.geometry():
             self.flyout.setGeometry(target)
@@ -478,6 +496,7 @@ class UnifiedApp(QObject):
         self.automation.start()
         self._wheel.set_enabled(self.display.scroll_enabled)
         self._arm_poll()
+        self._connections.start()
 
     def shutdown(self) -> None:
         """Encerra serviço, leitores e laço da bandeja. Pode ser chamado mais de uma vez."""
@@ -485,6 +504,7 @@ class UnifiedApp(QObject):
             return
         self._closed = True
         self._poll.stop()
+        self._connections.stop()
         self._wheel.set_enabled(False)
         self.automation.stop()
         self.overlay.hide()

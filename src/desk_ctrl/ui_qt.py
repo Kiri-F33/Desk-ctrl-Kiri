@@ -10,11 +10,12 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPat
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
-    QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QStackedWidget, QSlider, QVBoxLayout, QWidget,
 )
 
 from .backdrop import default_meter
 from .battery_common import BatteryReading, format_battery_label
+from .charge_badge import bolt_path, clip_around, draw_bolt
 from .display_settings import UPDATE_INTERVAL_MS
 from .glass import apply_effect
 from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
@@ -28,6 +29,8 @@ from .windows_integration import SINGLE_INSTANCE_NAME
 CARD_WIDTH = 300
 DEBOUNCE_MS = UPDATE_INTERVAL_MS
 OPEN_REFRESH_MS = 3500
+PILL_HEIGHT = 22
+BATTERY_ROWS = 2  # linhas de bateria sempre reservadas no painel
 _SHOW_REQUEST = b"show\n"
 _QUIT_REQUEST = b"quit\n"
 BATTERY_COLORS = {
@@ -228,7 +231,7 @@ def _battery_value(reading: BatteryReading) -> str:
         return "—"
     if reading.percent is None and reading.state != "charging":
         return "—"
-    suffix = {"charging": " ⚡\ufe0e", "full": " ✓"}.get(reading.state, "")
+    suffix = " ✓" if reading.state == "full" else ""
     value = "—" if reading.percent is None else f"{reading.percent}%"
     return value + suffix
 
@@ -278,17 +281,23 @@ DEVICE_SHAPES = {
 
 
 class _DeviceIcon(QWidget):
-    def __init__(self, source, low_battery, dark):
+    def __init__(self, source, low_battery, dark, charging=False):
         super().__init__()
+        self.charging = charging
         self.source = source
         self.low_battery = low_battery
         self.dark = dark
-        self.setFixedSize(12, 12)
+        self.setFixedSize(15, 16)  # desenho de 12×12 e, no canto, o raio de quem carrega
 
     def paintEvent(self, event):
         _, _, secondary, low = BATTERY_COLORS[self.dark]
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.charging:
+            bolt = bolt_path(8, 7, 0.85)
+            draw_bolt(painter, bolt, self.dark)
+            clip_around(painter, QRectF(self.rect()), bolt)
+        painter.translate(0, 2)
         pen = QPen(QColor(low if self.low_battery else secondary), 1.25)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
@@ -330,6 +339,7 @@ class _DeviceIcon(QWidget):
 class BatteryPill(QFrame):
     def __init__(self, reading: BatteryReading, dark: bool):
         super().__init__(objectName="batteryPill", toolTip=format_battery_label(reading))
+        self.setFixedHeight(PILL_HEIGHT)
         self.reading = reading
         self.dark = dark
         self.surface = None  # fundo sobre o vidro; None: o do tema
@@ -338,8 +348,8 @@ class BatteryPill(QFrame):
         self.setProperty("standby", reading.state == "standby")
         row = QHBoxLayout(self)
         row.setContentsMargins(5, 3, 5, 3)
-        row.setSpacing(3)
-        self._icon = _DeviceIcon(reading.source, reading.low_battery, dark)
+        row.setSpacing(2)
+        self._icon = _DeviceIcon(reading.source, reading.low_battery, dark, reading.state == "charging")
         row.addWidget(self._icon)
         row.addWidget(_ElidedLabel(short_battery_name(reading)), 1)
         value = _plain_label(_battery_value(reading))
@@ -540,7 +550,6 @@ def _as_rect(rect) -> Rect:
 
 
 class DeskCtrlFlyout(QWidget):
-    resized = Signal()  # o conteúdo mudou de altura fora de `apply_state`
     scroll_step = 5  # quanto a roda do mouse muda nos controles
 
     def __init__(self, submit, on_toggle_theme=None, on_settings=None, focus=None):
@@ -585,7 +594,7 @@ class DeskCtrlFlyout(QWidget):
         self._charging_pills = []
         self._sliders = {}
         self._sdr_rows = {}
-        self._group_sdr = None  # SDR do quadro único, se o primeiro monitor não tem HDR
+        self._group = self._group_sdr = None  # controles do quadro "Todos os monitores"
         self._monitor_rows = []  # (quadro, rótulo do nome, nome)
         self._rgb_off = False
 
@@ -624,9 +633,16 @@ class DeskCtrlFlyout(QWidget):
         self.link.setAccessibleName(self.link.toolTip())
         self.link.toggled.connect(self._link_brightness)
         self._add_header("Monitores", self.link)
-        self._monitors = QVBoxLayout()
-        self._monitors.setSpacing(6)
-        self._body.addLayout(self._monitors)
+        # Duas páginas no mesmo espaço (um quadro por monitor, ou um só): vincular não muda a altura.
+        self._monitor_pages = QStackedWidget()
+        self._body.addWidget(self._monitor_pages)
+        self._monitors, self._group_page = QVBoxLayout(), QVBoxLayout()
+        for layout in (self._monitors, self._group_page):
+            page = QWidget()
+            page.setLayout(layout)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(6)
+            self._monitor_pages.addWidget(page)
         self._rgb_section = QWidget()
         self._body.addWidget(self._rgb_section)
         section = QVBoxLayout(self._rgb_section)
@@ -665,6 +681,7 @@ class DeskCtrlFlyout(QWidget):
         self.rival_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.rival_button.clicked.connect(lambda: submit(MenuAction("rgb_take_over")))
         lights.rows.addWidget(self.rival_button)
+        self._body.addStretch()  # com o painel aberto, a sobra de altura fica embaixo
         self._status = _plain_label()
         self._status.setParent(self._card)
         self._status.setObjectName("statusToast")
@@ -708,6 +725,8 @@ class DeskCtrlFlyout(QWidget):
                                  objectName="secondary")
             self._battery_grid.addWidget(placeholder, 0, 0, 1, 2)
             placeholder.show()
+        # Até 2 aparelhos, um por linha; de 3 a 4, dois: ligar ou tirar um não muda a altura.
+        columns = 1 if len(readings) <= BATTERY_ROWS else 2
         for index, reading in enumerate(readings):
             pill = BatteryPill(reading, self._dark)
             pill.surface = self._glass.surface if self._glass else None
@@ -715,8 +734,13 @@ class DeskCtrlFlyout(QWidget):
             if reading.state == "charging":
                 pill.set_charge_phase(self._charge_phase)
                 self._charging_pills.append(pill)
-            self._battery_grid.addWidget(pill, index // 2, index % 2)
+            self._battery_grid.addWidget(pill, index // columns, index % columns, 1, 3 - columns)
             pill.show()
+        for row in range(BATTERY_ROWS):
+            # A linha vazia não ganha o espaço entre linhas, então ele entra na altura dela.
+            empty = row and len(readings) <= row
+            gap = self._battery_grid.spacing() if empty else 0
+            self._battery_grid.setRowMinimumHeight(row, PILL_HEIGHT + gap)
         self._sync_charge_timer()
 
     def _sync_charge_timer(self):
@@ -773,8 +797,9 @@ class DeskCtrlFlyout(QWidget):
         _clear_widgets(self._monitors)
         self._sliders.clear()
         self._sdr_rows.clear()
-        self._group_sdr = None
         self._monitor_rows.clear()
+        _clear_widgets(self._group_page)
+        self._group = self._group_sdr = None
         can_link = len(monitors) >= 2
         self.link.setVisible(can_link)
         self.link.setEnabled(can_link)
@@ -800,10 +825,31 @@ class DeskCtrlFlyout(QWidget):
                 self._sdr_rows[device] = self._sdr_row(block, device, monitor.friendly_name)
             self._monitors.addWidget(block)
             block.show()
-        if self._sdr_rows and monitors[0].sdr is None:
-            first = self._monitor_rows[0][0]
-            self._group_sdr = self._sdr_row(first, next(iter(self._sdr_rows)), "todos")
-        self._show_linked_rows()
+        if can_link:
+            self._build_group(monitors)
+        self._show_page()
+
+    def _build_group(self, monitors):
+        """O quadro único de quando os monitores estão vinculados."""
+        first = monitors[0].device_name
+        block = Block("Todos os monitores")
+        names = _ElidedLabel(" · ".join(m.friendly_name for m in monitors))
+        names.setObjectName("secondary")
+        block.rows.addWidget(names)
+        self._group = row = LevelRow("Brilho", "Brilho de todos os monitores")
+        row.slider.valueChanged.connect(lambda value: self._brightness_changed(first, value))
+        row.slider.sliderReleased.connect(self._flush_brightness)
+        block.rows.addWidget(row)
+        block.wheel_row = row
+        if self._sdr_rows:
+            self._group_sdr = self._sdr_row(block, next(iter(self._sdr_rows)), "todos os monitores")
+        block.rows.insertStretch(0)
+        block.rows.addStretch()
+        self._group_page.addWidget(block)
+        block.show()
+
+    def _show_page(self):
+        self._monitor_pages.setCurrentIndex(int(self.link.isChecked() and self._group is not None))
 
     def _sdr_row(self, block, device, name):
         row = LevelRow("SDR", f"Brilho SDR de {name}")
@@ -813,26 +859,13 @@ class DeskCtrlFlyout(QWidget):
         block.rows.addWidget(row)
         return row
 
-    def _show_linked_rows(self):
-        """Vinculados, os monitores viram um quadro só."""
-        linked = self.link.isChecked()
-        for index, (block, label, name) in enumerate(self._monitor_rows):
-            block.setVisible(index == 0 or not linked)
-            label.setText("Todos os monitores" if linked else name)
-        if self._group_sdr is not None:
-            self._group_sdr.setVisible(linked)
-        for block, *_ in self._monitor_rows:
-            block.rows.activate()
-        self._monitors.invalidate()  # a altura nova vale já, mesmo com o painel fechado
-        self._body.activate()
-        self._card.updateGeometry()
-        self.layout().invalidate()
-
     def _set_brightness_display(self, device, value):
         slider, percent = self._sliders[device]
         with QSignalBlocker(slider):
             slider.setValue(value)
         percent.setText(f"{slider.value()}%")
+        if self._group is not None and device == next(iter(self._sliders)):
+            self._group.show_value(value)
 
     def _show_linked_brightness(self, value):
         for device in self._sliders:
@@ -844,8 +877,7 @@ class DeskCtrlFlyout(QWidget):
         tooltip = "Desvincular brilho dos monitores" if checked else "Vincular brilho dos monitores"
         self.link.setToolTip(tooltip)
         self.link.setAccessibleName(tooltip)
-        self._show_linked_rows()
-        self.resized.emit()
+        self._show_page()
 
     def _link_brightness(self, checked):
         self._set_link_visual(checked)
@@ -905,7 +937,7 @@ class DeskCtrlFlyout(QWidget):
     def _editing(self):
         sliders = [slider for slider, _ in self._sliders.values()]
         sliders += [row.slider for row in self._sdr_rows.values()]
-        sliders += [self._group_sdr.slider] if self._group_sdr is not None else []
+        sliders += [row.slider for row in (self._group, self._group_sdr) if row is not None]
         return any(slider.isSliderDown() for slider in sliders)
 
     def apply_state(self, state: AppState):
