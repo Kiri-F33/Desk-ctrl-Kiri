@@ -8,8 +8,6 @@ import time
 
 from .win32_common import bind, format_win32_error
 
-BRIGHTNESS_PRESETS = (20, 40, 60, 80, 100)
-BRIGHTNESS_STEP = 10
 DDC_RETRY_DELAY_S = 0.1
 VIRTUAL_ADAPTER_KEYWORDS = (
     "parsec", "sudomaker", "virtual display", "virtual monitor", "indirect display",
@@ -87,7 +85,7 @@ class MonitorInfo:
     max_brightness: int
     monitor_id: str = field(default="", compare=False)  # estável entre reinícios
     sdr: int | None = None  # brilho SDR, quando o HDR do Windows está ligado
-    kind: str = "ddc"  # quem muda o brilho: "ddc", "wmi" (notebook), "studio" (Apple) ou "sdr"
+    kind: str = "ddc"  # quem muda o brilho: "ddc", "wmi" (notebook), "studio" (Apple), "sdr" ou "soft"
 
 
 def clamp_brightness(value: int) -> int:

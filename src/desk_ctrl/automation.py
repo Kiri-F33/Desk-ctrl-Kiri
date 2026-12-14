@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
+from desk_ctrl.display_service import known_key
 from desk_ctrl.display_settings import (
     ALL_MONITORS,
     SDR_LEVEL,
@@ -253,7 +254,7 @@ class Automation(QObject):
             self._on_first_monitors()
             return
         if self.dimmed is None and not state.applying_brightness:
-            levels = {**self.known, **{m.monitor_id: m.brightness for m in state.monitors}}
+            levels = {**self.known, **{known_key(m): m.brightness for m in state.monitors}}
             if levels != self.known:
                 self.known = levels
                 self._known_timer.start()
@@ -288,8 +289,9 @@ class Automation(QObject):
     def apply_known(self, respect_skip: bool = True) -> None:
         settings = self._settings()
         self.apply_ids({
-            i: v for i, v in self.known.items()
-            if not (respect_skip and settings.prefs(i).skip_reapply)
+            m.monitor_id: self.known[known_key(m)] for m in self._monitors()
+            if known_key(m) in self.known
+            and not (respect_skip and settings.prefs(m.monitor_id).skip_reapply)
         })  # fmt: skip
 
     def _levels_of(self, item, individual: bool) -> dict[str, int]:

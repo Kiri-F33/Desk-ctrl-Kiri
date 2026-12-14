@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 from desk_ctrl.battery import Device  # noqa: E402
 from desk_ctrl.config import Config  # noqa: E402
-from desk_ctrl.device_view import interval_label
 from desk_ctrl.monitor import DeviceStatus  # noqa: E402
 
 
@@ -43,12 +42,6 @@ class Recorder:
         if self.save_error:
             raise self.save_error
         self.saved.append(cfg)
-
-
-def test_interval_label():
-    assert interval_label(60) == "1 minuto"
-    assert interval_label(3600) == "1 hora"
-    assert interval_label(45) == "45 segundos"
 
 
 # --- janela aberta: lista que cresce, teclado e erro longo ---

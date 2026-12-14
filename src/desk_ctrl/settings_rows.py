@@ -40,7 +40,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desk_ctrl.config import clean_alias
+from desk_ctrl.config import INTERVAL_MAX_S, INTERVAL_MIN_S, clean_alias
+from desk_ctrl.device_view import INTERVAL_PRESETS
 from desk_ctrl.display_settings import (
     ALL_MONITORS,
     DEFAULT_INPUTS,
@@ -104,6 +105,37 @@ def spin(low: int, high: int, value: int, suffix: str = "") -> QSpinBox:
     box.setValue(value)
     box.setMinimumSize(96, CONTROL_HEIGHT)
     return box
+
+
+class IntervalPicker(QWidget):
+    """Tempos prontos ou, em "Personalizado", qualquer número de segundos."""
+
+    CUSTOM = 0
+
+    def __init__(self, seconds: int) -> None:
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        ready = seconds in dict(INTERVAL_PRESETS)
+        self.seconds = spin(INTERVAL_MIN_S, INTERVAL_MAX_S, seconds, " s")
+        self.seconds.setAccessibleName("Segundos entre as leituras")
+        self.choice = combo(
+            (*INTERVAL_PRESETS, (self.CUSTOM, "Personalizado")), seconds if ready else self.CUSTOM
+        )
+        self.choice.setAccessibleName("Ler os dispositivos a cada")
+        row.addWidget(self.seconds)
+        row.addWidget(self.choice)
+        self.seconds.setVisible(self.is_custom())
+        self.choice.currentIndexChanged.connect(
+            lambda: self.seconds.setVisible(self.is_custom())
+        )
+
+    def is_custom(self) -> bool:
+        return self.choice.currentData() == self.CUSTOM
+
+    def value(self) -> int:
+        return self.seconds.value() if self.is_custom() else self.choice.currentData()
 
 
 def named(widget: QWidget, name: str) -> QWidget:
@@ -420,7 +452,9 @@ class Page(QScrollArea):
 
     def section(self, title: str) -> None:
         self.body.addSpacing(12)
-        self.body.addWidget(named(QLabel(title), "sectionTitle"))
+        label = named(QLabel(title), "sectionTitle")
+        label.setIndent(0)  # com espaço no estilo, o Qt recua o texto e ele sai do alinhamento
+        self.body.addWidget(label)
 
 
 class LevelsEditor(QWidget):
@@ -621,6 +655,7 @@ KIND_LABELS = {
     "wmi": "Tela do notebook (WMI)",
     "studio": "Apple Studio Display (USB)",
     "sdr": "Só brilho SDR",
+    "soft": "Brilho por software",
 }
 BRIGHTNESS_CODE_CHOICES = (
     (0, "Automático"),
@@ -637,6 +672,7 @@ class MonitorRow(Expander):
 
     def __init__(self, monitor: MonitorInfo, prefs: MonitorPrefs, send, detect) -> None:
         super().__init__(prefs.name or monitor.friendly_name, fixed=True)
+        self.title.setObjectName("monitorTitle")  # o nome separa um monitor do outro
         self.monitor = monitor
         self._prefs = prefs
         self.name = QLineEdit(prefs.name)
@@ -654,6 +690,12 @@ class MonitorRow(Expander):
         self.advanced = Expander("Avançado", nested=True)
         self.features = FeatureBox(monitor, prefs, send, detect, self.advanced)
 
+        if monitor.kind == "soft":
+            self.add(
+                "Este monitor não aceita comandos de brilho",
+                "O app escurece a imagem no lugar. Para controlar o brilho de verdade, ligue o "
+                "DDC/CI no menu do próprio monitor e evite adaptador ou dock no cabo de vídeo.",
+            )
         self.add("Nome no painel", "", self.name)
         self.add("Esconder do painel", "", self.hidden)
         self.add_widget(self.features)
@@ -678,10 +720,11 @@ class MonitorRow(Expander):
         if self.code.currentData() != prefs.brightness_code:  # escrito à mão no arquivo
             self.code.addItem(f"0x{prefs.brightness_code:02X}", prefs.brightness_code)
             self.code.setCurrentIndex(self.code.count() - 1)
-        if monitor.kind == "ddc":
+        if monitor.kind in ("ddc", "soft"):
             self.advanced.add(
                 "Código do brilho",
-                "Troque só se o controle do painel não mudar o brilho deste monitor.",
+                "Troque só se o controle do painel não mudar o brilho deste monitor. Se ele não "
+                "aceitar o código escolhido, vale o automático.",
                 self.code,
             )
         self.advanced.add(

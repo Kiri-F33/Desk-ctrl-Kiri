@@ -13,6 +13,8 @@ from desk_ctrl.monitor import DeviceStatus, Monitor
 UpdateCallback = Callable[[list[DeviceStatus]], None]
 ErrorCallback = Callable[[str], None]
 
+IDLE_LOOP_S = 30
+
 
 class ReadLoop:
     """Lê os dispositivos a cada `config.interval_s` segundos numa thread própria.
@@ -66,7 +68,8 @@ class ReadLoop:
         while not self._stop.is_set():
             cfg = self._config_provider()
             self._read_once()
-            self._wake.wait(cfg.interval_s)
+            # `refresh_now` avisa quando algo muda; a volta sozinha só atualiza "há quanto tempo".
+            self._wake.wait(max(IDLE_LOOP_S, cfg.interval_s))
             self._wake.clear()
 
     def _read_once(self) -> None:

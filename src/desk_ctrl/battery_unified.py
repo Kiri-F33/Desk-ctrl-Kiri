@@ -13,10 +13,14 @@ Regras que este módulo garante:
 
 from __future__ import annotations
 
+import json
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
+from pathlib import Path
+from statistics import median_low
 
 from desk_ctrl.battery import (
     KIND_CONTROLLER,
@@ -29,12 +33,13 @@ from desk_ctrl.battery import (
 from desk_ctrl.battery_common import BatteryManager, BatteryReading
 from desk_ctrl.battery_dualsense import SOURCE as CONTROLLER_SOURCE
 from desk_ctrl.hid_battery import SONIX, VIA_DONGLE, read_hid_devices
-from desk_ctrl.win32_hid import enumerate_hid_collections
+from desk_ctrl.win32_hid import hid_attached
 
 AK820_SOURCE = "ak820"
 AK820_MIN_GAP_S = 10.0  # o painel aberto pede leitura a cada poucos segundos; o teclado não precisa
 AK820_DEFAULT_INTERVAL_S = 300
-SILENT_READS = 3  # uma falha solta não apaga o que já se sabe da carga
+ASLEEP_AFTER_S = 15.0  # uma falha solta não é sono: o teclado às vezes pula uma resposta
+RESTED_AFTER_S = 600.0  # mudo por mais que isso, a história da carga recomeça
 FIRST_READ_WAIT_S = 10.0  # a bandeja espera a 1ª leitura até aqui, para não piscar "nenhum"
 
 # Tipo do ícone por origem da leitura (o Bluetooth fica vazio: o nome decide, como no BatteryHub).
@@ -103,7 +108,7 @@ def read_ak820() -> list[Device]:
 def ak820_present() -> bool:
     """O receptor (ou o cabo) do AK820 está ligado ao PC?"""
     try:
-        return bool(enumerate_hid_collections(0x05AC, 0x024F))
+        return hid_attached(0x05AC, 0x024F)
     except OSError:
         return True  # na dúvida, o teclado fica como dormindo em vez de sumir
 
@@ -111,23 +116,37 @@ def ak820_present() -> bool:
 class ChargeGuess:
     """Deduz pela subida da bateria se um aparelho está carregando.
 
-    O AK820 só informa a porcentagem, que oscila 1 ponto parada, sobe no cabo e cai quando ele
-    sai. Por isso "carregando" aparece alguns minutos depois de ligar o cabo.
+    O AK820 só informa a porcentagem, que oscila 1 ponto, às vezes cai 2 por um instante, sobe no
+    cabo e cai quando ele sai. Vale a mediana dos últimos minutos: uma leitura solta não decide
+    nada. Por isso "carregando" aparece alguns minutos depois de ligar o cabo.
     """
 
     RISE = 3  # pontos acima do menor valor recente para dizer que está carregando
     DROP = 2  # pontos abaixo do maior valor para dizer que parou
     QUIET_S = 30 * 60  # sem novo máximo por esse tempo: bateria cheia ou cabo fora
+    WINDOW_S, MIN_SAMPLES = 120, 3
 
     def __init__(self) -> None:
-        self.reset()
-
-    def reset(self) -> None:
         self.charging = False
-        self._low = self._peak = None
+        self._low: int | None = None
+        self._peak = 0
         self._peak_at = 0.0
+        self._samples: deque[tuple[float, int]] = deque()
 
-    def add(self, level: int, now: float) -> bool:
+    def rested(self) -> None:
+        """Ficou mudo por muito tempo: se não carregava, pode ter carregado longe daqui."""
+        self._samples.clear()
+        if not self.charging:
+            self._low = None
+
+    def add(self, reading: int, now: float) -> bool:
+        samples = self._samples
+        samples.append((now, reading))
+        while len(samples) > self.MIN_SAMPLES and now - samples[0][0] > self.WINDOW_S:
+            samples.popleft()
+        if len(samples) < self.MIN_SAMPLES:
+            return self.charging
+        level = median_low(value for _, value in samples)
         if self._low is None:
             self._low = level
         if self.charging:
@@ -141,12 +160,57 @@ class ChargeGuess:
                 self.charging, self._peak, self._peak_at = True, level, now
         return self.charging
 
+    def dump(self, now: float) -> dict | None:
+        if self._low is None:
+            return None
+        quiet = now - self._peak_at if self.charging else 0.0
+        return {"charging": self.charging, "low": self._low, "peak": self._peak, "quiet_s": quiet}
+
+    def restore(self, saved: dict, now: float) -> None:
+        self.charging, self._low = bool(saved["charging"]), int(saved["low"])
+        self._peak, self._peak_at = int(saved["peak"]), now - float(saved["quiet_s"])
+
+
+class ChargeMemory:
+    """Guarda a dedução num arquivo: reabrir o app não pode apagar o "carregando"."""
+
+    MAX_AGE_S = ChargeGuess.QUIET_S
+
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time) -> None:
+        self._path, self._clock = path, clock
+        self._saved: tuple | None = None
+
+    def load(self, guess: ChargeGuess, now: float) -> None:
+        try:
+            saved = json.loads(self._path.read_text(encoding="utf-8"))
+            age = self._clock() - float(saved["at"])
+            if 0 <= age <= self.MAX_AGE_S:
+                guess.restore({**saved, "quiet_s": float(saved["quiet_s"]) + age}, now)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # sem arquivo, ou estragado: começa do zero
+
+    def save(self, guess: ChargeGuess, now: float, force: bool = False) -> None:
+        """Só grava quando algo mudou (ou ao fechar), não a cada leitura."""
+        state = guess.dump(now)
+        if state is None:
+            return
+        key = (state["charging"], state["low"], state["peak"])
+        if key == self._saved and not force:
+            return
+        self._saved = key
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps({**state, "at": self._clock()}), encoding="utf-8")
+        except OSError:
+            pass  # sem gravar, só se perde a lembrança
+
 
 class Ak820Source:
     """Lê o AK820 numa thread própria e guarda a última leitura.
 
     `request()` só pede e volta na hora; o resultado chega por `on_update` quando muda.
-    Entre duas leituras reais passam ao menos `min_gap_s` segundos.
+    Entre duas leituras reais passam ao menos `min_gap_s` segundos, ou menos se o usuário escolheu
+    um intervalo menor. Teclado que não responde (dormindo) sempre espera o `min_gap_s` inteiro.
     """
 
     def __init__(
@@ -156,10 +220,13 @@ class Ak820Source:
         min_gap_s: float = AK820_MIN_GAP_S,
         clock: Callable[[], float] = time.monotonic,
         present: Callable[[], bool] = ak820_present,
+        memory: ChargeMemory | None = None,
     ) -> None:
         self._present = present
         self._charge = ChargeGuess()
-        self._silent = 0  # leituras seguidas sem resposta
+        self._memory = memory
+        self._silent = False
+        self._answered_at: float | None = None  # última resposta do teclado
         self._was_present = True  # a 1ª leitura, ao abrir, já procura o teclado
         self._reader = reader
         self._interval_s = interval_s
@@ -170,6 +237,8 @@ class Ak820Source:
         self._last_read = float("-inf")
         self._wake = threading.Event()
         self._stop = threading.Event()
+        if memory is not None:
+            memory.load(self._charge, clock())
         self._on_update: Callable[[], None] = lambda: None
         self.thread: threading.Thread | None = None
 
@@ -187,6 +256,8 @@ class Ak820Source:
         self._wake.set()
         if self.thread is not None:
             self.thread.join(timeout)
+        if self._memory is not None:
+            self._memory.save(self._charge, self._clock(), force=True)
 
     def request(self) -> None:
         """Pede uma leitura sem esperar por ela."""
@@ -208,13 +279,16 @@ class Ak820Source:
 
     def due(self) -> bool:
         """Já passou o intervalo mínimo desde a última leitura real?"""
-        return self._clock() - self._last_read >= self._min_gap_s
+        return self._clock() - self._last_read >= self._gap_s()
+
+    def _gap_s(self) -> float:
+        return self._min_gap_s if self._silent else min(self._min_gap_s, max(1, self._interval_s()))
 
     # -- leitura --
 
     def read_now(self) -> bool:
         """Lê agora (na thread de quem chama). True se a leitura guardada mudou."""
-        self._last_read = self._clock()
+        self._last_read = now = self._clock()
         try:
             devices = self._reader()
         except Exception:  # falha do HID: o teclado fica como dormindo, nada mais é afetado
@@ -222,12 +296,16 @@ class Ak820Source:
         device = next((d for d in devices if d.id.startswith("sonix:")), None)
         charging = False
         if device is None:
-            self._silent += 1
-            if self._silent >= SILENT_READS:  # ao voltar, pode ter carregado longe daqui
-                self._charge.reset()
+            since = float("inf") if self._answered_at is None else now - self._answered_at
+            self._silent = since >= ASLEEP_AFTER_S
         else:
-            self._silent = 0
-            charging = self._charge.add(device.level, self._last_read) or device.charging
+            if self._answered_at is not None and self._silent:
+                if now - self._answered_at >= RESTED_AFTER_S:
+                    self._charge.rested()
+            self._silent, self._answered_at = False, now
+            charging = self._charge.add(device.level, now) or device.charging
+            if self._memory is not None:
+                self._memory.save(self._charge, now)
         with self._lock:
             previous = self._reading
             if device is not None:
@@ -241,7 +319,7 @@ class Ak820Source:
                 )
             elif not self._present():
                 new = None
-            elif previous is not None and previous.percent is not None:
+            elif self._silent and previous is not None and previous.percent is not None:
                 new = replace(previous, state="standby", connected=False)
             else:
                 new = previous
@@ -254,7 +332,7 @@ class Ak820Source:
                 self._notify()
             self._wake.wait(max(1, self._interval_s()))
             self._wake.clear()
-            gap = self._last_read + self._min_gap_s - self._clock()
+            gap = self._last_read + self._gap_s() - self._clock()
             if gap > 0 and not self._stop.is_set():
                 self._stop.wait(gap)  # pedidos em rajada (painel aberto) viram uma leitura só
 
@@ -285,9 +363,15 @@ class UnifiedBatteries:
         self.first_refresh.set()  # ninguém fica esperando uma leitura que não vem mais
 
     def refresh_on_demand(self) -> tuple[BatteryReading, ...]:
+        return self._refresh(self.base.refresh_on_demand)
+
+    def poll(self) -> tuple[BatteryReading, ...]:
+        return self._refresh(self.base.poll)
+
+    def _refresh(self, read: Callable[[], object]) -> tuple[BatteryReading, ...]:
         self.ak820.request()  # não espera: o AK820 avisa por conta própria quando terminar
         try:
-            self.base.refresh_on_demand()
+            read()
         finally:
             self.first_refresh.set()
         return self.current_readings()

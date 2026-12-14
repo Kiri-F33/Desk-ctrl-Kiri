@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass, replace
 from threading import Lock
+from time import monotonic
+
+SILENT_GAP_S = 10.0  # quem dorme não responde, e cada tentativa segura a fila do brilho
 
 
 @dataclass(frozen=True)
@@ -40,10 +43,10 @@ class BatteryManager:
         from .battery_bt import BluetoothBatteryReader
         from .battery_dualsense import DualSenseBatteryReader
         from .battery_mchose import MchoseBatteryReader
-        from .battery_xenta import XentaPassiveMonitor
+        from .battery_xenta import XentaReceivers
 
         self.mchose_reader = MchoseBatteryReader() if mchose_reader is None else mchose_reader
-        self.xenta_monitor = XentaPassiveMonitor() if xenta_monitor is None else xenta_monitor
+        self.xenta_monitor = XentaReceivers() if xenta_monitor is None else xenta_monitor
         self.aula_reader = AulaBatteryReader() if aula_reader is None else aula_reader
         self.bt_reader = BluetoothBatteryReader() if bt_reader is None else bt_reader
         self.controller_reader = controller_reader or DualSenseBatteryReader()
@@ -52,6 +55,7 @@ class BatteryManager:
         self._mchose = None
         self._aula = None
         self._bluetooth = ()
+        self._asked_at = {"_mchose": float("-inf"), "_aula": float("-inf")}
 
     def start(self, on_passive_update):
         self.xenta_monitor.start(on_passive_update)
@@ -69,12 +73,26 @@ class BatteryManager:
         return reading
 
     def refresh_on_demand(self) -> tuple[BatteryReading, ...]:
-        mchose = self.mchose_reader.read_battery()
-        aula = self.aula_reader.read_battery()
+        return self._refresh(self._asked_at)
+
+    def poll(self) -> tuple[BatteryReading, ...]:
+        """Leitura de fundo: quem não respondeu agora há pouco não é chamado de novo."""
+        now = monotonic()
+        return self._refresh([
+            name for name, asked_at in self._asked_at.items()
+            if (last := getattr(self, name)) is None or last.connected
+            or now - asked_at >= SILENT_GAP_S
+        ])
+
+    def _refresh(self, names) -> tuple[BatteryReading, ...]:
+        readings = {}
+        for name in tuple(names):
+            readings[name] = getattr(self, f"{name[1:]}_reader").read_battery()
+            self._asked_at[name] = monotonic()
         windows = self._read_windows()
         with self._lock:
-            self._mchose = self._apply_cached_percent(mchose)
-            self._aula = self._apply_cached_percent(aula)
+            for name, reading in readings.items():
+                setattr(self, name, self._apply_cached_percent(reading))
             self._bluetooth = windows
         return self.current_readings()
 
@@ -98,7 +116,7 @@ class BatteryManager:
 
     def current_readings(self) -> tuple[BatteryReading, ...]:
         with self._lock:
-            xenta = self._apply_cached_percent(self.xenta_monitor.current_reading())
-            return tuple(reading for reading in (self._mchose, xenta, self._aula, *self._bluetooth)
+            mice = map(self._apply_cached_percent, self.xenta_monitor.current_readings())
+            return tuple(reading for reading in (self._mchose, *mice, self._aula, *self._bluetooth)
                          if reading is not None)
 

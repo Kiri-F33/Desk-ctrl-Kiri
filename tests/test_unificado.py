@@ -16,7 +16,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QObject, QRect  # noqa: E402
+from PySide6.QtCore import QEvent, QObject, QRect, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QSystemTrayIcon  # noqa: E402
 
@@ -713,7 +713,9 @@ def test_partida_completa_com_o_servico_de_monitores(qapp, monkeypatch, tmp_path
     monkeypatch.setattr(
         unified,
         "UnifiedBatteries",
-        lambda ak820: bu.UnifiedBatteries(FakeBase(), bu.Ak820Source(lambda: [AK820], min_gap_s=0)),
+        lambda _base, _ak820: bu.UnifiedBatteries(
+            FakeBase(), bu.Ak820Source(lambda: [AK820], min_gap_s=0)
+        ),
     )
     monkeypatch.setattr(qapp, "exec", run, raising=False)
     try:
@@ -722,3 +724,55 @@ def test_partida_completa_com_o_servico_de_monitores(qapp, monkeypatch, tmp_path
         hosts[0].controller._loop.stop(1.0)
         qapp.aboutToQuit.disconnect(hosts[0].shutdown)
     assert hosts[-1] == "release" and hosts[0].service._closing.is_set()
+
+
+# ---------- fora da barra de tarefas ----------
+
+
+def test_clique_no_aparelho_do_painel_tira_e_devolve_na_barra(make_app):
+    app = make_app(cfg=Config(mode=MODE_TASKBAR))
+    app.host._config_saver = lambda cfg: setattr(app, "cfg", cfg)
+    app.start()
+    assert wait_for(lambda: len(app.widget._statuses) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+
+    def click(key):
+        QTest.mouseClick(pill_for(app.flyout, key), Qt.MouseButton.LeftButton)
+
+    def on_bar():
+        return {s.device.id for s in app.widget._statuses}
+
+    click("xenta")
+    assert app.cfg.off_bar == ["xenta"]
+    assert on_bar() == {"mchose_v9", "sonix:05AC:024F"}
+    assert pill_for(app.flyout, "xenta").findChild(_DeviceIcon).off_bar
+    assert len(app.flyout._battery_pills) == 3  # no painel ele continua
+
+    # Uma leitura nova refaz os aparelhos do painel: o risco e a escolha ficam.
+    app.base.readings = (V9, replace(X11, percent=56))
+    app.service.submit(MenuAction("refresh_batteries"))
+    assert wait_for(lambda: pill_for(app.flyout, "xenta").reading.percent == 56)
+    assert pill_for(app.flyout, "xenta").findChild(_DeviceIcon).off_bar
+    assert "xenta" not in on_bar()
+
+    click("mchose_v9")
+    click("sonix:05AC:024F")
+    assert on_bar() == set()
+    assert app.controller._placeholder.isVisible()  # sem widget, sobra onde clicar
+
+    click("xenta")
+    assert on_bar() == {"xenta"}
+    assert not app.controller._placeholder.isVisible()
+
+
+def test_sem_conseguir_gravar_o_aparelho_fica_na_barra(make_app):
+    def refuse(_cfg):
+        raise OSError("disco cheio")
+
+    app = make_app(cfg=Config(mode=MODE_TASKBAR))
+    app.host._config_saver = refuse
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    pill = pill_for(app.flyout, "xenta")
+    pill.clicked.emit("xenta")
+    assert not pill.findChild(_DeviceIcon).off_bar

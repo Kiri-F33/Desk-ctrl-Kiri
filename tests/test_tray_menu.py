@@ -247,7 +247,7 @@ class TrayTests(unittest.TestCase):
             service.submit(manual)
             raise OSError("refresh failed")
 
-        batteries.refresh_on_demand.side_effect = refresh
+        batteries.poll.side_effect = refresh
         with self.assertRaisesRegex(OSError, "refresh failed"):
             service._execute(service._queue.get_nowait())
         service.on_state_changed.assert_not_called()
@@ -255,7 +255,6 @@ class TrayTests(unittest.TestCase):
         service.submit(silent)
         self.assertEqual(service._queue.qsize(), 1)
         self.assertEqual(service._queue.get_nowait(), manual)
-        batteries.refresh_on_demand.side_effect = None
         service._execute(manual)
         service.on_state_changed.assert_called_once_with()
         service.submit(silent)
@@ -278,7 +277,8 @@ class TrayTests(unittest.TestCase):
         standby = tuple(replace(r, state="standby", percent=None, connected=False) for r in active)
 
         def set_readings(readings):
-            mchose.read_battery.return_value, xenta.current_reading.return_value, aula.read_battery.return_value = readings
+            mchose.read_battery.return_value, mouse, aula.read_battery.return_value = readings
+            xenta.current_readings.return_value = (mouse,) if mouse else ()
 
         set_readings(standby)
         self.assertEqual(manager.refresh_on_demand(), standby)
@@ -303,7 +303,7 @@ class TrayTests(unittest.TestCase):
         self.assertFalse(charging.low_battery)
         mchose_reader, xenta_monitor, aula_reader, bt_reader = Mock(), Mock(), Mock(), Mock()
         mchose_reader.read_battery.return_value = low
-        xenta_monitor.current_reading.return_value = charging
+        xenta_monitor.current_readings.return_value = (charging,)
         aula_reader.read_battery.return_value = aula
         bt_reader.list_connected.return_value = [gm2]
         manager = BatteryManager(
@@ -334,7 +334,7 @@ class TrayTests(unittest.TestCase):
         with patch("desk_ctrl.app.BatteryManager") as manager:
             batteries = manager.return_value
             batteries.mchose_reader.read_battery.return_value = None
-            batteries.xenta_monitor.probe.return_value = None
+            batteries.xenta_monitor.probe.return_value = []
             batteries.bt_reader.list_connected.return_value = []
             for expected in (reading, None):
                 with self.subTest(aula=expected):
@@ -344,7 +344,7 @@ class TrayTests(unittest.TestCase):
                         self.assertEqual(main(["--probe-batteries"]), 0)
                     self.assertEqual(json.loads(output.getvalue()), {
                         "mchose": None,
-                        "xenta": None,
+                        "xenta": [],
                         "aula": {"key": "aula_f75", "name": "Aula F75", "percent": 84,
                                  "state": "battery", "connected": True, "source": "aula", "low_at": 20} if expected else None,
                         "bluetooth": [],

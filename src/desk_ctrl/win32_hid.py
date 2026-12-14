@@ -4,6 +4,7 @@ import ctypes as ct
 from ctypes import wintypes as w
 from dataclasses import dataclass
 from functools import lru_cache
+import re
 
 from .win32_common import Guid, bind, format_win32_error
 
@@ -12,11 +13,11 @@ INFINITE = 0xFFFFFFFF
 INVALID_HANDLE = ct.c_void_p(-1).value
 DIGCF_PRESENT = 2
 DIGCF_ALLCLASSES = 4
-DIGCF_DEVICEINTERFACE = 16
 ERROR_NO_MORE_ITEMS = 259
 ERROR_INSUFFICIENT_BUFFER = 122
 WAIT_TIMEOUT = 258
 ERROR_IO_PENDING = 997
+CR_BUFFER_SMALL = 26
 
 
 class HIDD_ATTRIBUTES(ct.Structure):
@@ -39,11 +40,6 @@ class HIDP_CAPS(ct.Structure):
 class OVERLAPPED(ct.Structure):
     _fields_ = [("Internal", ct.c_size_t), ("InternalHigh", ct.c_size_t),
                 ("Offset", ct.c_uint32), ("OffsetHigh", ct.c_uint32), ("hEvent", w.HANDLE)]
-
-
-class SP_DEVICE_INTERFACE_DATA(ct.Structure):
-    _fields_ = [("cbSize", w.DWORD), ("InterfaceClassGuid", Guid),
-                ("Flags", w.DWORD), ("Reserved", ct.c_size_t)]
 
 
 @dataclass(frozen=True)
@@ -77,6 +73,7 @@ def _hid_api():
     bind(h.HidD_FreePreparsedData, ct.c_ubyte, ct.c_void_p)
     bind(h.HidP_GetCaps, ct.c_long, ct.c_void_p, ct.POINTER(HIDP_CAPS))
     bind(h.HidD_GetProductString, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
+    bind(h.HidD_GetFeature, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
     bind(h.HidD_FlushQueue, ct.c_ubyte, w.HANDLE)
     return h
 
@@ -122,7 +119,23 @@ def close_handle(handle):
     _kernel().CloseHandle(handle)
 
 
+_PATH_IDS = re.compile(r"vid[_&]([0-9a-f]{4,8})[_&]pid[_&]([0-9a-f]{4})", re.IGNORECASE)
+
+
+def path_ids(path: str) -> tuple[int, int] | None:
+    """Fabricante e produto escritos no caminho (USB ou Bluetooth); None se não estiverem lá.
+
+    Serve para pular os outros aparelhos sem abrir cada um, que é a parte cara de procurar.
+    No Bluetooth o fabricante vem com a origem na frente (`vid&0002054c`): valem os 4 finais.
+    """
+    match = _PATH_IDS.search(path)
+    return (int(match[1][-4:], 16), int(match[2], 16)) if match else None
+
+
 def _collection(path, vid, pid, hid):
+    ids = path_ids(path)
+    if ids is not None and (vid not in (None, ids[0]) or pid not in (None, ids[1])):
+        return None
     try:
         handle = _open_handle(path, 0, 0x80)
     except OSError:
@@ -151,41 +164,40 @@ def _collection(path, vid, pid, hid):
         close_handle(handle)
 
 
+@lru_cache
+def _cfgmgr():
+    c = ct.WinDLL("cfgmgr32")
+    guid, size = ct.POINTER(Guid), ct.POINTER(w.ULONG)
+    bind(c.CM_Get_Device_Interface_List_SizeW, w.DWORD, size, guid, w.LPCWSTR, w.ULONG)
+    bind(c.CM_Get_Device_Interface_ListW, w.DWORD, guid, w.LPCWSTR, ct.c_void_p, w.ULONG, w.ULONG)
+    return c
+
+
+def hid_paths() -> list[str]:
+    """Caminhos dos aparelhos HID ligados agora, sem abrir nenhum."""
+    cfgmgr, guid, size = _cfgmgr(), Guid(), w.ULONG()
+    _hid_api().HidD_GetHidGuid(ct.byref(guid))
+    for _ in range(5):  # a lista pode crescer entre as duas chamadas
+        if cfgmgr.CM_Get_Device_Interface_List_SizeW(ct.byref(size), ct.byref(guid), None, 0):
+            break
+        buffer = ct.create_unicode_buffer(size.value)
+        result = cfgmgr.CM_Get_Device_Interface_ListW(ct.byref(guid), None, buffer, size, 0)
+        if result == 0:
+            return [path for path in buffer[:].split("\0") if path]
+        if result != CR_BUFFER_SMALL:
+            break
+    raise OSError("O Windows não informou os aparelhos HID")
+
+
+def hid_attached(vid: int, pid: int) -> bool:
+    """O aparelho está ligado ao PC? Só olha a lista, sem abrir nada."""
+    return any(path_ids(path) == (vid, pid) for path in hid_paths())
+
+
 def enumerate_hid_collections(vid: int | None = None, pid: int | None = None) -> list[HidCollection]:
-    hid, setup = _hid_api(), setup_api()
-    interface = ct.POINTER(SP_DEVICE_INTERFACE_DATA)
-    enum = bind(setup.SetupDiEnumDeviceInterfaces, w.BOOL, w.HANDLE, ct.c_void_p,
-                ct.POINTER(Guid), w.DWORD, interface)
-    detail = bind(setup.SetupDiGetDeviceInterfaceDetailW, w.BOOL, w.HANDLE, interface,
-                  ct.c_void_p, w.DWORD, ct.POINTER(w.DWORD), ct.c_void_p)
-    guid = Guid()
-    hid.HidD_GetHidGuid(ct.byref(guid))
-    devices = setup.SetupDiGetClassDevsW(ct.byref(guid), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
-    if devices == INVALID_HANDLE:
-        raise format_win32_error("SetupDiGetClassDevsW")
-    collections = []
-    try:
-        index = 0
-        while True:
-            entry = SP_DEVICE_INTERFACE_DATA(cbSize=ct.sizeof(SP_DEVICE_INTERFACE_DATA))
-            if not enum(devices, None, ct.byref(guid), index, ct.byref(entry)):
-                if ct.get_last_error() == ERROR_NO_MORE_ITEMS:
-                    return collections
-                raise format_win32_error("SetupDiEnumDeviceInterfaces")
-            index += 1
-            size = w.DWORD()
-            detail(devices, ct.byref(entry), None, 0, ct.byref(size), None)
-            if not size.value:
-                continue
-            buffer = ct.create_string_buffer(size.value)
-            w.DWORD.from_buffer(buffer).value = 8 if ct.sizeof(ct.c_void_p) == 8 else 6
-            if detail(devices, ct.byref(entry), buffer, size, None, None):
-                path = ct.wstring_at(ct.addressof(buffer) + ct.sizeof(w.DWORD))
-                collection = _collection(path, vid, pid, hid)
-                if collection is not None:
-                    collections.append(collection)
-    finally:
-        setup.SetupDiDestroyDeviceInfoList(devices)
+    hid = _hid_api()
+    found = (_collection(path, vid, pid, hid) for path in hid_paths())
+    return [collection for collection in found if collection is not None]
 
 
 class Win32HidDevice:
@@ -207,6 +219,12 @@ class Win32HidDevice:
     def flush(self):
         if not _hid_api().HidD_FlushQueue(self.handle):
             raise format_win32_error("HidD_FlushQueue")
+
+    def get_feature(self, report_id: int, length: int) -> bytes:
+        buffer = ct.create_string_buffer(bytes((report_id,)), length)
+        if not _hid_api().HidD_GetFeature(self.handle, buffer, length):
+            raise format_win32_error("HidD_GetFeature")
+        return buffer.raw
 
     def _transfer(self, operation, buffer, length, timeout_ms, stop_event=None):
         kernel = _kernel()

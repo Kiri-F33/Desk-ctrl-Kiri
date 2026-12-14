@@ -29,7 +29,7 @@ VISUAL_CLASSICO = "classico"
 VISUALS = (VISUAL_MODERNO, VISUAL_CLASSICO)
 DEFAULT_VISUAL = VISUAL_MODERNO
 
-INTERVAL_MIN_S, INTERVAL_MAX_S = 30, 3600
+INTERVAL_MIN_S, INTERVAL_MAX_S = 1, 3600
 THRESHOLD_MIN, THRESHOLD_MAX = 5, 50
 ALIAS_MAX = 40  # caracteres de um apelido
 
@@ -43,8 +43,10 @@ class Config:
     show_asleep: bool = True
     aliases: dict[str, str] = field(default_factory=dict)  # id do dispositivo -> apelido
     icons: dict[str, str] = field(default_factory=dict)  # id -> tipo do ícone; ausente = automático
+    off_bar: list[str] = field(default_factory=list)  # ids que o usuário tirou da barra
     visual: str = DEFAULT_VISUAL  # aparência da interface: um de VISUALS
     follow_translucenttb: bool = True  # fundo do painel (só no Moderno) segue o TranslucentTB
+    dualsense_battery: bool = False  # põe o controle no modo completo para ler a bateria sem fio
     show_history: bool = True  # aba Histórico no painel; a gravação continua mesmo desligada
 
 
@@ -176,6 +178,12 @@ def _clean_icons(value: object) -> dict[str, str]:
     }
 
 
+def _clean_ids(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(key for key in value if isinstance(key, str) and key))
+
+
 def from_dict(data: object) -> Config:
     """Monta a Config aceitando só campos conhecidos e do tipo certo; o resto vira padrão."""
     cfg = Config()
@@ -183,8 +191,9 @@ def from_dict(data: object) -> Config:
         return cfg
     cfg.aliases = _clean_aliases(data.get("aliases"))
     cfg.icons = _clean_icons(data.get("icons"))
+    cfg.off_bar = _clean_ids(data.get("off_bar"))
     for f in fields(Config):
-        if f.name in ("aliases", "icons"):
+        if f.name in ("aliases", "icons", "off_bar"):
             continue
         value = data.get(f.name)
         default = getattr(cfg, f.name)

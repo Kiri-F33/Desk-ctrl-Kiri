@@ -33,6 +33,7 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 **Baterias**
 - Porcentagem de cada aparelho na barra de tarefas e aviso de bateria baixa.
 - Apelidos e ícones à sua escolha.
+- Clique num aparelho do painel para tirar ele da barra de tarefas (o ícone fica riscado); clique de novo para voltar.
 
 **Gabinete**
 - Cor, efeito e brilho das luzes.
@@ -49,14 +50,15 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 
 | Dispositivo | Como funciona |
 | --- | --- |
-| Monitores externos | DDC/CI, o controle pelo cabo de vídeo. Se o monitor não aparecer, ligue o DDC/CI no menu dele. |
+| Monitores externos | DDC/CI, o controle pelo cabo de vídeo. Se o brilho real não mudar, ligue o DDC/CI no menu dele. |
+| Telas sem comando de brilho | TV, projetor, adaptador USB, dock ou DDC/CI desligado: o app escurece a imagem, sem mexer na luz da tela. |
 | Brilho SDR | Com o HDR do Windows ligado, o painel ganha um controle a mais. |
 | Tela de notebook (em teste) | Pelo Windows (WMI). Feito sem um notebook para testar: conte como foi. |
 | Apple Studio Display (em teste) | Pelo cabo USB. Também falta testar num de verdade. |
 | Aparelhos Bluetooth | Quando o Windows informa a bateria. |
 | MCHOSE V9 PRO | Receptor 2,4 GHz `291D:385D` |
-| Controle DualSense (PS5) | Bluetooth ou cabo, em faixas de 10%. Por Bluetooth, só quando o Windows ou um jogo liga o modo completo do controle. |
-| Attack Shark X11 | Receptor 2,4 GHz `1D57:FA60` |
+| Controle DualSense (PS5) | Bluetooth ou cabo, em faixas de 10%. Por Bluetooth, ligue **Configurações → Baterias → Ler a bateria do DualSense sem fio**. |
+| Attack Shark X11 | Receptor 2,4 GHz `1D57:FA60`. Aceita mais de um ao mesmo tempo; o app separa pela porta USB. |
 | Aula F75 | Receptor 2,4 GHz `3554:FA09` |
 | Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F`. O teclado não avisa que está carregando: o app deduz pela subida da bateria, em alguns minutos. |
 | Luzes Maxsun MS-ARGB | USB `0CF2:7750` |

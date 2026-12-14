@@ -6,7 +6,7 @@ import winreg
 from PySide6.QtCore import (
     QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
@@ -214,13 +214,16 @@ def render_icon_image(size: int, color: str = "#FFFFFF", state: str = "normal") 
 
 def short_battery_name(reading: BatteryReading) -> str:
     name = reading.name.strip()
+    number = ""  # o segundo aparelho do mesmo modelo: "Attack Shark X11 2"
+    if name[-2:-1] == " " and name[-1:].isdigit():
+        name, number = name[:-2], name[-2:]
     name = {
         "mchose v9 pro": "V9 Pro",
         "attack shark x11": "X11",
         "aula f75": "Aula F75",
         "thinkplus-gm2 pro": "GM2 pro",
         "ajazz ak820 max": "AK820",
-    }.get(name.casefold(), name)
+    }.get(name.casefold(), name) + number
     return name if len(name) <= 12 else name[:11].rstrip() + "…"
 
 
@@ -287,6 +290,7 @@ class _DeviceIcon(QWidget):
         self.source = source
         self.low_battery = low_battery
         self.dark = dark
+        self.off_bar = False
         self.setFixedSize(15, 16)  # desenho de 12×12 e, no canto, o raio de quem carrega
 
     def paintEvent(self, event):
@@ -298,6 +302,22 @@ class _DeviceIcon(QWidget):
             draw_bolt(painter, bolt, self.dark)
             clip_around(painter, QRectF(self.rect()), bolt)
         painter.translate(0, 2)
+        if self.off_bar:
+            # A linha que corta o ícone sobe para a direita: não passa pelo raio, no outro canto.
+            slash = QPainterPath(QPointF(1, 11))
+            slash.lineTo(11, 1)
+            painter.save()
+            painter.setPen(QPen(QColor(*PANEL_INK[self.dark][0]), 1.5, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap))
+            painter.drawPath(slash)
+            painter.restore()
+            around = QPainterPathStroker()
+            around.setWidth(4)
+            keep = QPainterPath()
+            keep.addRect(QRectF(0, -2, 15, 16))
+            painter.setClipPath(keep.subtracted(around.createStroke(slash)),
+                                Qt.ClipOperation.IntersectClip if self.charging
+                                else Qt.ClipOperation.ReplaceClip)
         pen = QPen(QColor(low if self.low_battery else secondary), 1.25)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
@@ -337,8 +357,12 @@ class _DeviceIcon(QWidget):
 
 
 class BatteryPill(QFrame):
+    """Um aparelho; o clique tira ele da barra de tarefas ou põe de volta."""
+
+    clicked = Signal(str)
+
     def __init__(self, reading: BatteryReading, dark: bool):
-        super().__init__(objectName="batteryPill", toolTip=format_battery_label(reading))
+        super().__init__(objectName="batteryPill")
         self.setFixedHeight(PILL_HEIGHT)
         self.reading = reading
         self.dark = dark
@@ -355,6 +379,23 @@ class BatteryPill(QFrame):
         value = _plain_label(_battery_value(reading))
         value.setObjectName("batteryValue")
         row.addWidget(value)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # redesenha ao entrar e sair o mouse
+        self.set_off_bar(False)
+
+    def set_off_bar(self, off):
+        self._icon.off_bar = off
+        action = "Clique para mostrar na barra de tarefas" if off else "Clique para tirar da barra de tarefas"
+        self.setToolTip(f"{format_battery_label(self.reading)}\n{action}")
+        self.setAccessibleName(self.toolTip())
+        self._icon.update()
+
+    def mousePressEvent(self, event):
+        event.accept()  # sem aceitar, o soltar do botão não chega aqui
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit(self.reading.key)
 
     def set_look(self, dark, surface):
         self.dark = self._icon.dark = dark
@@ -367,7 +408,7 @@ class BatteryPill(QFrame):
         self.update()
 
     def paintEvent(self, event):
-        background, border, _, low = BATTERY_COLORS[self.dark]
+        background, border, secondary, low = BATTERY_COLORS[self.dark]
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         outline = QPainterPath()
@@ -390,7 +431,8 @@ class BatteryPill(QFrame):
                 painter.fillRect(fill, shade)
                 painter.fillRect(fill, sweep)
                 painter.restore()
-        painter.strokePath(outline, QPen(QColor(low if self.reading.low_battery else border), 1))
+        edge = low if self.reading.low_battery else secondary if self.underMouse() else border
+        painter.strokePath(outline, QPen(QColor(edge), 1))
 
 
 class ColorBar(QWidget):
@@ -550,6 +592,7 @@ def _as_rect(rect) -> Rect:
 
 
 class DeskCtrlFlyout(QWidget):
+    bar_toggled = Signal(str)  # clique num aparelho: a chave dele
     scroll_step = 5  # quanto a roda do mouse muda nos controles
 
     def __init__(self, submit, on_toggle_theme=None, on_settings=None, focus=None):
@@ -591,6 +634,7 @@ class DeskCtrlFlyout(QWidget):
         self._batteries = None
         self._finding = (False, False)  # monitores e baterias ainda na 1ª leitura
         self._battery_pills = []
+        self._off_bar = frozenset()  # aparelhos fora da barra de tarefas
         self._charging_pills = []
         self._sliders = {}
         self._sdr_rows = {}
@@ -608,7 +652,8 @@ class DeskCtrlFlyout(QWidget):
         self._body.setContentsMargins(12, 10, 12, 12)
         self._body.setSpacing(6)
 
-        self._refresh_btn = QPushButton("↻", objectName="iconBtn", accessibleName="Atualizar baterias")
+        self._refresh_btn = QPushButton("↻", objectName="iconBtn", toolTip="Atualizar baterias e monitores",
+                                        accessibleName="Atualizar baterias e monitores")
         self._refresh_btn.clicked.connect(self._refresh_batteries_manually)
         self._theme_btn = QPushButton(objectName="iconBtn")
         if on_toggle_theme is None:
@@ -730,6 +775,8 @@ class DeskCtrlFlyout(QWidget):
         for index, reading in enumerate(readings):
             pill = BatteryPill(reading, self._dark)
             pill.surface = self._glass.surface if self._glass else None
+            pill.set_off_bar(reading.key in self._off_bar)
+            pill.clicked.connect(self.bar_toggled)
             self._battery_pills.append(pill)
             if reading.state == "charging":
                 pill.set_charge_phase(self._charge_phase)
@@ -742,6 +789,12 @@ class DeskCtrlFlyout(QWidget):
             gap = self._battery_grid.spacing() if empty else 0
             self._battery_grid.setRowMinimumHeight(row, PILL_HEIGHT + gap)
         self._sync_charge_timer()
+
+    def set_off_bar(self, keys):
+        if self._off_bar != frozenset(keys):
+            self._off_bar = frozenset(keys)
+            for pill in self._battery_pills:
+                pill.set_off_bar(pill.reading.key in self._off_bar)
 
     def _sync_charge_timer(self):
         if self.isVisible() and self._charging_pills:
@@ -758,6 +811,7 @@ class DeskCtrlFlyout(QWidget):
         if self._open_refresh_timer.isActive():
             self._open_refresh_timer.start()
         self._submit(MenuAction("refresh_batteries"))
+        self._submit(MenuAction("refresh_monitors"))
 
     def _advance_charge(self):
         self._charge_phase = (self._charge_phase + self._charge_timer.interval() / 1500) % 1.0
@@ -807,13 +861,15 @@ class DeskCtrlFlyout(QWidget):
             self.link.setChecked(False)
         if not monitors:
             placeholder = QLabel("Procurando monitores…" if self._finding[0]
-                                 else "Nenhum monitor com controle de brilho", objectName="secondary")
+                                 else "Nenhum monitor encontrado", objectName="secondary")
             self._monitors.addWidget(placeholder)
             placeholder.show()
         for monitor in monitors:
             device = monitor.device_name
             block = Block(monitor.friendly_name)
             row = LevelRow("Brilho", f"Brilho de {monitor.friendly_name}")
+            if monitor.kind == "soft":
+                row.setToolTip("Este monitor não aceita comandos de brilho: o app escurece a imagem.")
             row.slider.valueChanged.connect(
                 lambda value, name=device: self._brightness_changed(name, value))
             row.slider.sliderReleased.connect(self._flush_brightness)
@@ -952,7 +1008,7 @@ class DeskCtrlFlyout(QWidget):
         # Keep active controls alive and ignore stale readings while editing.
         if (not state.applying_brightness and not self._pending
                 and not dragging):
-            keys = tuple((m.device_name, m.friendly_name, m.sdr is None) for m in state.monitors)
+            keys = tuple((m.device_name, m.friendly_name, m.sdr is None, m.kind) for m in state.monitors)
             if self._monitor_keys != keys or self._finding[0] != finding[0]:
                 self._finding = (finding[0], self._finding[1])
                 self._rebuild_monitors(state.monitors, keys)

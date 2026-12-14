@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
+from datetime import datetime
 from time import monotonic
 
 from PySide6.QtCore import (
@@ -35,9 +36,13 @@ from desk_ctrl import autostart
 from desk_ctrl.app import CHECK_CONNECTIONS, set_app_user_model_id
 from desk_ctrl.app_icon import app_icon
 from desk_ctrl.automation import Automation
+from desk_ctrl.battery import Device
+from desk_ctrl.battery_common import BatteryManager
+from desk_ctrl.battery_dualsense import DualSenseBatteryReader
 from desk_ctrl.battery_unified import (
     FIRST_READ_WAIT_S,
     Ak820Source,
+    ChargeMemory,
     UnifiedBatteries,
     display_readings,
     readings_to_devices,
@@ -45,6 +50,7 @@ from desk_ctrl.battery_unified import (
 from desk_ctrl.config import (
     MODE_TASKBAR,
     Config,
+    app_dir,
     load_config,
     migrate_old_name_data,
     migrate_store_python_data,
@@ -60,8 +66,10 @@ from desk_ctrl.display_settings import (
 from desk_ctrl.glass import panel_glass
 from desk_ctrl.hub_settings import HubSettingsOpener
 from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME
+from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.overlay import LevelOverlay
 from desk_ctrl.single_instance import SingleInstance
+from desk_ctrl.soft_dim import SoftDimmer
 from desk_ctrl.taskbar_widget import TaskbarWidget
 from desk_ctrl.tray import MenuAction
 from desk_ctrl.tray_hub import TrayController
@@ -125,6 +133,7 @@ class UnifiedApp(QObject):
         self.app = app
         self.service = service
         self._config_provider = config_provider
+        self._config_saver = config_saver
         self._startup_reader = startup_reader
         self._startup_writer = startup_writer
         self._dark_detector = dark_detector
@@ -146,6 +155,7 @@ class UnifiedApp(QObject):
         )
         self.automation.hotkeys_refused.connect(self._on_hotkeys_refused)
         self.overlay = LevelOverlay()
+        self.dimmer = SoftDimmer()
         self.automation.overlay.connect(self._show_overlay)
         self.flyout = DeskCtrlFlyout(
             service.submit,
@@ -170,6 +180,7 @@ class UnifiedApp(QObject):
         self.widget.clicked.connect(self._on_widget_clicked)
         self.flyout.anchor_finder = self.widget.global_rect
         self.flyout.glass_finder = self._find_glass
+        self.flyout.bar_toggled.connect(self._toggle_on_bar)
         self.widget.scrolled.connect(self._on_scroll)
         self._wheel = TrayWheel(lambda: cursor_over(self.controller.icon_rects()))
         self._wheel.scrolled.connect(self._on_scroll, Qt.ConnectionType.QueuedConnection)
@@ -191,7 +202,7 @@ class UnifiedApp(QObject):
             save_display=display_saver,
             apply_autostart=startup_writer,
             detect=lambda device: service.submit(MenuAction("detect_capabilities", None, device)),
-            devices=self.controller.known_statuses,
+            devices=self._known_devices,
             reload=config_reload,
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
@@ -242,6 +253,17 @@ class UnifiedApp(QObject):
         readings = batteries.current_readings()
         self._attached = tuple(reading.key for reading in readings)
         return readings_to_devices(readings)
+
+    def _known_devices(self) -> list[DeviceStatus]:
+        """Para as Configurações: também quem está ligado sem informar a bateria."""
+        known = self.controller.known_statuses()
+        ids = {status.device.id for status in known}
+        waiting = [
+            DeviceStatus(Device(reading.key, reading.name, None), datetime.now(), False)
+            for reading in self.service.batteries.current_readings()
+            if reading.percent is None and reading.key not in ids
+        ]
+        return known + waiting
 
     def _poll_batteries(self) -> None:
         """Leitura de fundo a cada `interval_s`: é o único laço que pede o hardware."""
@@ -355,6 +377,8 @@ class UnifiedApp(QObject):
     def refresh_state(self) -> None:
         state = self.service.state
         self.automation.on_state()
+        if self.dimmer.sync(getattr(self.service.manager, "soft_levels", {})):
+            self.flyout.raise_()  # a película nova não pode cobrir o painel
         self.settings.update_state(state)
         if state.batteries != self._last_readings:
             self._last_readings = state.batteries
@@ -368,9 +392,27 @@ class UnifiedApp(QObject):
                 self._config.alert_threshold,
             ),
         )
+        self.flyout.set_off_bar(self._config.off_bar)
         self.flyout.apply_state(shown)
         if self.flyout.isVisible():
             self._place_panel()
+
+    @Slot(str)
+    def _toggle_on_bar(self, key: str) -> None:
+        """Clique num aparelho do painel: tira da barra de tarefas ou põe de volta."""
+        cfg = self._config_provider()
+        off = [k for k in cfg.off_bar if k != key]
+        if len(off) == len(cfg.off_bar):
+            off.append(key)
+        cfg = replace(cfg, off_bar=off)
+        try:
+            self._config_saver(cfg)
+        except OSError as error:
+            self.service.report_error(error)
+            return
+        self._config = cfg
+        self.flyout.set_off_bar(off)
+        self.controller.reapply()
 
     def _on_statuses(self, *_args) -> None:
         self.settings.update_devices()
@@ -508,6 +550,7 @@ class UnifiedApp(QObject):
         self._wheel.set_enabled(False)
         self.automation.stop()
         self.overlay.hide()
+        self.dimmer.sync({})
         if self._server is not None:
             self._server.close()
         self.flyout.hide()
@@ -559,7 +602,17 @@ def run_unified() -> int:
             "qtbase_pt_BR", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
         ):
             app.installTranslator(translator)
-        batteries = UnifiedBatteries(ak820=Ak820Source(interval_s=lambda: load_config().interval_s))
+        batteries = UnifiedBatteries(
+            BatteryManager(
+                controller_reader=DualSenseBatteryReader(
+                    full_report=lambda: load_config().dualsense_battery
+                )
+            ),
+            Ak820Source(
+                interval_s=lambda: load_config().interval_s,
+                memory=ChargeMemory(app_dir() / "carga.json"),
+            ),
+        )
         # A cada comando o serviço lê as opções que o app tem na memória, não o arquivo.
         host: UnifiedApp | None = None
         initial = load_display_settings()

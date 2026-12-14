@@ -242,6 +242,12 @@ def from_hardware(percent: int, prefs: MonitorPrefs) -> int:
     return min(curve, key=lambda point: abs(point[1] - value))[0]
 
 
+def known_key(monitor: MonitorInfo) -> str:
+    """Nome do "último brilho". O do software fica à parte: um monitor que só demorou a responder
+    não pode perder o brilho real dele."""
+    return f"soft:{monitor.monitor_id}" if monitor.kind == "soft" else monitor.monitor_id
+
+
 class DisplayManager(MonitorManager):
     """`MonitorManager` com nome, ordem, ocultar, limites (normalização) e SDR por monitor."""
 
@@ -250,9 +256,18 @@ class DisplayManager(MonitorManager):
         self._settings = settings
         self.detected: tuple[MonitorInfo, ...] = ()  # todos, com nome original e ocultos
         self._special: dict[str, tuple[str, int]] = {}  # telas sem DDC/CI, pelo caminho
+        self._soft: dict[str, int] = {}  # brilho por software escolhido, pelo caminho
+        self.soft_levels: dict[str, int] = {}  # telas em uso assim agora: ver `soft_dim`
 
-    def _code(self, path: str) -> int:
-        return self._settings().prefs(path).brightness_code or super()._code(path)
+    def _read(self, path, physical):
+        chosen = self._settings().prefs(path).brightness_code
+        if chosen:
+            with suppress(OSError):
+                return self._retry(
+                    lambda: (*self.backend.read(physical, chosen), chosen), enabled=True
+                )
+        # Sem escolha, ou o monitor não aceita o código escolhido: vale o automático.
+        return super()._read(path, physical)
 
     def _controlled_elsewhere(self, path: str) -> bool:
         return path in self._special
@@ -270,11 +285,13 @@ class DisplayManager(MonitorManager):
             kind, level = self._special.get(path, ("sdr", None))
             if level is None:  # sem nenhum controle, mas com HDR ligado: sobra o brilho SDR
                 level = self.backend.read_sdr(device)
-            if level is not None:
-                label = name or ("Tela do notebook" if kind == "wmi" else device)
-                found.append(
-                    MonitorInfo(device, label, primary, level, 0, 100, path or device, kind=kind)
-                )
+            if level is None:  # nenhum comando serve: o app escurece a imagem
+                kind, level = "soft", self._soft.get(path or device, 100)
+            label = name or ("Tela do notebook" if kind == "wmi" else device)
+            found.append(
+                MonitorInfo(device, label, primary, level, 0, 100, path or device, kind=kind)
+            )
+        self.soft_levels = {m.device_name: m.brightness for m in found if m.kind == "soft"}
         found.sort(key=lambda m: (not m.is_primary, m.friendly_name.casefold(), m.device_name))
         return tuple(found)
 
@@ -305,7 +322,9 @@ class DisplayManager(MonitorManager):
     def quick_update(self, monitors) -> tuple[MonitorInfo, ...] | None:
         """Relê só o que o Windows responde na hora; None se for preciso procurar tudo de novo."""
         settings = self._settings()
-        if any(m.kind == "sdr" or settings.prefs(m.monitor_id).sdr_main for m in monitors):
+        if any(
+            m.kind in ("sdr", "soft") or settings.prefs(m.monitor_id).sdr_main for m in monitors
+        ):
             return None
         special = {}
         if any(m.kind != "ddc" for m in monitors):  # teclas de brilho do notebook
@@ -330,6 +349,9 @@ class DisplayManager(MonitorManager):
         prefs = self._settings().prefs(monitor.monitor_id) if monitor else MonitorPrefs()
         if monitor is not None and self._uses_sdr(monitor):
             self.backend.write_sdr(device_name, percent)
+        elif monitor is not None and monitor.kind == "soft":
+            level = self._soft[monitor.monitor_id] = to_hardware(percent, prefs)
+            self.soft_levels = {**self.soft_levels, device_name: level}
         elif monitor is not None and monitor.kind != "ddc":
             level = to_hardware(percent, prefs)
             self.backend.write_special(monitor.kind, monitor.monitor_id, level)
@@ -507,7 +529,7 @@ class DisplayService(DeskCtrlService):
     def _restore_known(self, known: dict[str, int]) -> None:
         settings = self._settings()
         for m in self.manager.list_monitors():
-            level = known.get(m.monitor_id)
+            level = known.get(known_key(m))
             if level not in (None, m.brightness) and not settings.prefs(m.monitor_id).skip_reapply:
                 with suppress(OSError):  # um monitor sem resposta não impede os outros
                     self.manager.set_monitor_brightness(m.device_name, level)

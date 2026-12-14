@@ -1,7 +1,5 @@
-"""Declarative menu and Windows notification area host."""
+"""Estado que o painel mostra e ações que ele pede ao serviço."""
 
-import ctypes as ct
-from ctypes import wintypes as w
 from dataclasses import dataclass, field
 
 from .battery_common import BatteryReading
@@ -40,11 +38,3 @@ class MenuAction:
     kind: str
     value: object = None
     device_name: str | None = None
-
-
-WM_TRAY = 0x8001
-WM_APP_STATE_UPDATED = 0x8002
-WM_CLOSE, WM_DESTROY = 0x10, 2
-WM_LBUTTONUP, WM_RBUTTONUP = 0x202, 0x205
-NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
-WNDPROC = ct.WINFUNCTYPE(ct.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM)

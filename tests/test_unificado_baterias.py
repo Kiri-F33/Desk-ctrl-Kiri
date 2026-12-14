@@ -233,8 +233,10 @@ def test_leitura_do_ak820_vira_bateria_do_painel():
 
 def test_ak820_que_some_fica_como_standby_com_o_ultimo_valor():
     saidas = [[ak_device(61)], []]
-    ak = bu.Ak820Source(lambda: saidas.pop(0), min_gap_s=0)
+    relogio = [100.0]
+    ak = bu.Ak820Source(lambda: saidas.pop(0), min_gap_s=0, clock=lambda: relogio[0])
     ak.read_now()
+    relogio[0] += 30
     ak.read_now()
     r = ak.current()
     assert (r.percent, r.state, r.connected) == (61, "standby", False)
@@ -300,6 +302,47 @@ def test_ak820_nao_le_mais_que_uma_vez_por_intervalo_minimo():
     relogio[0] += 2
     assert ak.due() is True
     assert len(chamadas) == 1
+
+
+def test_intervalo_curto_vale_para_o_ak820_so_enquanto_ele_responde():
+    relogio, respostas = [100.0], [[ak_device()], []]
+    ak = bu.Ak820Source(
+        lambda: respostas.pop(0), interval_s=lambda: 1, clock=lambda: relogio[0]
+    )
+    ak.read_now()
+    relogio[0] += 1
+    assert ak.due() is True
+    relogio[0] += 20
+    ak.read_now()  # dormiu: volta a esperar os 10 segundos
+    relogio[0] += 5
+    assert ak.due() is False
+    relogio[0] += 5
+    assert ak.due() is True
+
+
+def test_leitura_de_fundo_nao_insiste_com_quem_dorme():
+    from types import SimpleNamespace
+
+    from desk_ctrl.battery_common import BatteryManager, BatteryReading
+
+    pedidos = []
+
+    def aparelho(nome, acordado):
+        def le():
+            pedidos.append(nome)
+            estado = "battery" if acordado else "standby"
+            return BatteryReading(nome, nome, 50, estado, acordado, nome)
+
+        return SimpleNamespace(read_battery=le, present=lambda: True)
+
+    vazio = SimpleNamespace(list_connected=lambda: ())
+    mouse = SimpleNamespace(current_readings=lambda: ())
+    base = BatteryManager(aparelho("v9", True), mouse, aparelho("f75", False), vazio, vazio)
+    base.refresh_on_demand()
+    base.poll()
+    assert pedidos == ["v9", "f75", "v9"]
+    base.refresh_on_demand()  # pedido do usuário chama todos
+    assert pedidos[3:] == ["v9", "f75"]
 
 
 def test_stop_encerra_a_thread_do_ak820_e_a_base():

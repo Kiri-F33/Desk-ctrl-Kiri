@@ -29,6 +29,7 @@ from desk_ctrl.display_settings import (
 )
 from desk_ctrl.hub_settings import HubSettingsOpener, HubSettingsWindow
 from desk_ctrl.monitors_ddcci import MonitorInfo
+from desk_ctrl.soft_dim import DARKEST, SoftDimmer  # noqa: E402
 from desk_ctrl.tray import AppState, MenuAction
 from desk_ctrl.ui_qt import DeskCtrlFlyout
 from desk_ctrl.win_events import parse_keys
@@ -326,7 +327,50 @@ def test_telas_sem_ddc():
     made.backend.sdr.clear()
     made.backend.special["id-1"] = "wmi", 65  # tecla de brilho do teclado
     made.run(MenuAction("refresh_levels"))
-    assert made.levels() == {"id-1": 65}  # sem HDR, o outro não tem mais controle
+    assert made.levels() == {"id-1": 65, "id-2": 100}  # sem HDR, o outro escurece por software
+    assert made.state.monitors[1].kind == "soft"
+
+
+def test_monitor_mudo_continua_no_painel_e_escurece_por_software():
+    made = service()
+    saved = made.backend.vcp.pop((2, 0x10))
+    made.run(MenuAction("refresh_monitors"))
+    assert [m.kind for m in made.state.monitors] == ["ddc", "soft"]
+    assert made.real.manager.soft_levels == {"D2": 100}  # entra sem escurecer nada
+    made.run(MenuAction("set_monitor_brightness", 30, "D2"))
+    assert made.levels() == {"id-1": 40, "id-2": 30}
+    made.run(MenuAction("refresh_levels"))
+    assert made.real.manager.soft_levels == {"D2": 30}
+    made.backend.vcp[2, 0x10] = saved  # voltou a responder: vale o brilho de verdade
+    made.run(MenuAction("refresh_levels"))
+    assert made.levels() == {"id-1": 40, "id-2": 70}
+    assert made.real.manager.soft_levels == {}
+
+
+def test_demora_para_responder_nao_apaga_o_ultimo_brilho(qapp):
+    robot = Robot(DisplaySettings())
+    robot.auto.on_state()
+    saved = robot.service.backend.vcp.pop((2, 0x10))
+    robot.service.run(MenuAction("refresh_monitors"))
+    robot.auto.on_state()
+    assert robot.auto.known["id-2"] == 70 and robot.auto.known["soft:id-2"] == 100
+    robot.service.backend.vcp[2, 0x10] = saved
+
+
+def test_pelicula_cobre_so_a_tela_escurecida(qapp):
+    areas = {"D1": (0, 0, 100, 80), "D2": (100, 0, 60, 40)}
+    placed = []
+    dimmer = SoftDimmer(lambda: areas, lambda hwnd, area: placed.append(area))
+    assert not dimmer.sync({"D2": 100}) and not dimmer.films
+    assert dimmer.sync({"D1": 100, "D2": 0})
+    assert list(dimmer.films) == ["D2"] and placed == [areas["D2"]]
+    assert abs(dimmer.films["D2"].windowOpacity() - DARKEST) < 0.01  # nunca preto total
+    assert not dimmer.sync({"D2": 50}) and len(placed) == 1
+    areas["D2"] = (0, 0, 60, 40)  # a resolução ou a posição mudou
+    assert dimmer.sync({"D2": 50}) and placed[-1] == areas["D2"]
+    del areas["D2"]  # desligaram a tela
+    dimmer.sync({"D2": 50})
+    assert dimmer.films == {}
 
 
 def test_modelo_que_nao_aceita_reaplicar():
@@ -343,6 +387,14 @@ def test_codigo_de_brilho_escolhido():
     assert made.levels()["id-1"] == 20
     made.run(MenuAction("set_monitor_brightness", 90, "D1"))
     assert made.backend.vcp[1, 0x6B][0] == 90 and made.backend.vcp[1, 0x10][0] == 40
+
+
+def test_codigo_de_brilho_que_o_monitor_nao_aceita_volta_ao_automatico():
+    made = service(DisplaySettings(monitors={"id-1": MonitorPrefs(brightness_code=0x6B)}))
+    assert made.levels() == {"id-1": 40, "id-2": 70}
+    assert made.state.monitors[0].kind == "ddc"
+    made.run(MenuAction("set_monitor_brightness", 90, "D1"))
+    assert made.backend.vcp[1, 0x10][0] == 90
 
 
 def test_desligar_telas():
@@ -791,3 +843,21 @@ def test_seguir_o_translucenttb_e_salvo(qapp):
     made.window.follow_glass.setChecked(False)
     made.window.apply_now()
     assert made.config[-1].follow_translucenttb is False
+
+
+def test_intervalo_personalizado_mostra_os_segundos_e_o_aviso(qapp):
+    made = window()
+    picker = made.window.interval
+    assert picker.value() == 300 and picker.seconds.isHidden()
+    picker.choice.setCurrentIndex(picker.choice.findData(picker.CUSTOM))
+    assert not picker.seconds.isHidden()
+    picker.seconds.setValue(1)
+    made.window.apply_now()
+    assert made.config[-1].interval_s == 1
+
+
+def test_intervalo_fora_da_lista_abre_como_personalizado(qapp):
+    from desk_ctrl.settings_rows import IntervalPicker
+
+    picker = IntervalPicker(600)
+    assert picker.is_custom() and picker.value() == 600

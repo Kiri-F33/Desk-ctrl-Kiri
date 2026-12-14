@@ -49,8 +49,8 @@ def test_tipos_errados_e_campos_desconhecidos(tmp_path):
 
 
 def test_valores_fora_da_faixa_sao_corrigidos():
-    cfg = from_dict({"interval_s": 1, "alert_threshold": 99, "mode": MODE_TRAY})
-    assert (cfg.interval_s, cfg.alert_threshold) == (30, 50)
+    cfg = from_dict({"interval_s": 0, "alert_threshold": 99, "mode": MODE_TRAY})
+    assert (cfg.interval_s, cfg.alert_threshold) == (1, 50)
     assert from_dict({"interval_s": 999999}).interval_s == 3600
     assert from_dict([1, 2]) == Config()
 
@@ -216,3 +216,8 @@ def test_migracao_nao_toca_em_arquivo_alheio_parecido_com_o_temporario(
     assert len(copied) == (0 if falha else 4)
     expected = {} if falha else _conteudo(source)
     assert _conteudo(target) == expected | alheios
+
+
+def test_aparelhos_fora_da_barra_ignoram_o_que_nao_e_id():
+    assert from_dict({"off_bar": ["a", 3, "", "a", None, "b"]}).off_bar == ["a", "b"]
+    assert from_dict({"off_bar": "a"}).off_bar == []

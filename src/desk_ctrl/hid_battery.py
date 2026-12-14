@@ -10,9 +10,11 @@ import sys
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Protocol
 
 from desk_ctrl.battery import KIND_KEYBOARD, KIND_MOUSE, Device
+from desk_ctrl.win32_hid import hid_paths, path_ids
 
 VIA_DONGLE = "2.4 GHz"
 
@@ -306,7 +308,7 @@ def read_hid_devices(
     if backend is None:
         if sys.platform != "win32":
             return []
-        backend = WinHidBackend()
+        backend = _windows_backend()
     try:
         collections = backend.collections()
     except OSError:
@@ -322,35 +324,16 @@ def read_hid_devices(
     return devices
 
 
-# --- Acesso ao Windows (hid.dll / setupapi), sem cobertura de teste ---------------------------
+# --- Acesso ao Windows (hid.dll), sem cobertura de teste ---------------------------
 
 _GENERIC_READ = 0x80000000
 _GENERIC_WRITE = 0x40000000
 _FILE_SHARE_READ_WRITE = 0x1 | 0x2
 _OPEN_EXISTING = 3
 _FILE_FLAG_OVERLAPPED = 0x40000000
-_DIGCF_PRESENT_INTERFACE = 0x2 | 0x10
 _ERROR_IO_PENDING = 997
 _WAIT_OBJECT_0 = 0
 _INVALID_HANDLE = wt.HANDLE(-1).value
-
-
-class _GUID(ctypes.Structure):
-    _fields_ = [
-        ("Data1", wt.DWORD),
-        ("Data2", wt.WORD),
-        ("Data3", wt.WORD),
-        ("Data4", ctypes.c_ubyte * 8),
-    ]
-
-
-class _InterfaceData(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wt.DWORD),
-        ("InterfaceClassGuid", _GUID),
-        ("Flags", wt.DWORD),
-        ("Reserved", ctypes.c_void_p),
-    ]
 
 
 class _Attributes(ctypes.Structure):
@@ -426,32 +409,13 @@ class WinHidBackend:
     """Enumera coleções HID e abre os dispositivos pelo `hid.dll` do Windows."""
 
     def __init__(self) -> None:
-        self._setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
         self._hid = ctypes.WinDLL("hid", use_last_error=True)
         self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         self._cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
         self._declare()
 
     def _declare(self) -> None:
-        sa, hid, k32 = self._setupapi, self._hid, self._k32
-        sa.SetupDiGetClassDevsW.restype = wt.HANDLE
-        sa.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(_GUID), wt.LPCWSTR, wt.HWND, wt.DWORD]
-        sa.SetupDiEnumDeviceInterfaces.argtypes = [
-            wt.HANDLE,
-            ctypes.c_void_p,
-            ctypes.POINTER(_GUID),
-            wt.DWORD,
-            ctypes.POINTER(_InterfaceData),
-        ]
-        sa.SetupDiGetDeviceInterfaceDetailW.argtypes = [
-            wt.HANDLE,
-            ctypes.POINTER(_InterfaceData),
-            ctypes.c_void_p,
-            wt.DWORD,
-            ctypes.POINTER(wt.DWORD),
-            ctypes.c_void_p,
-        ]
-        sa.SetupDiDestroyDeviceInfoList.argtypes = [wt.HANDLE]
+        hid, k32 = self._hid, self._k32
         k32.CreateFileW.restype = wt.HANDLE
         k32.CreateFileW.argtypes = [
             wt.LPCWSTR,
@@ -482,7 +446,6 @@ class WinHidBackend:
             wt.BOOL,
         ]
         k32.CancelIo.argtypes = [wt.HANDLE]
-        hid.HidD_GetHidGuid.argtypes = [ctypes.POINTER(_GUID)]
         hid.HidD_GetAttributes.argtypes = [wt.HANDLE, ctypes.POINTER(_Attributes)]
         hid.HidD_GetPreparsedData.argtypes = [wt.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
         hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
@@ -498,42 +461,6 @@ class WinHidBackend:
         cfg.CM_Locate_DevNodeW.argtypes = [ctypes.POINTER(wt.DWORD), wt.LPCWSTR, wt.ULONG]
         cfg.CM_Get_Parent.argtypes = [ctypes.POINTER(wt.DWORD), wt.DWORD, wt.ULONG]
         cfg.CM_Get_Device_IDW.argtypes = [wt.DWORD, ctypes.c_void_p, wt.ULONG, wt.ULONG]
-
-    def _paths(self) -> list[str]:
-        sa = self._setupapi
-        guid = _GUID()
-        self._hid.HidD_GetHidGuid(ctypes.byref(guid))
-        info = sa.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, _DIGCF_PRESENT_INTERFACE)
-        if info == _INVALID_HANDLE:
-            return []
-        paths: list[str] = []
-        try:
-            index = 0
-            while True:
-                data = _InterfaceData(cbSize=ctypes.sizeof(_InterfaceData))
-                if not sa.SetupDiEnumDeviceInterfaces(
-                    info, None, ctypes.byref(guid), index, ctypes.byref(data)
-                ):
-                    break
-                index += 1
-                need = wt.DWORD()
-                sa.SetupDiGetDeviceInterfaceDetailW(
-                    info, ctypes.byref(data), None, 0, ctypes.byref(need), None
-                )
-                if need.value == 0:
-                    continue
-                buf = ctypes.create_string_buffer(need.value)
-                # cbSize do SP_DEVICE_INTERFACE_DETAIL_DATA_W: 8 em 64 bits, 6 em 32 bits.
-                ctypes.cast(buf, ctypes.POINTER(wt.DWORD))[0] = (
-                    8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
-                )
-                if sa.SetupDiGetDeviceInterfaceDetailW(
-                    info, ctypes.byref(data), buf, need, None, None
-                ):
-                    paths.append(ctypes.wstring_at(ctypes.addressof(buf) + 4))
-        finally:
-            sa.SetupDiDestroyDeviceInfoList(info)
-        return paths
 
     def _describe(self, path: str) -> HidCollection | None:
         k32, hid = self._k32, self._hid
@@ -643,7 +570,10 @@ class WinHidBackend:
     def collections(self) -> list[HidCollection]:
         known = {(d.vid, d.pid) for d in KNOWN_DONGLES}
         found: list[HidCollection] = []
-        for path in self._paths():
+        for path in hid_paths():
+            ids = path_ids(path)
+            if ids is not None and ids not in known:
+                continue
             col = self._describe(path)
             if col is not None and (col.vid, col.pid) in known:
                 found.append(col)
@@ -665,3 +595,15 @@ class WinHidBackend:
         if handle == _INVALID_HANDLE:
             return None
         return _WinHidHandle(self._k32, handle)
+
+
+@lru_cache
+def _windows_backend() -> WinHidBackend:
+    """Um só para todas as leituras: ele não guarda nada entre uma e outra."""
+    return WinHidBackend()
+
+
+def receiver_id(path: str) -> str:
+    """ID estável do receptor X11 dono deste caminho HID (o mesmo formato do BatteryHub)."""
+    dongle = next(d for d in KNOWN_DONGLES if d.protocol == XENTA)
+    return dongle_device_id(dongle, _windows_backend().port_identity(path))

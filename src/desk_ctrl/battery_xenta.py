@@ -1,12 +1,14 @@
 """Passive battery status reports from the Xenta wireless receiver."""
 
+from dataclasses import replace
 from math import ceil
 from threading import Event, Lock, Thread
 from time import monotonic
 
 from .battery_common import BatteryReading
+from .hid_battery import receiver_id
 from .win32_hid import (INFINITE, Win32HidDevice, close_handle, create_manual_event,
-                        enumerate_hid_collections, set_event)
+                        enumerate_hid_collections, hid_paths, path_ids, set_event)
 
 
 VID, PID = 0x1D57, 0xFA60
@@ -54,7 +56,10 @@ class XentaSpikeFilter:
 
 
 class XentaPassiveMonitor:
-    def __init__(self, enumerator=enumerate_hid_collections, device_opener=Win32HidDevice):
+    """Escuta um receptor."""
+
+    def __init__(self, enumerator=enumerate_hid_collections, device_opener=Win32HidDevice, key="xenta"):
+        self.key = key
         self.enumerator = enumerator
         self.open_device = getattr(device_opener, "open", device_opener)
         self._lock = Lock()
@@ -102,9 +107,8 @@ class XentaPassiveMonitor:
         close_handle(self._stop_handle)
         self._thread = self._stop_handle = None
 
-    @staticmethod
-    def _make_reading(percent=None, state="waiting", model=None):
-        return BatteryReading("xenta", MODEL_NAMES.get(model, GENERIC_NAME), percent,
+    def _make_reading(self, percent=None, state="waiting", model=None):
+        return BatteryReading(self.key, MODEL_NAMES.get(model, GENERIC_NAME), percent,
                               state, percent is not None, "xenta")
 
     def rescan(self):
@@ -182,3 +186,98 @@ class XentaPassiveMonitor:
             return self._make_reading(state="disconnected")
         return self._make_reading()
 
+
+def attached_receivers() -> frozenset[str]:
+    """Caminhos dos receptores ligados agora, sem abrir nenhum."""
+    return frozenset(path for path in hid_paths() if path_ids(path) == (VID, PID))
+
+
+class XentaReceivers:
+    """Um `XentaPassiveMonitor` por receptor: cada mouse tem o seu, mesmo com modelos iguais.
+
+    Os receptores não têm número de série, então quem separa um do outro é a porta USB.
+    """
+
+    def __init__(self, enumerator=enumerate_hid_collections, device_opener=Win32HidDevice,
+                 attached=attached_receivers, identify=receiver_id):
+        self.enumerator, self.device_opener = enumerator, device_opener
+        self.attached, self.identify = attached, identify
+        self._sync_lock = Lock()  # nunca segurada por quem só lê: os avisos chegam de outras threads
+        self._monitors = {}  # chave -> (caminho, monitor); trocado inteiro, nunca alterado
+        self._attached = None
+        self._on_update = None
+
+    def start(self, on_update):
+        with self._sync_lock:
+            if self._on_update is not None:
+                return
+            self._on_update = on_update
+            self._sync()
+
+    def stop(self):
+        with self._sync_lock:
+            self._on_update = self._attached = None
+            monitors, self._monitors = self._monitors, {}
+            for _path, monitor in monitors.values():
+                monitor.stop()
+
+    def rescan(self):
+        """Nota receptor posto ou tirado e volta a ouvir quem tinha falhado."""
+        with self._sync_lock:
+            if self._on_update is not None:
+                self._sync()
+
+    def _channels(self):
+        """Chave -> canal de bateria de cada receptor."""
+        groups = {}
+        for collection in self.enumerator(VID, PID):
+            groups.setdefault(self.identify(collection.path), []).append(collection)
+        chosen = {key: XentaPassiveMonitor(lambda *_, found=found: found)._select()
+                  for key, found in groups.items()}
+        return {key: chosen[key] for key in sorted(chosen) if chosen[key] is not None}
+
+    def _sync(self):
+        try:
+            attached = self.attached()
+            if attached == self._attached:
+                for _path, monitor in self._monitors.values():
+                    monitor.rescan()
+                return
+            channels = self._channels()
+        except OSError:
+            return  # tenta de novo no próximo aviso
+        old, new = self._monitors, {}
+        started = []
+        for key, channel in channels.items():
+            if key in old and old[key][0] == channel.path:
+                new[key] = old[key]
+                new[key][1].rescan()
+                continue
+            monitor = XentaPassiveMonitor(lambda *_, channel=channel: [channel], self.device_opener, key)
+            new[key] = (channel.path, monitor)
+            started.append(monitor)
+        self._monitors, self._attached = new, attached
+        for key, entry in old.items():
+            if new.get(key) is not entry:
+                entry[1].stop()
+        for monitor in started:
+            monitor.start(self._on_update)
+        if old.keys() - new.keys():
+            self._on_update()
+
+    def current_readings(self) -> tuple[BatteryReading, ...]:
+        """Uma leitura por receptor; modelos repetidos ganham número."""
+        readings, seen = [], {}
+        for _path, monitor in self._monitors.values():
+            reading = monitor.current_reading()
+            if reading is None:
+                continue
+            number = seen[reading.name] = seen.get(reading.name, 0) + 1
+            readings.append(reading if number == 1 else replace(reading, name=f"{reading.name} {number}"))
+        return tuple(readings)
+
+    def probe(self) -> list[BatteryReading]:
+        """Diagnóstico: espera um aviso de cada receptor, um de cada vez."""
+        monitors = [XentaPassiveMonitor(lambda *_, c=channel: [c], self.device_opener, key)
+                    for key, channel in self._channels().items()]
+        return [reading for monitor in monitors if (reading := monitor.probe()) is not None]

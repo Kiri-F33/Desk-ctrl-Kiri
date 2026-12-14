@@ -106,7 +106,7 @@ class BatteryReadError(RuntimeError):
 class Device:
     id: str  # estável entre leituras: MAC (Bluetooth) ou chave do dongle (2.4 GHz)
     name: str
-    level: int  # 0-100
+    level: int | None  # 0-100; None só nas Configurações: ligado, mas ainda sem leitura
     charging: bool = False
     via: str = VIA_BLUETOOTH
     connected: bool = True  # False: `level` é a última leitura guardada, não a atual

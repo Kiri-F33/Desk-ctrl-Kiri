@@ -5,8 +5,6 @@ import struct
 import sys
 
 
-RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_VALUE_NAME = "DeskCtrl"
 SINGLE_INSTANCE_NAME = "desk_ctrl_single_instance"
 ICO_SIZES = (16, 24, 32, 48, 256)
 _ICON_HEADER = struct.Struct("<HHH")

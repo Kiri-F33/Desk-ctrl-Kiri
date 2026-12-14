@@ -77,16 +77,6 @@ class Theme:
     section: QColor  # cartão de uma seção das Configurações
     section_border: QColor
 
-    def bar_color(
-        self, level: int | None, asleep: bool, threshold: int, charging: bool = False
-    ) -> QColor:
-        """Cor da barra: apagada se dormindo, vermelha se baixa, senão verde/neutra."""
-        if asleep or level is None:
-            return self.asleep
-        if level <= threshold:
-            return self.low
-        return self.charge if charging else self.ok
-
 
 def theme_colors(dark: bool, visual: str = VISUAL_CLASSICO) -> Theme:
     if visual == VISUAL_MODERNO:

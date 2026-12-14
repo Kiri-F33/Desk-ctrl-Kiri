@@ -51,8 +51,6 @@ from desk_ctrl.config import (
 )
 from desk_ctrl.device_view import (
     ICON_CHOICES,
-    INTERVAL_PRESETS,
-    interval_label,
     status_detail,
 )
 from desk_ctrl.display_settings import (
@@ -68,11 +66,13 @@ from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.settings_rows import (
     CONTROL_HEIGHT,
+    KIND_LABELS,
     LIVE,
     OVERLAY_CHOICES,
     Card,
     Expander,
     HotkeyRow,
+    IntervalPicker,
     ItemList,
     MonitorRow,
     OrderList,
@@ -127,7 +127,7 @@ class DeviceCard(Card):
         self.edit = QLineEdit(alias)
         self.edit.setMaxLength(ALIAS_MAX)
         self.edit.setPlaceholderText("Apelido")
-        self.edit.setMinimumSize(170, CONTROL_HEIGHT)
+        self.edit.setMinimumSize(140, CONTROL_HEIGHT)
         self.icon = combo(ICON_CHOICES, icon)
         super().__init__("", " ", MonitorRow._side_by_side(self.edit, self.icon))
         self.set_status(status)
@@ -180,7 +180,7 @@ class HubSettingsWindow(QWidget):
         self._apply_timer.timeout.connect(self.apply_now)
 
         self.nav = named(QListWidget(), "nav")
-        self.nav.setFixedWidth(260)
+        self.nav.setFixedWidth(220)
         self.nav.setIconSize(QSize(20, 20))
         self.stack = QStackedWidget()
         self.pages: dict[str, int] = {}
@@ -250,6 +250,7 @@ class HubSettingsWindow(QWidget):
             "QLabel#pageTitle { font-size: 26px; font-weight: 600; }"
             "QLabel#sectionTitle { font-size: 15px; font-weight: 600; padding: 4px 0; }"
             "QLabel#cardTitle { font-size: 14px; }"
+            "QLabel#monitorTitle { font-size: 15px; font-weight: 600; }"
             f"QLabel#cardHint {{ font-size: 12px; color: {c['hint']}; }}"
             f"QLabel#error {{ color: {c['error']}; padding: 10px 24px; }}"
         )
@@ -316,10 +317,16 @@ class HubSettingsWindow(QWidget):
     def _battery_page(self) -> Page:
         c = self._config
         page = Page("Baterias")
-        presets = dict(INTERVAL_PRESETS)
-        presets.setdefault(c.interval_s, interval_label(c.interval_s))
-        self.interval = combo(sorted(presets.items()), c.interval_s)
-        page.card("Ler os dispositivos a cada", "", self.interval)
+        self.interval = IntervalPicker(c.interval_s)
+        card = page.card(
+            "Ler os dispositivos a cada",
+            "Abaixo de 30 segundos, gasta um pouquinho mais do PC e da bateria dos aparelhos.",
+            self.interval,
+        )
+        self.interval.choice.currentIndexChanged.connect(
+            lambda: card.hint.setVisible(self.interval.is_custom())
+        )
+        card.hint.setVisible(self.interval.is_custom())
         self.threshold = spin(THRESHOLD_MIN, THRESHOLD_MAX, c.alert_threshold, "%")
         page.card(
             "Bateria baixa a partir de", "O Windows avisa quando um aparelho chega nesse valor.",
@@ -327,6 +334,13 @@ class HubSettingsWindow(QWidget):
         )  # fmt: skip
         self.asleep = Switch(c.show_asleep)
         page.card("Mostrar dispositivos dormindo", "Com a última leitura conhecida.", self.asleep)
+        self.dualsense = Switch(c.dualsense_battery)
+        page.card(
+            "Ler a bateria do DualSense sem fio",
+            "Muda o modo do controle até ele ser desligado. Alguns jogos antigos podem não "
+            "reconhecê-lo.",
+            self.dualsense,
+        )
         page.section("Dispositivos")
         self.no_devices = note("Nenhum dispositivo conhecido ainda.")
         page.body.addWidget(self.no_devices)
@@ -359,7 +373,7 @@ class HubSettingsWindow(QWidget):
                 )
             page.body.addWidget(row)
         if not self.monitor_rows:
-            page.body.addWidget(note("Nenhum monitor com controle de brilho detectado."))
+            page.body.addWidget(note("Nenhum monitor encontrado."))
         return page
 
     def _features_edited(self) -> None:
@@ -663,10 +677,11 @@ class HubSettingsWindow(QWidget):
         return replace(
             base,
             start_with_windows=self.start.isChecked(),
-            interval_s=self.interval.currentData(),
+            interval_s=self.interval.value(),
             alert_threshold=self.threshold.value(),
             visual=self.visual.currentData(),
             show_asleep=self.asleep.isChecked(),
+            dualsense_battery=self.dualsense.isChecked(),
             follow_translucenttb=self.follow_glass.isChecked(),
             aliases=aliases,
             icons=icons,
@@ -771,7 +786,8 @@ class HubSettingsWindow(QWidget):
         lines = [APP_NAME, "", "Monitores:"]
         lines += [
             f"- {m.friendly_name} | {m.device_name} | {m.brightness}% "
-            f"(faixa {m.min_brightness}-{m.max_brightness}) | {m.monitor_id}"
+            f"(faixa {m.min_brightness}-{m.max_brightness}) | "
+            f"{KIND_LABELS[m.kind]} | {m.monitor_id}"
             for m in self._monitors
         ] or ["- nenhum"]
         options = json.dumps(asdict(self.current_settings()), indent=2, ensure_ascii=False)
@@ -844,8 +860,10 @@ class HubSettingsOpener:
         window = self._open_window()
         if window is None:
             return
-        if {m.monitor_id for m in self._monitors()} != {m.monitor_id for m in window._monitors}:
-            self._rebuild(window)  # ligaram ou tiraram um monitor com a janela aberta
+        groups = self._monitors(), window._monitors
+        now, shown = ({(m.monitor_id, m.kind) for m in group} for group in groups)
+        if now != shown:  # um monitor entrou, saiu ou voltou a responder com a janela aberta
+            self._rebuild(window)
             return
         features, capabilities = self._shown
         self._shown = state.features, state.capabilities

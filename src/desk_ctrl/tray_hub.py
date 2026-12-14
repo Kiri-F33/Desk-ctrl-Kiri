@@ -132,7 +132,7 @@ class TrayController(QObject):
     settings_requested = Signal()
     icon_clicked = Signal()  # clique esquerdo em qualquer ícone: abrir/fechar o painel
     readings_changed = Signal(object)  # lista de DeviceStatus com os nomes originais (histórico)
-    statuses_changed = Signal(object, int)  # (lista de DeviceStatus, limite de alerta)
+    statuses_changed = Signal(object, int)  # (DeviceStatus que vão na barra, limite de alerta)
     error_occurred = Signal(str)
     alert_raised = Signal(object)  # Alert
     mode_changed = Signal(str)  # MODE_TRAY ou MODE_TASKBAR, quando a config muda
@@ -296,13 +296,17 @@ class TrayController(QObject):
             )
             icon.setToolTip(tooltip_text(status))
             icon.setVisible(show_icons or self._alert_showing(status.device.id))
-        if statuses:
+        # Fora da barra por escolha: some só do widget; painel e aviso de bateria baixa seguem.
+        on_bar = [s for s in statuses if s.device.id not in cfg.off_bar]
+        if statuses if show_icons else on_bar:
             if self._placeholder is not None:
                 self._placeholder.hide()
+        elif statuses:
+            self._show_placeholder(APP_NAME)
         else:  # nos dois modos: sem dispositivo o widget some, e é preciso onde clicar
             # "respondendo": com "mostrar dormindo" desligado, pode haver dispositivos ocultos.
             self._show_placeholder(f"{APP_NAME}: nenhum dispositivo respondendo")
-        self.statuses_changed.emit(statuses, threshold)
+        self.statuses_changed.emit(on_bar, threshold)
         for alert in self._alerts.check(statuses, threshold):
             self._notify(alert)
 

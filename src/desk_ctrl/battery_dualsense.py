@@ -1,9 +1,12 @@
 """Bateria do controle DualSense (PS5), que o Windows não informa.
 
 Só escuta o que o controle já manda. Por Bluetooth, a bateria só vem no relatório completo
-(`0x31`), que jogos e o próprio Windows ligam. Forçá-lo daqui deixaria o controle sem resposta em
-jogos antigos, então, sem ele, o controle aparece sem porcentagem.
+(`0x31`), que jogos e o próprio Windows ligam. Pedi-lo daqui pode deixar o controle sem resposta em
+jogos antigos até ele ser desligado, então é uma opção das Configurações. Sem ela, o controle
+aparece sem porcentagem enquanto ninguém mais ligar o relatório completo.
 """
+
+from time import monotonic
 
 from .battery_bt import (
     DEVPROP_TYPE_BOOLEAN,
@@ -23,6 +26,9 @@ USB_REPORT, USB_LENGTH, USB_STATUS = 0x01, 64, 53
 BT_REPORT, BT_STATUS = 0x31, 54
 STATES = {1: "charging", 2: "full"}
 READ_TIMEOUT_MS = 200
+CALIBRATION = 0x05  # ler este dado faz o controle passar ao relatório completo
+FULL_TRIES = 8  # relatórios curtos que ainda podem chegar logo depois do pedido
+ASK_GAP_S = 10.0  # se não adiantou, não insiste a cada leitura
 
 
 def decode_dualsense(report: bytes, input_len: int) -> tuple[int, str] | None:
@@ -56,7 +62,10 @@ def connected_by_bluetooth(nodes=bluetooth_nodes) -> int:
 
 class DualSenseBatteryReader:
     def __init__(self, enumerator=enumerate_hid_collections, device_opener=Win32HidDevice,
-                 bluetooth_count=connected_by_bluetooth):  # fmt: skip
+                 bluetooth_count=connected_by_bluetooth,
+                 full_report=lambda: False):  # fmt: skip
+        self.full_report = full_report  # o usuário quer a bateria pelo Bluetooth?
+        self._asked_at = {}  # caminho -> quando o relatório completo foi pedido
         self.bluetooth_count = bluetooth_count
         self.enumerator = enumerator
         self.open_device = getattr(device_opener, "open", device_opener)
@@ -100,7 +109,23 @@ class DualSenseBatteryReader:
     def _read(self, collection) -> tuple[int, str] | None:
         try:
             with self.open_device(collection.path, write=False) as device:
-                report = device.read(collection.input_len, READ_TIMEOUT_MS)
+                def read():
+                    report = device.read(collection.input_len, READ_TIMEOUT_MS)
+                    return decode_dualsense(report, collection.input_len) if report else None
+
+                result = read()
+                if result is None and self._may_ask(collection):
+                    device.get_feature(CALIBRATION, collection.feature_len)
+                    result = next((r for _ in range(FULL_TRIES) if (r := read())), None)
+                return result
         except OSError:
             return None
-        return decode_dualsense(report, collection.input_len) if report else None
+
+    def _may_ask(self, collection) -> bool:
+        now = monotonic()
+        if collection.input_len == USB_LENGTH or not self.full_report():
+            return False
+        if now - self._asked_at.get(collection.path, float("-inf")) < ASK_GAP_S:
+            return False
+        self._asked_at[collection.path] = now
+        return True

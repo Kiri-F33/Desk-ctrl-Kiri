@@ -8,6 +8,7 @@ def test_config_sobrevive_a_ida_e_volta(tmp_path):
     cfg = Config(
         start_with_windows=True,
         interval_s=60,
+        dualsense_battery=True,
         alert_threshold=10,
         show_asleep=False,
         visual=VISUAL_CLASSICO,
@@ -15,6 +16,7 @@ def test_config_sobrevive_a_ida_e_volta(tmp_path):
         show_history=False,
         aliases={"xenta:FA60@B7A27E70": "Mouse da sala"},
         icons={"xenta:FA60@B7A27E70": "mouse"},
+        off_bar=["mchose_v9"],
     )
     # todos os campos fora do padrão (menos `mode`, que só tem um valor)
     assert all(

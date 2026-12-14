@@ -121,17 +121,19 @@ class DeskCtrlService:
         while (action := self._queue.get()) is not None:
             if self._closing.is_set():
                 break
+            background = action.kind == "refresh_batteries" and action.value is not None
+            before = self.state
             try:
                 self._execute(action)
                 # Leitura de fundo não apaga um aviso que o usuário ainda não teve tempo de ler.
-                background = action.kind == "refresh_batteries" and action.value is not None
                 if background and monotonic() - self._message_at < MESSAGE_S:
                     pass
                 elif action.kind != "capture_rgb_snapshot":
                     self._update(status_message="")
             except Exception as error:
                 self._update(status_message=str(error))
-            if not self._closing.is_set():
+            # Leitura de fundo sem novidade não redesenha nada: ela pode acontecer a cada segundo.
+            if not self._closing.is_set() and not (background and self.state == before):
                 self.on_state_changed()
 
     def _execute(self, action):
@@ -145,6 +147,8 @@ class DeskCtrlService:
                         self.on_state_changed()
                 if action == CHECK_CONNECTIONS:
                     self.batteries.check_connections()
+                elif silent:
+                    self.batteries.poll()
                 else:
                     self.batteries.refresh_on_demand()
             finally:
@@ -374,7 +378,7 @@ def main(argv=None):
             xenta = batteries.xenta_monitor.probe()
             print(json.dumps({
                 "mchose": asdict(mchose) if mchose else None,
-                "xenta": asdict(xenta) if xenta else None,
+                "xenta": [asdict(reading) for reading in xenta],
                 "aula": asdict(aula) if aula else None,
                 "bluetooth": [asdict(reading) for reading in bluetooth],
             }, indent=2))

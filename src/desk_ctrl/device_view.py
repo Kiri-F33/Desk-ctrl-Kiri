@@ -61,20 +61,8 @@ def glyph_for(device: Device) -> str:
 INTERVAL_PRESETS = (
     (30, "30 segundos"),
     (60, "1 minuto"),
-    (120, "2 minutos"),
     (300, "5 minutos"),
-    (600, "10 minutos"),
-    (900, "15 minutos"),
-    (1800, "30 minutos"),
-    (3600, "1 hora"),
 )
-
-
-def interval_label(seconds: int) -> str:
-    for value, label in INTERVAL_PRESETS:
-        if value == seconds:
-            return label
-    return f"{seconds} segundos"
 
 
 # (tipo gravado na config, texto da caixa); "" = Automático, o ícone de hoje.
@@ -97,6 +85,8 @@ def status_detail(status: DeviceStatus) -> str:
 
     Dormindo, a leitura já vem no estado (`dormindo · última leitura 64% …`).
     """
+    if status.device.level is None:
+        return "Conectado, sem informar a bateria"
     detail = detail_line(status)
     if status.asleep:
         return detail

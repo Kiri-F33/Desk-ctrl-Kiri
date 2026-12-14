@@ -590,4 +590,4 @@ def test_primeira_leitura_diz_procurando_e_depois_nenhum(qapp):
     panel.apply_state(AppState(finding_monitors=True, finding_batteries=True))
     assert {"Procurando monitores…", "Procurando baterias…"} <= texts()
     panel.apply_state(AppState())
-    assert {"Nenhum monitor com controle de brilho", "Nenhuma bateria detectada"} <= texts()
+    assert {"Nenhum monitor encontrado", "Nenhuma bateria detectada"} <= texts()

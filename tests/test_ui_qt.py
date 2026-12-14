@@ -182,7 +182,7 @@ class TestFlyout(unittest.TestCase):
         pills = self.flyout.findChildren(QFrame, "batteryPill")
         self.assertEqual(len(pills), 4)
         self.assertEqual([p.property("lowBattery") for p in pills], [True, False, False, False])
-        self.assertEqual([p.toolTip() for p in pills], [format_battery_label(r) for r in BATTERIES])
+        self.assertEqual([p.toolTip().splitlines()[0] for p in pills], [format_battery_label(r) for r in BATTERIES])
         self.assertEqual([[label.text() for label in p.findChildren(QLabel)] for p in pills],
                          [["V9 Pro", "20%"], ["X11", "20%"], ["Aula F75", "—"], ["GM2 pro", "100% ✓"]])
         for pill, reading in zip(pills, BATTERIES):
@@ -194,7 +194,8 @@ class TestFlyout(unittest.TestCase):
         self.assertEqual(ui_qt.short_battery_name(replace(BATTERIES[0], name="Periférico comprido")),
                          "Periférico…")
         self.flyout._refresh_btn.click()
-        self.service.submit.assert_called_once_with(MenuAction("refresh_batteries"))
+        self.assertEqual([c.args[0].kind for c in self.service.submit.call_args_list],
+                         ["refresh_batteries", "refresh_monitors"])
         self.assertEqual(len(self.flyout.findChildren(ui_qt.WheelSlider)), 3)  # 2 monitores e o de todos
         self.assertTrue(self.flyout.link.isEnabled())
 
@@ -562,7 +563,7 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(self.flyout._status.isHidden())
         labels = [label.text() for label in self.flyout.findChildren(QLabel)]
         self.assertIn("Nenhuma bateria detectada", labels)
-        self.assertIn("Nenhum monitor com controle de brilho", labels)
+        self.assertIn("Nenhum monitor encontrado", labels)
         self.flyout.apply_state(AppState(has_rgb_snapshot=True))
         self.assertTrue(modes[1].isEnabled())
 
@@ -629,7 +630,7 @@ class TestFlyout(unittest.TestCase):
         pill, = self.flyout._battery_pills
         self.assertTrue(pill.property("standby"))
         self.assertEqual(pill.findChild(QLabel, "batteryValue").text(), "82% zZ")
-        self.assertEqual(pill.toolTip(), "Aula F75: 82% (Standby)")
+        self.assertEqual(pill.toolTip().splitlines()[0], "Aula F75: 82% (Standby)")
         standby = replace(standby, percent=100)
         self.flyout.apply_state(replace(STATE, batteries=(BATTERIES[0], BATTERIES[1], standby, BATTERIES[3])))
         self.flyout.show()
@@ -671,7 +672,7 @@ class TestFlyout(unittest.TestCase):
         with patch.object(timer, "start", wraps=timer.start) as start:
             refresh.click()
             start.assert_called_once_with()
-        self.service.submit.assert_called_with(MenuAction("refresh_batteries"))
+        self.service.submit.assert_any_call(MenuAction("refresh_batteries"))
         self.wheel(self.flyout._sliders["lg"][0], 120)
         self.flyout.hide()
         self.assertFalse(any(t.isActive() for t in self.flyout.findChildren(QTimer)))
@@ -819,7 +820,7 @@ class TestFlyout(unittest.TestCase):
                             raise OSError("DDC write failed")
                         monitors = (replace(MONITORS[0], brightness=value), MONITORS[1])
 
-                batteries = Mock(refresh_on_demand=Mock(side_effect=refresh),
+                batteries = Mock(poll=Mock(side_effect=refresh),
                                  current_readings=Mock(return_value=()))
                 manager = Mock(list_monitors=Mock(side_effect=lambda: monitors),
                                set_monitor_brightness=Mock(side_effect=write))
@@ -898,7 +899,7 @@ with redirect_stdout(output):
         manager.return_value = Mock(
             mchose_reader=Mock(**{"read_battery.return_value": None}),
             aula_reader=Mock(**{"read_battery.return_value": None}),
-            xenta_monitor=Mock(**{"probe.return_value": None}),
+            xenta_monitor=Mock(**{"probe.return_value": []}),
             bt_reader=Mock(**{"list_connected.return_value": []}),
         )
         assert main(["--probe-batteries"]) == 0
