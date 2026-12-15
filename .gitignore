@@ -8,3 +8,8 @@ build/
 dist/
 *.tmp
 *.log
+# runs do Cérebro
+.fluxo/
+.fluxo-*/
+.claude/skills/
+.agents/
