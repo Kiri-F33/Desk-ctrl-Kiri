@@ -17,6 +17,7 @@ from pathlib import Path
 
 from desk_ctrl.battery import ICON_KINDS
 from desk_ctrl.identity import DATA_DIR_NAME, OLD_APP_NAME
+from desk_ctrl.motion_blocks import clean_motions
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -47,6 +48,8 @@ class Config:
     visual: str = DEFAULT_VISUAL  # aparência da interface: um de VISUALS
     follow_translucenttb: bool = True  # fundo do painel (só no Moderno) segue o TranslucentTB
     dualsense_battery: bool = False  # põe o controle no modo completo para ler a bateria sem fio
+    lite_mode: bool = False  # sem nenhuma animação
+    motions: dict[str, str] = field(default_factory=dict)  # bloco -> animação; ausente = padrão
     show_history: bool = True  # aba Histórico no painel; a gravação continua mesmo desligada
 
 
@@ -192,8 +195,9 @@ def from_dict(data: object) -> Config:
     cfg.aliases = _clean_aliases(data.get("aliases"))
     cfg.icons = _clean_icons(data.get("icons"))
     cfg.off_bar = _clean_ids(data.get("off_bar"))
+    cfg.motions = clean_motions(data.get("motions"))
     for f in fields(Config):
-        if f.name in ("aliases", "icons", "off_bar"):
+        if f.name in ("aliases", "icons", "off_bar", "motions"):
             continue
         value = data.get(f.name)
         default = getattr(cfg, f.name)

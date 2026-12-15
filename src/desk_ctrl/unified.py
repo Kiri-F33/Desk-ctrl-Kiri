@@ -32,7 +32,7 @@ from PySide6.QtGui import QAction, QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
-from desk_ctrl import autostart
+from desk_ctrl import autostart, motion
 from desk_ctrl.app import CHECK_CONNECTIONS, set_app_user_model_id
 from desk_ctrl.app_icon import app_icon
 from desk_ctrl.automation import Automation
@@ -147,6 +147,7 @@ class UnifiedApp(QObject):
         self._first_read_done = False
         self._attached: tuple[str, ...] = ()  # quem está ligado ao PC, respondendo ou não
         self._config = config_provider()
+        motion.configure(self._config.lite_mode, self._config.motions)
         self._bridge = _StateBridge(self)
         self._bridge.state_updated.connect(self.refresh_state, Qt.ConnectionType.QueuedConnection)
 
@@ -433,6 +434,7 @@ class UnifiedApp(QObject):
         if cfg is None:  # só as opções de monitor mudaram
             return
         self._config = cfg
+        motion.configure(cfg.lite_mode, cfg.motions)
         self.controller.set_visual(cfg.visual, persist=False)  # já gravado pela janela
         self.controller.reapply()
         self.controller.refresh_now()
@@ -482,9 +484,7 @@ class UnifiedApp(QObject):
         size = self.flyout.fitted_size()
         if self.flyout.isVisible():  # aberto, não encolhe: os botões sairiam de baixo do mouse
             size.setHeight(max(size.height(), self.flyout.height()))
-        target = QRect(compute_popup_position(area, size, anchor), size)
-        if target != self.flyout.geometry():
-            self.flyout.setGeometry(target)
+        self.flyout.place(QRect(compute_popup_position(area, size, anchor), size))
 
     def show_panel(self, anchor: QRect | None = None) -> None:
         was_visible = self.flyout.isVisible()

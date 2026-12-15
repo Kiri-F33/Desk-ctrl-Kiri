@@ -11,6 +11,8 @@ Um painel pequeno, ao lado do relógio do Windows 11, para o brilho dos monitore
 1. Baixe o `Desk-ctrl-Setup` na página de [Releases](https://github.com/Kiri-F33/desk-ctrl-V1/releases).
 2. Abra e siga as telas. Não pede administrador e instala só para o seu usuário.
 
+O instalador já traz tudo o que o programa usa: não é preciso ter Python nem baixar mais nada.
+
 O instalador ainda não tem assinatura digital. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**.
 
 Para remover, use **Configurações do Windows → Aplicativos → Aplicativos instalados**. Suas configurações só são apagadas se você confirmar.
@@ -39,8 +41,9 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 - Cor, efeito e brilho das luzes.
 
 **Aparência**
-- Tema claro, escuro ou igual ao do Windows.
+- Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
 - Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
+- Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Animações**. O **Modo lite** tira todas.
 
 ![Configurações](assets/preview-settings.png)
 

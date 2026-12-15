@@ -1,5 +1,6 @@
 """Compact Qt flyout for the Windows notification area."""
 
+from math import cos, pi, sin
 from time import monotonic, sleep
 import winreg
 
@@ -10,9 +11,11 @@ from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPat
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
-    QPushButton, QSizePolicy, QStackedWidget, QSlider, QVBoxLayout, QWidget,
+    QPushButton, QSizePolicy, QStackedWidget, QSlider, QStyle, QStyleOptionSlider,
+    QVBoxLayout, QWidget,
 )
 
+from . import motion
 from .backdrop import default_meter
 from .battery_common import BatteryReading, format_battery_label
 from .charge_badge import bolt_path, clip_around, draw_bolt
@@ -30,6 +33,7 @@ CARD_WIDTH = 300
 DEBOUNCE_MS = UPDATE_INTERVAL_MS
 OPEN_REFRESH_MS = 3500
 PILL_HEIGHT = 22
+SLIDER_INSET = 3  # folga nas pontas do trilho para a bolinha não ser cortada
 BATTERY_ROWS = 2  # linhas de bateria sempre reservadas no painel
 _SHOW_REQUEST = b"show\n"
 _QUIT_REQUEST = b"quit\n"
@@ -122,10 +126,12 @@ def build_stylesheet(dark: bool, glass=None) -> str:
         QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"] {{
             background-color: {active}; border-color: {active_border};
         }}
-        QSlider::groove:horizontal {{ height: 4px; border-radius: 2px; background: {groove}; }}
+        QSlider::groove:horizontal {{
+            height: 4px; margin: 0 {SLIDER_INSET}px; border-radius: 2px; background: {groove};
+        }}
         QSlider::sub-page:horizontal {{ background: {fill}; border-radius: 2px; }}
         QSlider::handle:horizontal {{
-            width: 12px; margin: -4px 0; background: {handle}; border-radius: 6px;
+            width: 16px; margin: -6px 0; background: transparent; border-radius: 8px;
         }}
         QMenu {{ background-color: {bg}; color: {text}; border: 1px solid {border}; padding: 4px; }}
         QMenu::item {{ padding: 5px 12px; }}
@@ -356,6 +362,33 @@ class _DeviceIcon(QWidget):
             painter.drawEllipse(QRectF(2, 2, 8, 8))
 
 
+def paint_charge(painter, fill, phase, style, dark):
+    """O verde de quem carrega, com a animação escolhida (`style`; outro valor fica parado)."""
+    painter.fillRect(fill, QColor(34, 197, 94, 46) if dark else QColor(22, 163, 74, 36))
+    light = 62 if dark else 100
+    if style == "sweep":
+        band = min(24.0, fill.width())
+        left = fill.left() + (fill.width() + band) * phase - band
+        sweep = QLinearGradient(left, 0, left + band, 0)
+        sweep.setColorAt(0, QColor(134, 239, 172, 0))
+        sweep.setColorAt(0.5, QColor(134, 239, 172, light))
+        sweep.setColorAt(1, QColor(134, 239, 172, 0))
+        painter.fillRect(fill, sweep)
+    elif style == "breathe":
+        strength = (1 - cos(2 * pi * phase)) / 2
+        painter.fillRect(fill, QColor(134, 239, 172, round(light * 0.8 * strength)))
+    elif style == "stripes":
+        step, height = 14.0, fill.height()
+        painter.save()
+        painter.setClipRect(fill, Qt.ClipOperation.IntersectClip)
+        painter.setPen(QPen(QColor(134, 239, 172, light // 2), 5))
+        x = fill.left() - height - 2 * step + 2 * step * phase  # dois passos por volta: sem emenda
+        while x < fill.right() + step:
+            painter.drawLine(QPointF(x, fill.bottom() + 2), QPointF(x + height, fill.top() - 2))
+            x += step
+        painter.restore()
+
+
 class BatteryPill(QFrame):
     """Um aparelho; o clique tira ele da barra de tarefas ou põe de volta."""
 
@@ -392,6 +425,8 @@ class BatteryPill(QFrame):
 
     def mousePressEvent(self, event):
         event.accept()  # sem aceitar, o soltar do botão não chega aqui
+        if event.button() == Qt.MouseButton.LeftButton:
+            motion.click(self, event.position())
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
@@ -419,17 +454,9 @@ class BatteryPill(QFrame):
             fill_width = self.width() * percent / 100
             if fill_width:
                 fill = QRectF(0, 0, fill_width, self.height())
-                band = min(24.0, fill_width)
-                left = (fill_width + band) * self._phase - band
-                sweep = QLinearGradient(left, 0, left + band, 0)
-                sweep.setColorAt(0, QColor(134, 239, 172, 0))
-                sweep.setColorAt(0.5, QColor(134, 239, 172, 62 if self.dark else 100))
-                sweep.setColorAt(1, QColor(134, 239, 172, 0))
                 painter.save()
                 painter.setClipPath(outline)
-                shade = QColor(34, 197, 94, 46) if self.dark else QColor(22, 163, 74, 36)
-                painter.fillRect(fill, shade)
-                painter.fillRect(fill, sweep)
+                paint_charge(painter, fill, self._phase, motion.style("charging"), self.dark)
                 painter.restore()
         edge = low if self.reading.low_battery else secondary if self.underMouse() else border
         painter.strokePath(outline, QPen(QColor(edge), 1))
@@ -440,15 +467,19 @@ class ColorBar(QWidget):
 
     picked = Signal(object)  # (r, g, b)
     WHITE = 0.08  # parte da barra que é branca
-    KNOB = 14
+    KNOB = 30  # espaço da bolinha nas pontas
 
     def __init__(self):
         super().__init__(accessibleName="Cor do gabinete", toolTip="Arraste para escolher a cor")
-        self.setFixedHeight(22)
+        self.setFixedHeight(32)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._place = None  # 0 a 1; None: o modo atual não usa cor
         self._dragging = False
         self._waiting = None
+        self._shown = None  # onde o botão está desenhado, indo para `_place`
+        self._swell = 0.0  # quanto ele está maior, pulsando
+        self._run = None
+        self._knob = motion.Knob(self, self._chase, hover=1.2, held=1.4)
         self._timer = QTimer(self, singleShot=True, interval=DEBOUNCE_MS)
         self._timer.timeout.connect(self._send)
 
@@ -463,18 +494,57 @@ class ColorBar(QWidget):
         if self._dragging or self._waiting is not None:
             return
         if rgb is None:
+            self._settle()
             self._place = None
         elif self._place is None or self.color_at(self._place) != tuple(rgb):
             color = QColor(*rgb)
             white = color.hsvSaturationF() < 0.3
             hue = max(0.0, color.hsvHueF())
+            before = self._place
             self._place = self.WHITE / 2 if white else self.WHITE + hue * (1 - self.WHITE)
+            self._move_from(before)
         self.update()
 
+    def _settle(self):
+        motion.halt(self._run)
+        self._run, self._shown, self._swell = None, None, 0.0
+        self.update()
+
+    def _move_from(self, before):
+        style = motion.style("lights")
+        start = before if self._shown is None else self._shown
+        self._settle()
+        if not style or not self.isVisible():
+            return
+
+        def swell(t):
+            self._swell = sin(pi * t)
+            self.update()
+
+        def travel(t):
+            self._shown = start + (self._place - start) * motion.smooth(t)
+            self.update()
+
+        if style == "pulse":
+            self._run = motion.animate(self, motion.GLIDE_MS, swell, self._settle)
+        elif start is not None:
+            self._run = motion.animate(self, motion.GLIDE_MS, travel, self._settle)
+
+    def _chase(self, dt):
+        if self._run is not None or self._shown is None or self._place is None:
+            return False
+        self._shown = motion.follow(self._shown, self._place, dt)
+        return self._shown is not None
+
     def _pick(self, event):
+        shown = self._shown if self._shown is not None else self._place
+        self._settle()
         span = max(1, self.width() - self.KNOB)
         self._place = max(0.0, min(1.0, (event.position().x() - self.KNOB / 2) / span))
         self._waiting = self.color_at(self._place)
+        if shown is not None and motion.style("knobs") == "soft":
+            self._shown = shown  # o desenho vai atrás, com um atraso pequeno
+            self._knob.kick()
         if not self._timer.isActive():  # a cor acompanha o arrasto sem encher a fila
             self._timer.start()
         self.update()
@@ -487,6 +557,7 @@ class ColorBar(QWidget):
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
+            self._knob.set_held(True)
             self._pick(event)
 
     def mouseMoveEvent(self, event):
@@ -496,8 +567,17 @@ class ColorBar(QWidget):
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._dragging = False
+            self._knob.set_held(False)
             self._timer.stop()
             self._send()
+
+    def enterEvent(self, event):
+        self._knob.set_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._knob.set_hover(False)
+        super().leaveEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -515,19 +595,111 @@ class ColorBar(QWidget):
         painter.setPen(QPen(QColor(128, 128, 128, 120), 1))  # o branco aparece no tema claro
         painter.drawRoundedRect(track, 4, 4)
         if self._place is not None:
-            x = half + self._place * (self.width() - self.KNOB)
-            painter.setPen(QPen(QColor("white"), 2))
-            painter.setBrush(QColor(*self.color_at(self._place)))
-            painter.drawEllipse(QPointF(x, self.height() / 2), half - 1, half - 1)
-            painter.setPen(QPen(QColor(0, 0, 0, 110), 1))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(QPointF(x, self.height() / 2), half, half)
+            place = self._place if self._shown is None else self._shown
+            x = half + place * (self.width() - self.KNOB)
+            radius = min(half, 9 * self._knob.scale + 3 * self._swell)  # inteira nas pontas
+            center = QPointF(x, self.height() / 2)
+            shape = motion.knob_shape(
+                center, radius, 4, right=True, start=track.left() + 4, end=track.right() - 4
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(colors)  # dos lados, a bolinha continua a linha de cor
+            painter.drawPath(shape)
+            painter.setBrush(QColor(*self.color_at(place)))
+            painter.drawEllipse(center, radius - 0.5, radius - 0.5)
 
 
 class WheelSlider(QSlider):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._wheel = WheelSteps()
+        self._shown = None  # valor desenhado enquanto desliza; `value()` já é o final
+        self._run = None
+        self._knob = motion.Knob(self, self._chase, hover=1.25, held=1.45)
+        self._drawn = self.value()  # o valor da última pintura
+        self.valueChanged.connect(self._changed)
+
+    def _changed(self, value):
+        start = self._shown if self._shown is not None else self._drawn
+        self.settle()
+        if motion.style("knobs") == "soft" and self.isVisible() and start != value:
+            self._shown = start  # o desenho vai atrás, com um atraso pequeno
+            self._knob.kick()
+
+    def _chase(self, dt):
+        if self._run is not None or self._shown is None:
+            return False
+        self._shown = motion.follow(self._shown, self.value(), dt)
+        return self._shown is not None
+
+    def settle(self, *_args):
+        if self._run is not None:
+            motion.halt(self._run)
+            self._run = self._shown = None
+            self.update()
+
+    def glide(self, value, start=None):
+        """Muda o valor sem avisar ninguém; na tela, o botão desliza até ele."""
+        if start is None:
+            if value == self.value():
+                return
+            start = self.value() if self._shown is None else self._shown
+        self.settle()
+        with QSignalBlocker(self):
+            self.setValue(value)
+        style, end = motion.style("sliders"), self.value()
+        if not style or not self.isVisible() or start == end:
+            return
+        ease = motion.spring if style == "spring" else motion.smooth
+
+        def step(t):
+            self._shown = max(self.minimum(), min(self.maximum(), start + (end - start) * ease(t)))
+            self.update()
+
+        step(0.0)
+        self._run = motion.animate(self, motion.GLIDE_MS + 80, step, self.settle)
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        if self._shown is not None:  # décimos: sem isto o botão anda aos trancos
+            option.minimum, option.maximum = self.minimum() * 10, self.maximum() * 10
+            option.sliderPosition = option.sliderValue = round(self._shown * 10)
+
+    def enterEvent(self, event):
+        self._knob.set_hover(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._knob.set_hover(False)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        self.settle()
+        self._knob.set_held(True)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._knob.set_held(False)
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)  # trilho e parte cheia; a bolinha do estilo é transparente
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        handle = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self
+        )
+        center = QRectF(handle).center()
+        self._drawn = self.value() if self._shown is None else self._shown
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        dark = getattr(self.window(), "_dark", True)
+        color = QColor("#E4E4E7" if dark else "#3F3F46")  # a cor da parte cheia: viram uma peça só
+        if not self.isEnabled():
+            color.setAlpha(110)
+        painter.setBrush(color)
+        painter.drawPath(motion.knob_shape(center, 7 * self._knob.scale, 2, start=SLIDER_INSET + 2))
 
     def wheelEvent(self, event):
         steps = self._wheel.add(event.angleDelta().y() or event.angleDelta().x())
@@ -552,7 +724,7 @@ class LevelRow(QWidget):
         self.slider.setRange(0, 100)
         self.slider.setSingleStep(5)
         self.slider.setPageStep(10)
-        self.slider.setFixedHeight(22)
+        self.slider.setFixedHeight(24)
         row.addWidget(self.slider, 1)
         self.percent = QLabel("100%")
         self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -562,9 +734,13 @@ class LevelRow(QWidget):
     def wheelEvent(self, event):
         self.slider.wheelEvent(event)
 
-    def show_value(self, value):
-        with QSignalBlocker(self.slider):
-            self.slider.setValue(value)
+    def show_value(self, value, glide=False):
+        if glide:
+            self.slider.glide(value)
+        else:
+            self.slider.settle()
+            with QSignalBlocker(self.slider):
+                self.slider.setValue(value)
         self.percent.setText(f"{self.slider.value()}%")
 
 
@@ -641,6 +817,11 @@ class DeskCtrlFlyout(QWidget):
         self._group = self._group_sdr = None  # controles do quadro "Todos os monitores"
         self._monitor_rows = []  # (quadro, rótulo do nome, nome)
         self._rgb_off = False
+        self._clicks = motion.ClickMotion(self)
+        self._ghost = None  # a foto que termina a saída do painel
+        self._home = None  # lugar do painel parado
+        self._drift = 0  # quanto ele está fora do lugar, entrando
+        self._arriving = None
 
         self._card = card = QFrame(objectName="card")
         outer = QVBoxLayout(self)
@@ -734,6 +915,7 @@ class DeskCtrlFlyout(QWidget):
         self._status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._status.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._status.hide()
+        self._clicks.watch(*self.findChildren(QPushButton))
         self.apply_state(AppState())
         self.apply_theme(self._dark)
 
@@ -761,6 +943,7 @@ class DeskCtrlFlyout(QWidget):
         (layout if layout is not None else self._body).addLayout(row)
 
     def _update_batteries(self, readings):
+        known = {pill.reading.key for pill in self._battery_pills}
         self._batteries = readings
         _clear_widgets(self._battery_grid)
         self._battery_pills.clear()
@@ -789,6 +972,9 @@ class DeskCtrlFlyout(QWidget):
             gap = self._battery_grid.spacing() if empty else 0
             self._battery_grid.setRowMinimumHeight(row, PILL_HEIGHT + gap)
         self._sync_charge_timer()
+        for pill in self._battery_pills:
+            if pill.reading.key not in known:
+                motion.enter(pill, motion.style("batteries"))
 
     def set_off_bar(self, keys):
         if self._off_bar != frozenset(keys):
@@ -797,7 +983,7 @@ class DeskCtrlFlyout(QWidget):
                 pill.set_off_bar(pill.reading.key in self._off_bar)
 
     def _sync_charge_timer(self):
-        if self.isVisible() and self._charging_pills:
+        if self.isVisible() and self._charging_pills and motion.style("charging"):
             if not self._charge_timer.isActive():
                 self._charge_timer.start()
         else:
@@ -814,6 +1000,8 @@ class DeskCtrlFlyout(QWidget):
         self._submit(MenuAction("refresh_monitors"))
 
     def _advance_charge(self):
+        if not motion.style("charging"):  # desligada nas Configurações com o painel aberto
+            self._charge_timer.stop()
         self._charge_phase = (self._charge_phase + self._charge_timer.interval() / 1500) % 1.0
         for pill in self._charging_pills:
             pill.set_charge_phase(self._charge_phase)
@@ -830,6 +1018,12 @@ class DeskCtrlFlyout(QWidget):
         return glass
 
     def apply_theme(self, dark):
+        if dark == self._dark:
+            self._paint_theme(dark)
+        else:
+            motion.swap(self._card, motion.style("theme"), lambda: self._paint_theme(dark))
+
+    def _paint_theme(self, dark):
         self._dark = dark
         self._glass = self._update_glass() if self._opening or self.isVisible() else None
         self._theme_btn.setText("☀\ufe0e" if dark else "☾")
@@ -905,7 +1099,26 @@ class DeskCtrlFlyout(QWidget):
         block.show()
 
     def _show_page(self):
-        self._monitor_pages.setCurrentIndex(int(self.link.isChecked() and self._group is not None))
+        page = int(self.link.isChecked() and self._group is not None)
+        if page != self._monitor_pages.currentIndex() and motion.style("monitors") == "merge":
+            motion.merge(
+                self._monitor_pages,
+                lambda: self._monitor_pages.setCurrentIndex(page),
+                lambda: [
+                    w
+                    for w in self._monitor_pages.widget(0).findChildren(Block)
+                    if w.parentWidget() is self._monitor_pages.widget(0)
+                ],
+                joining=bool(page),
+                goal=lambda: self._group,
+            )
+        elif page != self._monitor_pages.currentIndex():
+            motion.swap(
+                self._monitor_pages,
+                motion.style("monitors"),
+                lambda: self._monitor_pages.setCurrentIndex(page),
+                forward=bool(page),
+            )
 
     def _sdr_row(self, block, device, name):
         row = LevelRow("SDR", f"Brilho SDR de {name}")
@@ -915,13 +1128,17 @@ class DeskCtrlFlyout(QWidget):
         block.rows.addWidget(row)
         return row
 
-    def _set_brightness_display(self, device, value):
+    def _set_brightness_display(self, device, value, glide=False):
         slider, percent = self._sliders[device]
-        with QSignalBlocker(slider):
-            slider.setValue(value)
+        if glide:
+            slider.glide(value)
+        else:
+            slider.settle()
+            with QSignalBlocker(slider):
+                slider.setValue(value)
         percent.setText(f"{slider.value()}%")
         if self._group is not None and device == next(iter(self._sliders)):
-            self._group.show_value(value)
+            self._group.show_value(value, glide)
 
     def _show_linked_brightness(self, value):
         for device in self._sliders:
@@ -941,7 +1158,8 @@ class DeskCtrlFlyout(QWidget):
             first_slider, _ = next(iter(self._sliders.values()))
             target = first_slider.value()
             differs = any(slider.value() != target for slider, _ in self._sliders.values())
-            self._show_linked_brightness(target)
+            for device in self._sliders:
+                self._set_brightness_display(device, target, glide=True)
             had_pending_action = bool(self._pending)
             self._pending = {k: a for k, a in self._pending.items() if a.kind == "set_sdr"}
             if differs or had_pending_action:
@@ -966,10 +1184,10 @@ class DeskCtrlFlyout(QWidget):
         self._pending.update({("set_sdr", d): MenuAction("set_sdr", value, d) for d in devices})
         self._start_sending()
 
-    def _show_sdr(self, device, value):
-        self._sdr_rows[device].show_value(value)
+    def _show_sdr(self, device, value, glide=False):
+        self._sdr_rows[device].show_value(value, glide)
         if self._group_sdr is not None and device == next(iter(self._sdr_rows)):
-            self._group_sdr.show_value(value)
+            self._group_sdr.show_value(value, glide)
 
     def _queue_level(self, action):
         """O primeiro valor sai na hora; os seguintes, um por intervalo; o último sempre sai."""
@@ -1015,9 +1233,10 @@ class DeskCtrlFlyout(QWidget):
             if self.link.isChecked() and len({m.brightness for m in state.monitors}) > 1:
                 self._set_link_visual(False)
             for monitor in state.monitors:
-                self._set_brightness_display(monitor.device_name, monitor.brightness)
+                self._set_brightness_display(monitor.device_name, monitor.brightness, glide=True)
                 if monitor.sdr is not None:
-                    self._show_sdr(monitor.device_name, monitor.sdr)
+                    self._show_sdr(monitor.device_name, monitor.sdr, glide=True)
+        self._sync_charge_timer()
         busy = state.refreshing_batteries
         _set_style_property(self._refresh_btn, "busy", busy)
         self._refresh_btn.setText("…" if busy else "↻")
@@ -1043,7 +1262,10 @@ class DeskCtrlFlyout(QWidget):
         for level, button in self._rgb_brightness_buttons.items():
             _set_style_property(button, "selected", level == state.rgb_brightness)
         # Propagate nested layout hints before sizing the popup, even while hidden.
+        # Os quadros dos monitores também: sem isto, a primeira abertura nascia baixa e crescia depois.
+        self._monitor_pages.updateGeometry()
         self._rgb_section.layout().activate()
+        self._body.invalidate()
         self._body.activate()
         self.layout().invalidate()
         self._status.setText(state.status_message)
@@ -1078,15 +1300,105 @@ class DeskCtrlFlyout(QWidget):
         """Mostra sem tomar o foco e mantém a barra em auto-ocultar levantada."""
         self._keeper.remember_foreground()
         self._close_reason = None
+        if self._ghost is not None:
+            self._ghost.clear()
         if self.glass_finder is not None or self._glass is not None:
             # Antes de aparecer: depois, a captura da tela pegaria o próprio painel.
             self._behind = self._meter(self.screen(), self.geometry()) if self._meter else None
             self._opening = True
             self.apply_theme(self._dark)
             self._opening = False
+        style = motion.style("panel")
+        if style in ("slide", "fade"):
+            self._arrive(style)
         self.show()
         self._keeper.opened(int(self.winId()))
         self._input_timer.start()
+        self._greet(style)
+
+    def place(self, target):
+        """Lugar e tamanho do painel; entrando, ele continua a caminho deste lugar."""
+        self._home = QRect(target)
+        target = target.translated(0, self._drift)
+        if target != self.geometry():
+            self.setGeometry(target)
+
+    def _away(self):
+        """Para que lado fica a barra de tarefas: é de lá que o painel vem e para lá que vai."""
+        home = self._home if self._home is not None else self.geometry()
+        return -1 if home.center().y() < self.screen().geometry().center().y() else 1
+
+    def _arrive(self, style):
+        self._arrived()
+        if self._home is None:
+            self._home = self.geometry()
+        distance = 26 * self._away() if style == "slide" else 0
+
+        def step(t):
+            eased = motion.smooth(t)
+            self.setWindowOpacity(min(1.0, eased * 1.1))
+            self._drift = round(distance * (1 - eased))
+            self.place(self._home)
+
+        step(0.0)
+        self._arriving = motion.animate(self, motion.ENTER_MS, step, self._arrived)
+
+    def _arrived(self):
+        """No lugar e opaco, tenha a entrada terminado ou sido interrompida."""
+        run, self._arriving = self._arriving, None
+        if run is not None:
+            motion.halt(run)
+            self._drift = 0
+            self.setWindowOpacity(1.0)
+            self.place(self._home)
+
+    def _greet(self, style):
+        """O que entra dentro do painel que acabou de abrir."""
+        if not self.isVisible():
+            return
+        if style == "cascade":
+            # Cada parte inteira, e não os quadros dentro dela: a parte cortaria o que passa da borda.
+            parts = [self._monitor_pages, self._rgb_section, *self._battery_pills]
+            parts += [
+                w
+                for w in self._card.findChildren(
+                    QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly
+                )
+                if w.objectName() in ("section", "iconBtn", "linkBtn")
+            ]
+            parts = [w for w in parts if w.isVisible()]
+            tops = {w: w.y() // 24 for w in parts}
+            order = sorted(set(tops.values()))
+            for part in parts:
+                motion.enter(
+                    part,
+                    "fade" if isinstance(part, QPushButton) else "up",
+                    order.index(tops[part]) * motion.STAGGER_MS * 2,
+                )
+        else:
+            for index, pill in enumerate(self._battery_pills):
+                motion.enter(pill, motion.style("batteries"), index * motion.STAGGER_MS)
+        if motion.style("sliders") == "fill":
+            for slider in self.findChildren(WheelSlider):
+                if slider.isVisible():
+                    slider.glide(slider.value(), start=slider.minimum())
+
+    def hide(self):
+        style = motion.style("panel")
+        if style and self.isVisible():
+            if self._ghost is None:
+                self._ghost = motion.Ghost(self)
+            self._ghost.leave(
+                self._photo(), self.geometry(), 20 * self._away() if style == "slide" else 0
+            )
+        super().hide()
+
+    def _photo(self):
+        """O painel como está na tela: só assim o vidro vem junto."""
+        if QApplication.platformName() != "windows" or self._arriving is not None:
+            return self.grab()
+        corner = self.geometry().topLeft() - self.screen().geometry().topLeft()
+        return self.screen().grabWindow(0, corner.x(), corner.y(), self.width(), self.height())
 
     def close_panel(self):
         """Fecha a pedido do usuário e devolve o primeiro plano a quem o tinha."""
@@ -1120,6 +1432,7 @@ class DeskCtrlFlyout(QWidget):
         self._sync_charge_timer()
 
     def hideEvent(self, event):
+        self._arrived()
         self._open_refresh_timer.stop()
         self._charge_timer.stop()
         self._input_timer.stop()

@@ -18,5 +18,5 @@ APP_USER_MODEL_ID = f"{APP_NAME}.Tray"
 TASKBAR_WINDOW_TITLE = f"{APP_NAME}Taskbar"
 
 FOREIGN_APP_NAMES = ("BatteryHub",)
-APP_VERSION = "0.1.4"  # a mesma do pyproject.toml
+APP_VERSION = "0.1.5"  # a mesma do pyproject.toml
 RELEASES_URL = "https://github.com/Kiri-F33/desk-ctrl-V1/releases"

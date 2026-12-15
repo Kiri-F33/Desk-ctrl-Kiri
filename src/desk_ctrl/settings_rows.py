@@ -9,6 +9,7 @@ from dataclasses import replace
 from PySide6.QtCore import (
     QEasingCurve,
     QObject,
+    QRect,
     QRectF,
     QSignalBlocker,
     QSize,
@@ -40,6 +41,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from desk_ctrl import motion
 from desk_ctrl.config import INTERVAL_MAX_S, INTERVAL_MIN_S, clean_alias
 from desk_ctrl.device_view import INTERVAL_PRESETS
 from desk_ctrl.display_settings import (
@@ -178,8 +180,6 @@ class Switch(QCheckBox):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._place = 1.0 if checked else 0.0  # botão: 0 à esquerda, 1 à direita
         self._move = QVariantAnimation(self)
-        self._move.setDuration(SWITCH_MS)
-        self._move.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._move.valueChanged.connect(self._moved)
         self.toggled.connect(self._slide)
 
@@ -189,9 +189,14 @@ class Switch(QCheckBox):
 
     def _slide(self, on: bool) -> None:
         self._move.stop()
-        if not self.isVisible():
-            self._place = float(on)
+        style = motion.style("switches")
+        if not style or not self.isVisible():
+            self._moved(float(on))
             return
+        bouncy = style == "spring"
+        self._move.setDuration(SWITCH_MS * 2 if bouncy else SWITCH_MS)
+        curve = QEasingCurve.Type.OutBack if bouncy else QEasingCurve.Type.OutCubic
+        self._move.setEasingCurve(curve)
         self._move.setStartValue(self._place)
         self._move.setEndValue(float(on))
         self._move.start()
@@ -280,6 +285,39 @@ class Row(Card):
         self.setObjectName("row")
 
 
+class _FoldLayout(QVBoxLayout):
+    """Coluna que pode pedir só uma parte da altura; o resto fica cortado, e não espremido."""
+
+    part = 1.0
+
+    def set_part(self, part: float) -> None:
+        self.part = part
+        self.invalidate()
+        self.parentWidget().updateGeometry()
+
+    def _cut(self, size: QSize) -> QSize:
+        return size if self.part >= 1 else QSize(size.width(), round(size.height() * self.part))
+
+    def sizeHint(self) -> QSize:
+        return self._cut(super().sizeHint())
+
+    def minimumSize(self) -> QSize:
+        return self._cut(super().minimumSize())
+
+    def heightForWidth(self, width: int) -> int:
+        return round(super().heightForWidth(width) * self.part)
+
+    def minimumHeightForWidth(self, width: int) -> int:
+        return round(super().minimumHeightForWidth(width) * self.part)
+
+    def setGeometry(self, rect) -> None:
+        if self.part < 1:
+            full = super().heightForWidth(rect.width()) if self.hasHeightForWidth() else -1
+            height = max(full, super().sizeHint().height())
+            rect = QRect(rect.topLeft(), QSize(rect.width(), height))
+        super().setGeometry(rect)
+
+
 class Expander(QFrame):
     """Cartão que guarda as opções que dependem dele.
 
@@ -305,7 +343,8 @@ class Expander(QFrame):
         self.header.setObjectName("expandHeader")
         self.title, self.hint = self.header.title, self.header.hint
         self.body = QWidget()
-        self._rows = QVBoxLayout(self.body)
+        self._rows = _FoldLayout(self.body)
+        self._fold: QVariantAnimation | None = None
         self._rows.setContentsMargins(0, 0, 0, 0)
         self._rows.setSpacing(0)
         outer.addWidget(self.header)
@@ -318,9 +357,40 @@ class Expander(QFrame):
             self.header.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _show_body(self, on: bool) -> None:
-        self.body.setVisible(on)
         if self.arrow is not None:
             self.arrow.setText("\ue70e" if on else "\ue70d")
+        style = motion.style("groups") if self.isVisible() else ""
+        if style == "unfold":
+            self._unfold(on)
+            return
+        self._stop_fold()
+        self.body.setVisible(on)
+        if on:
+            motion.enter(self.body, style)
+
+    def _stop_fold(self) -> None:
+        motion.halt(self._fold)
+        self._fold = None
+        if self._rows.part != 1.0:
+            self._rows.set_part(1.0)
+
+    def _unfold(self, on: bool) -> None:
+        start = self._rows.part if self._fold is not None else float(not on)
+        motion.halt(self._fold)
+        self._rows.set_part(start)
+        self.body.show()
+
+        def done() -> None:
+            if not on:
+                self.body.hide()
+            self._stop_fold()
+
+        self._fold = motion.animate(
+            self,
+            motion.ENTER_MS,
+            lambda t: self._rows.set_part(start + (float(on) - start) * motion.smooth(t)),
+            done,
+        )
 
     def mouseReleaseEvent(self, event) -> None:
         if self.arrow is not None and self.header.geometry().contains(event.position().toPoint()):
@@ -425,7 +495,8 @@ class Page(QScrollArea):
     def wheelEvent(self, event) -> None:
         """Roda comum: desliza até o ponto, um passo por quadro da tela, em vez de pular."""
         turn = event.angleDelta().y()
-        if not turn or event.hasPixelDelta() or event.modifiers():
+        still = not motion.enabled()  # modo lite: pula direto
+        if not turn or still or event.hasPixelDelta() or event.modifiers():
             super().wheelEvent(event)
             return
         bar = self.verticalScrollBar()
@@ -503,8 +574,14 @@ class ItemList(QWidget):
         layout.addLayout(self._items)
         self.add_button = QPushButton(f"+  {add_text}")
         self.add_button.setMinimumHeight(CONTROL_HEIGHT)
-        self.add_button.clicked.connect(lambda: self.add(new()))
+        self.add_button.clicked.connect(lambda: self._add_new(new()))
         layout.addWidget(self.add_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def _add_new(self, item) -> None:
+        self.add(item)
+        box = self._boxes[-1]
+        box.show()
+        motion.enter(box, "up" if motion.style("groups") else "")
 
     def add(self, item) -> QWidget:
         row = self._make(item)

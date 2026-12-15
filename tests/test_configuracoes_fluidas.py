@@ -6,12 +6,18 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from desk_ctrl import motion
 from desk_ctrl.settings_rows import SCROLL_LINE_PX, Page, Switch
 
 
 @pytest.fixture(scope="module")
 def qapp():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def animacoes_ligadas(monkeypatch, _sem_animacoes):
+    monkeypatch.setattr(motion, "allowed", True)
 
 
 def turn(page, angle):

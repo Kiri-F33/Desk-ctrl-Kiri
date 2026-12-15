@@ -508,7 +508,7 @@ class TestFlyout(unittest.TestCase):
     def test_rgb_controls_and_status(self):
         bar = self.flyout.color_bar
         bar.resize(254, 22)
-        for x, rgb in ((2, (255, 255, 255)), (27, (255, 0, 0))):
+        for x, rgb in ((2, (255, 255, 255)), (34, (255, 0, 0))):  # 22 px de bolinha nas pontas
             QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(x, 11))
             color = self.service.submit.call_args.args[0].value
             self.assertLess(max(abs(a - b) for a, b in zip(color, rgb)), 20)
@@ -601,6 +601,8 @@ class TestFlyout(unittest.TestCase):
                 self.assertLessEqual(max(b.width() for b in segments) - min(b.width() for b in segments), 1)
 
     def test_charge_timer_running_only_when_visible_and_charging(self):
+        ui_qt.motion.allowed = True  # o conftest desliga; e aqui só a carga importa
+        ui_qt.motion.configure(False, {"panel": "none", "batteries": "none"})
         timer = self.flyout._charge_timer
         self.assertEqual(timer.interval(), 33)
         self.assertFalse(timer.isSingleShot())

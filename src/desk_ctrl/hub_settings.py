@@ -10,11 +10,10 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 
-from PySide6.QtCore import QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
-    QGuiApplication,
     QKeyEvent,
     QKeySequence,
     QPalette,
@@ -39,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desk_ctrl import aura_service, autostart
+from desk_ctrl import aura_service, autostart, motion
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -49,6 +48,7 @@ from desk_ctrl.config import (
     clean_alias,
     save_config,
 )
+from desk_ctrl.dark_window import DarkDress
 from desk_ctrl.device_view import (
     ICON_CHOICES,
     status_detail,
@@ -64,6 +64,8 @@ from desk_ctrl.display_settings import (
 from desk_ctrl.identity import APP_NAME, APP_VERSION, RELEASES_URL
 from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.monitors_ddcci import MonitorInfo
+from desk_ctrl.motion_blocks import BLOCKS, choices_for, clean_motions, default_for
+from desk_ctrl.motion_demo import MotionDemo
 from desk_ctrl.settings_rows import (
     CONTROL_HEIGHT,
     KIND_LABELS,
@@ -110,13 +112,9 @@ SPEED_CHOICES = (
     ("very_slow", "Muito lento"),
 )
 APPLY_DELAY_MS = 350
-DARK = {
+DARK = {  # a janela é sempre escura, seja qual for o tema do app
     "page": "#202020", "card": "#2B2B2B", "selected": "#3D3D3D", "hover": "#2D2D2D",
     "line": "#1D1D1D", "hint": "#A6A6A6", "error": "#FF99A4",
-}  # fmt: skip
-LIGHT = {
-    "page": "#F3F3F3", "card": "#FBFBFB", "selected": "#E2E2E2", "hover": "#EAEAEA",
-    "line": "#E5E5E5", "hint": "#5F5F5F", "error": "#C42B1C",
 }  # fmt: skip
 
 
@@ -174,6 +172,7 @@ class HubSettingsWindow(QWidget):
             for m in self._monitors
         ]
         self._guard = WheelGuard(self)
+        self._clicks = motion.ClickMotion(self)
         self._apply_timer = QTimer(self)
         self._apply_timer.setSingleShot(True)
         self._apply_timer.setInterval(APPLY_DELAY_MS)
@@ -187,6 +186,7 @@ class HubSettingsWindow(QWidget):
         self._glyphs: list[str] = []
         for name, glyph, page in (
             ("Geral", "\ue713", self._general_page(autostart_enabled)),
+            ("Animações", "\ue768", self._motion_page()),
             ("Monitores", "\ue7f4", self._monitors_page()),
             ("Brilho automático", "\ue706", self._automatic_page()),
             ("Baterias", "\ue83f", self._battery_page()),
@@ -197,7 +197,7 @@ class HubSettingsWindow(QWidget):
             self.pages[name] = self.stack.addWidget(page)
             self._glyphs.append(glyph)
             self.nav.addItem(QListWidgetItem(name))
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.currentRowChanged.connect(self._show_page)
         self.nav.setCurrentRow(0)
 
         self.error_label = named(QLabel(), "error")
@@ -212,18 +212,19 @@ class HubSettingsWindow(QWidget):
         root.setSpacing(0)
         root.addWidget(self.nav)
         root.addLayout(right, 1)
-        QGuiApplication.styleHints().colorSchemeChanged.connect(self._restyle)
+        DarkDress(self, follow_system=self._base.theme == "system")
         self._restyle()
         self.set_devices(devices)
         self._wire()
         self.setMinimumSize(760, 480)
         self.resize(1000, 700)
 
-    def _restyle(self, *_args) -> None:
-        palette = QGuiApplication.palette()
+    def _restyle(self) -> None:
+        palette = self.palette()  # a escura, posta por `DarkDress`
         text = palette.color(QPalette.ColorRole.WindowText)
-        c = DARK if text.lightness() > 128 else LIGHT
+        c = DARK
         accent = palette.color(QPalette.ColorRole.Accent).name()
+        faded = palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText).name()
         self.setStyleSheet(
             f"QWidget#hubSettings, QWidget#pageHost {{ background: {c['page']}; }}"
             f"QScrollArea, QStackedWidget {{ background: {c['page']}; border: none; }}"
@@ -252,13 +253,25 @@ class HubSettingsWindow(QWidget):
             "QLabel#cardTitle { font-size: 14px; }"
             "QLabel#monitorTitle { font-size: 15px; font-weight: 600; }"
             f"QLabel#cardHint {{ font-size: 12px; color: {c['hint']}; }}"
+            f"QLabel#cardHint:disabled {{ color: {faded}; }}"
             f"QLabel#error {{ color: {c['error']}; padding: 10px 24px; }}"
         )
-        paint_title_bar(self, QColor(c["page"]), text)
+        self._title_bar()
         for index, glyph in enumerate(self._glyphs):
             self.nav.item(index).setIcon(glyph_icon(glyph, text))
         if self.order is not None:
             self.order.set_icon(glyph_icon("\ue7f4", text))
+
+    def _title_bar(self) -> None:
+        text = self.palette().color(QPalette.ColorRole.WindowText)
+        paint_title_bar(self, QColor(DARK["page"]), text)
+
+    def event(self, event) -> bool:
+        # Trocando o tema do app, o Qt repinta a barra de título com ele, depois destes avisos: a
+        # janela refaz a dela na volta seguinte do laço, para continuar escura.
+        if event.type() in (QEvent.Type.ThemeChange, QEvent.Type.ApplicationPaletteChange):
+            QTimer.singleShot(0, self, self._title_bar)
+        return super().event(event)
 
     def _wire(self) -> None:
         """Toda mudança em qualquer campo agenda a gravação. Pode ser chamado de novo."""
@@ -280,6 +293,16 @@ class HubSettingsWindow(QWidget):
                     widget.installEventFilter(self._guard)
                 if not widget.property(LIVE):
                     getattr(widget, signal).connect(self.touch)
+
+        self._clicks.watch(*self.findChildren(QPushButton))
+
+    def _show_page(self, index: int) -> None:
+        motion.swap(
+            self.stack,
+            motion.style("pages"),
+            lambda: self.stack.setCurrentIndex(index),
+            forward=index > self.stack.currentIndex(),
+        )
 
     def touch(self, *_args) -> None:
         self._apply_timer.start()
@@ -313,6 +336,33 @@ class HubSettingsWindow(QWidget):
         button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
         page.card(f"{APP_NAME} {APP_VERSION}", "Veja se há uma versão nova na página.", button)
         return page
+
+    def _motion_page(self) -> Page:
+        page = Page("Animações")
+        self.lite = Switch(self._config.lite_mode)
+        page.card("Modo lite", "Tira todas as animações. Suas escolhas ficam guardadas.", self.lite)
+        self.motions: dict[str, QComboBox] = {}
+        self._motion_cards: list[Card] = []
+        section = ""
+        for key, block in BLOCKS.items():
+            if block.section != section:
+                section = block.section
+                page.section(section)
+            current = self._config.motions.get(key, default_for(key))
+            box = self.motions[key] = combo(choices_for(key), current)
+            box.setMinimumWidth(190)
+            box.setAccessibleName(block.title)
+            demo = MotionDemo(key, current)
+            box.currentIndexChanged.connect(lambda _i, b=box, d=demo: d.show_style(b.currentData()))
+            card = page.card(block.title, block.hint, MonitorRow._side_by_side(demo, box))
+            self._motion_cards.append(card)
+        self.lite.toggled.connect(self._sync_lite)
+        self._sync_lite(self.lite.isChecked())
+        return page
+
+    def _sync_lite(self, lite: bool) -> None:
+        for card in self._motion_cards:
+            card.setEnabled(not lite)
 
     def _battery_page(self) -> Page:
         c = self._config
@@ -683,6 +733,8 @@ class HubSettingsWindow(QWidget):
             show_asleep=self.asleep.isChecked(),
             dualsense_battery=self.dualsense.isChecked(),
             follow_translucenttb=self.follow_glass.isChecked(),
+            lite_mode=self.lite.isChecked(),
+            motions=clean_motions({k: b.currentData() for k, b in self.motions.items()}),
             aliases=aliases,
             icons=icons,
         )

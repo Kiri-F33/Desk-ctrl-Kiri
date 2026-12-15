@@ -18,3 +18,12 @@ def _appdata_isolado(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         *(p for p in existing.split(os.pathsep) if p and p != src_dir),
     ]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(parts))
+
+
+@pytest.fixture(autouse=True)
+def _sem_animacoes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Os testes cobram o resultado na hora; os de animação ligam de volta."""
+    from desk_ctrl import motion
+
+    monkeypatch.setattr(motion, "allowed", False)
+    motion.configure(False, {})

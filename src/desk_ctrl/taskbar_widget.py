@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -18,6 +18,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QMenu, QWidget
 
+from desk_ctrl import motion
 from desk_ctrl.charge_badge import bolt_path, clip_around, draw_bolt
 from desk_ctrl.device_view import ICON_FONTS, glyph_for
 from desk_ctrl.identity import TASKBAR_WINDOW_TITLE
@@ -51,6 +52,7 @@ MAX_ITEMS = MAX_DEVICES
 HEIGHT = 32
 PADDING = 8
 POLL_MS = 500
+HOVER_MS = 120
 
 TEXT_ON_DARK = QColor("#ffffff")
 TEXT_ON_LIGHT = QColor("#1a1a1a")
@@ -63,6 +65,7 @@ class Item:
     text: str
     color: QColor
     charging: bool = False  # raio no canto do ícone
+    key: str = field(default="", compare=False)  # id do aparelho
 
 
 def build_items(
@@ -85,7 +88,7 @@ def build_items(
         else:
             color = base
         charging = device.charging and not status.asleep
-        items.append(Item(glyph_for(device), f"{device.level}%", color, charging))
+        items.append(Item(glyph_for(device), f"{device.level}%", color, charging, device.id))
     return items
 
 
@@ -132,7 +135,11 @@ class TaskbarWidget(QWidget):
         self._items: list[Item] = []
         self._slots: list[tuple[int, int]] = []  # (x do glifo, x do texto) de cada item
         self._menu: QMenu | None = None
-        self._hover = False
+        self._glow = 0.0  # fundo de quando o mouse está em cima, de 0 a 1
+        self._glow_run = None
+        self._old_texts: dict[str, str] = {}  # o que mudou agora: id -> texto de antes ("": novo)
+        self._change = 1.0
+        self._change_run = None
         self._visual = visual
         self._load_fonts()
 
@@ -178,7 +185,9 @@ class TaskbarWidget(QWidget):
 
     def _rebuild(self) -> None:
         m = metrics_for(self._visual)
+        before = {item.key: item.text for item in self._items}
         self._items = build_items(self._statuses, self._threshold, self._light, self._visual)
+        self._animate_changes(before)
         glyph_metrics = QFontMetrics(self._glyph_font)
         text_metrics = QFontMetrics(self._text_font)
         x = PADDING
@@ -191,6 +200,46 @@ class TaskbarWidget(QWidget):
         width = max(x - m.widget_item_gap + PADDING, 1) if self._items else 1
         self.setFixedSize(width, HEIGHT)
         self._repaint()
+
+    def _animate_changes(self, before: dict[str, str]) -> None:
+        changed = {i.key: before.get(i.key, "") for i in self._items if before.get(i.key) != i.text}
+        if not changed:
+            return
+        motion.halt(self._change_run)
+        self._changed()
+        if motion.style("widget") and self._placed is not None:
+            self._old_texts, self._change = changed, 0.0
+
+            def step(t: float) -> None:
+                self._change = t
+                self._repaint()
+
+            def done() -> None:
+                self._changed()
+                self._repaint()
+
+            self._change_run = motion.animate(self, motion.GLIDE_MS, step, done)
+
+    def _changed(self) -> None:
+        self._change_run, self._change, self._old_texts = None, 1.0, {}
+
+    def _set_hover(self, on: bool) -> None:
+        motion.halt(self._glow_run)
+        self._glow_run = None
+        start, end = self._glow, float(on)
+        if not motion.style("widget") or self._placed is None:
+            self._glow = end
+            self._repaint()
+            return
+
+        def step(t: float) -> None:
+            self._glow = start + (end - start) * t
+            self._repaint()
+
+        def done() -> None:
+            self._glow_run = None
+
+        self._glow_run = motion.animate(self, HOVER_MS, step, done)
 
     # -- posição e visibilidade --
 
@@ -261,6 +310,10 @@ class TaskbarWidget(QWidget):
 
     def _hide(self) -> None:
         self._placed = None
+        for run in (self._change_run, self._glow_run):
+            motion.halt(run)
+        self._changed()
+        self._glow, self._glow_run = 0.0, None
         if self.isVisible():
             self.hide()
 
@@ -273,15 +326,20 @@ class TaskbarWidget(QWidget):
         # Alfa 1 (não 0): janela totalmente transparente deixaria o clique passar para a barra.
         painter.fillRect(self.rect(), QColor(0, 0, 0, 1))
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        if self._hover and metrics_for(self._visual).modern:
+        if self._glow and metrics_for(self._visual).modern:
             # Moderno: o fundo suave dos botões da barra do Windows 11 ao passar o mouse.
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             tint = QColor(TEXT_ON_LIGHT if self._light else TEXT_ON_DARK)
-            tint.setAlpha(24)
+            tint.setAlpha(round(24 * self._glow))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(tint)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(0, 3, 0, -3), 4, 4)
+        shown = motion.smooth(self._change)
+        rolling = motion.style("widget") == "roll"
+        morphing = motion.style("widget") == "morph"
         for item, (glyph_x, text_x) in zip(self._items, self._slots, strict=True):
+            old = self._old_texts.get(item.key)  # None: este não mudou
+            painter.setOpacity(shown if old == "" else 1.0)
             painter.setPen(item.color)
             painter.setFont(self._glyph_font)
             painter.save()
@@ -297,20 +355,27 @@ class TaskbarWidget(QWidget):
             if item.charging:
                 draw_bolt(painter, bolt, dark=not self._light)
             painter.setFont(self._text_font)
-            painter.drawText(
-                QRect(text_x, 0, self.width() - text_x, HEIGHT),
-                Qt.AlignmentFlag.AlignVCenter,
-                item.text,
-            )
+            place = QRect(text_x, 0, self.width() - text_x, HEIGHT)
+            if old and morphing:
+                painter.setOpacity(1.0)
+                motion.paint_morph(painter, text_x, QRectF(place), old, item.text, self._change)
+                continue
+            if old is not None:
+                travel = HEIGHT / 2 if rolling else 0
+                if old:
+                    painter.setOpacity(1 - shown)
+                    above = place.translated(0, round(-travel * shown))
+                    painter.drawText(above, Qt.AlignmentFlag.AlignVCenter, old)
+                painter.setOpacity(shown)
+                place.translate(0, round(travel * (1 - shown)))
+            painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, item.text)
 
     def enterEvent(self, event) -> None:
-        self._hover = True
-        self._repaint()
+        self._set_hover(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        self._hover = False
-        self._repaint()
+        self._set_hover(False)
         super().leaveEvent(event)
 
     def wheelEvent(self, event: QWheelEvent) -> None:

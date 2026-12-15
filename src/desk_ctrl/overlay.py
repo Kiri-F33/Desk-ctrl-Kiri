@@ -6,6 +6,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
+from desk_ctrl import motion
+
 SHOW_MS = 1500
 BOTTOM_GAP = 60
 
@@ -38,7 +40,9 @@ class LevelOverlay(QWidget):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(SHOW_MS)
-        self._timer.timeout.connect(self.hide)
+        self._timer.timeout.connect(self._leave)
+        self._run = None
+        self._leaving = False
 
     def set_style(self, sheet: str) -> None:
         self.setStyleSheet(
@@ -52,6 +56,45 @@ class LevelOverlay(QWidget):
         self.bar.setValue(max(0, min(100, value)))
         self.adjustSize()
         area = QGuiApplication.primaryScreen().availableGeometry()
-        self.move(area.center().x() - self.width() // 2, area.bottom() - self.height() - BOTTOM_GAP)
+        x = area.center().x() - self.width() // 2
+        y = area.bottom() - self.height() - BOTTOM_GAP
+        entering = not self.isVisible()
+        if self._leaving:
+            self._stop()
+            self.setWindowOpacity(1.0)
+        if entering and (style := motion.style("overlay")):
+            self._travel(x, y, style, 0.0, 1.0)
+        elif self._run is None:  # durante a entrada, só o valor muda
+            self.setWindowOpacity(1.0)
+            self.move(x, y)
         self.show()
         self._timer.start()
+
+    def _stop(self) -> None:
+        motion.halt(self._run)
+        self._run, self._leaving = None, False
+
+    def _travel(self, x: int, y: int, style: str, start: float, end: float) -> None:
+        """Entra (0 a 1) ou sai (1 a 0); em "Subir", vindo de baixo."""
+
+        def step(t: float) -> None:
+            shown = start + (end - start) * motion.smooth(t)
+            self.setWindowOpacity(shown)
+            self.move(x, y + (round(22 * (1 - shown)) if style == "up" else 0))
+
+        step(0.0)
+        self._leaving = end == 0.0
+        self._run = motion.animate(
+            self, motion.ENTER_MS, step, self.hide if self._leaving else self._stop
+        )
+
+    def _leave(self) -> None:
+        self._stop()
+        if self.isVisible() and (style := motion.style("overlay")):
+            self._travel(self.x(), self.y(), style, 1.0, 0.0)
+        else:
+            self.hide()
+
+    def hideEvent(self, event) -> None:
+        self._stop()
+        super().hideEvent(event)
