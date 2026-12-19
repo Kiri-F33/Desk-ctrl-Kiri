@@ -8,7 +8,7 @@ Um painel pequeno, ao lado do relógio do Windows 11, para o brilho dos monitore
 
 ## Instalar
 
-1. Baixe o `Desk-ctrl-Setup` na página de [Releases](https://github.com/Kiri-F33/desk-ctrl-V1/releases).
+1. Baixe o `Desk-ctrl-Setup` na página de [Releases](https://github.com/Kiri-F33/Desk-ctrl-Kiri/releases).
 2. Abra e siga as telas. Não pede administrador e instala só para o seu usuário.
 
 O instalador já traz tudo o que o programa usa: não é preciso ter Python nem baixar mais nada.
