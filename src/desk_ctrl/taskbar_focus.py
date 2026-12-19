@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import inspect
+import logging
 import sys
 import weakref
 from collections.abc import Callable
@@ -20,6 +21,8 @@ from collections.abc import Callable
 from PySide6.QtGui import QCursor, QGuiApplication
 
 from desk_ctrl.taskbar import TASKBAR_CLASS, Rect
+
+log = logging.getLogger(__name__)
 
 POLL_MS = 40
 SECONDARY_TASKBAR_CLASS = "Shell_SecondaryTrayWnd"
@@ -296,7 +299,7 @@ class Win32Focus(NullFocus):
         try:
             target(int(hwnd or 0))
         except Exception:  # nada pode escapar de um callback do Windows
-            pass
+            log.warning("Aviso de foco do Windows falhou", exc_info=True)
 
 
 def default_focus() -> NullFocus:

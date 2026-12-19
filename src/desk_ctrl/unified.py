@@ -32,7 +32,7 @@ from PySide6.QtGui import QAction, QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
-from desk_ctrl import autostart, motion
+from desk_ctrl import autostart, error_log, motion
 from desk_ctrl.app import CHECK_CONNECTIONS, set_app_user_model_id
 from desk_ctrl.app_icon import app_icon
 from desk_ctrl.automation import Automation
@@ -585,6 +585,7 @@ def run_unified() -> int:
     try:
         set_app_user_model_id(APP_USER_MODEL_ID)
         migrate_old_name_data()
+        error_log.setup()  # depois da migração: a pasta de dados já é a definitiva
         with suppress(OSError):  # registro recusado: o app abre do mesmo jeito
             autostart.migrate_old_name()
         if getattr(sys, "frozen", False):
@@ -623,5 +624,9 @@ def run_unified() -> int:
             return app.exec()
         finally:
             host.shutdown()
+    except Exception:
+        error_log.log.critical("O app fechou por um erro", exc_info=True)
+        raise
     finally:
+        error_log.shutdown()
         instance.release()

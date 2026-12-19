@@ -1,5 +1,6 @@
 """Run the tray or a read-only diagnostic."""
 
+import logging
 import argparse
 import ctypes as ct
 from ctypes import wintypes as w
@@ -18,6 +19,8 @@ from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_PRESETS, RgbController
 from .tray import AppState, MenuAction
 from .identity import APP_NAME
 from .win32_common import bind
+
+log = logging.getLogger(__name__)
 
 
 APP_USER_MODEL_ID = "DeskCtrl.Tray"
@@ -131,6 +134,7 @@ class DeskCtrlService:
                 elif action.kind != "capture_rgb_snapshot":
                     self._update(status_message="")
             except Exception as error:
+                log.warning("Ação %s falhou", action.kind, exc_info=True)
                 self._update(status_message=str(error))
             # Leitura de fundo sem novidade não redesenha nada: ela pode acontecer a cada segundo.
             if not self._closing.is_set() and not (background and self.state == before):

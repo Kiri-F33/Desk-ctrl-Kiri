@@ -14,6 +14,7 @@ seguro), e só então o menor e o maior de cada canal.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -21,6 +22,8 @@ from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QGuiApplication, QImage, QScreen
 
 from desk_ctrl.material import MeasuredBackdrop, Rgb, backdrop_from_blocks
+
+log = logging.getLogger(__name__)
 
 BLOCK_DIPS = 24  # lado do bloco medido, em pixels lógicos (o desfoque real é mais largo)
 BLUR_BLOCKS = 1  # raio, em blocos, da média com os vizinhos que imita o borrão do vidro
@@ -98,6 +101,7 @@ def grab_backdrop(screen: QScreen, rect: QRect) -> MeasuredBackdrop | None:
             return None
         return measure_image(pixmap.toImage(), pixmap.devicePixelRatio())
     except Exception:  # a medição nunca pode impedir o painel de abrir
+        log.warning("Medição do fundo do painel falhou", exc_info=True)
         return None
 
 
