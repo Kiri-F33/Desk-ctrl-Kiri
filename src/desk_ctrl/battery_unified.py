@@ -14,6 +14,7 @@ Regras que este módulo garante:
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 from collections import deque
@@ -34,6 +35,8 @@ from desk_ctrl.battery_common import BatteryManager, BatteryReading
 from desk_ctrl.battery_dualsense import SOURCE as CONTROLLER_SOURCE
 from desk_ctrl.hid_battery import SONIX, VIA_DONGLE, read_hid_devices
 from desk_ctrl.win32_hid import hid_attached
+
+log = logging.getLogger(__name__)
 
 AK820_SOURCE = "ak820"
 AK820_MIN_GAP_S = 10.0  # o painel aberto pede leitura a cada poucos segundos; o teclado não precisa
@@ -292,6 +295,7 @@ class Ak820Source:
         try:
             devices = self._reader()
         except Exception:  # falha do HID: o teclado fica como dormindo, nada mais é afetado
+            log.warning("Leitura do AK820 falhou", exc_info=True)
             devices = []
         device = next((d for d in devices if d.id.startswith("sonix:")), None)
         charging = False

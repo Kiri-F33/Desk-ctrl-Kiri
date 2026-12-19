@@ -45,6 +45,7 @@ from desk_ctrl.config import (
     THRESHOLD_MIN,
     VISUALS,
     Config,
+    app_dir,
     clean_alias,
     save_config,
 )
@@ -61,6 +62,7 @@ from desk_ctrl.display_settings import (
     save_display_settings,
     settings_from_dict,
 )
+from desk_ctrl.error_log import LOG_NAME
 from desk_ctrl.identity import APP_NAME, APP_VERSION, RELEASES_URL
 from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.monitors_ddcci import MonitorInfo
@@ -620,6 +622,16 @@ class HubSettingsWindow(QWidget):
         self.reset_button.clicked.connect(self._reset)
         page.card(
             "Gerar relatório", "Texto com os monitores e as opções deles.", self.report_button
+        )
+        logs_button = QPushButton("Abrir")
+        logs_button.setMinimumSize(110, CONTROL_HEIGHT)
+        logs_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir())))
+        )
+        page.card(
+            "Registro de erros",
+            f"Pasta com o {LOG_NAME}, para anexar ao pedir ajuda.",
+            logs_button,
         )
         page.card(
             "Redefinir opções de monitor",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -9,6 +10,8 @@ from datetime import datetime
 from desk_ctrl.battery import Device, read_all
 from desk_ctrl.config import Config
 from desk_ctrl.monitor import DeviceStatus, Monitor
+
+log = logging.getLogger(__name__)
 
 UpdateCallback = Callable[[list[DeviceStatus]], None]
 ErrorCallback = Callable[[str], None]
@@ -79,6 +82,7 @@ class ReadLoop:
             statuses = self._visible()
             self._known = self._monitor.statuses()
         except Exception as exc:  # a thread não pode morrer por uma leitura ruim
+            log.warning("Leitura das baterias falhou", exc_info=True)
             # Sem leitura nova, o que estava "ao vivo" vira dormindo (última leitura conhecida).
             # O on_update vem antes: ele troca a mensagem do painel, e o erro tem de ficar por cima.
             changed = self._monitor.mark_all_asleep(self._clock())
