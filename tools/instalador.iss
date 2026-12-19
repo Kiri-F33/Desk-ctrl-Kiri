@@ -4,7 +4,7 @@
   #error Rode tools/build_exe.py
 #endif
 #define Nome "Desk-ctrl"
-#define Pagina "https://github.com/Kiri-F33/desk-ctrl-V1"
+#define Pagina "https://github.com/Kiri-F33/Desk-ctrl-Kiri"
 
 [Setup]
 AppId={{6E0B7C52-3C0B-4E0C-9A57-2F0C7B1D8E41}

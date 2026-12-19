@@ -234,7 +234,10 @@ def test_leitura_do_ak820_vira_bateria_do_painel():
 def test_ak820_que_some_fica_como_standby_com_o_ultimo_valor():
     saidas = [[ak_device(61)], []]
     relogio = [100.0]
-    ak = bu.Ak820Source(lambda: saidas.pop(0), min_gap_s=0, clock=lambda: relogio[0])
+    # `present` fixo: sem ele o teste consulta o USB de verdade e só passa com o receptor ligado.
+    ak = bu.Ak820Source(
+        lambda: saidas.pop(0), min_gap_s=0, clock=lambda: relogio[0], present=lambda: True
+    )
     ak.read_now()
     relogio[0] += 30
     ak.read_now()
