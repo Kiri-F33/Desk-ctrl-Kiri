@@ -1,6 +1,6 @@
 # Avisos de terceiros
 
-O Desk-ctrl é distribuído sob a [GNU GPL v3](LICENSE). Ele inclui ou deriva do trabalho abaixo.
+O Desk-ctrl é distribuído sob a [licença MIT](LICENSE). Ele inclui ou deriva do trabalho abaixo.
 
 ## desk-ctrl, de Patrick (patrickfgod)
 
@@ -62,8 +62,8 @@ SOFTWARE.
 
 ## BatteryHub
 
-O widget da barra de tarefas, os alertas e os apelidos vêm de uma reescrita em Python do
-BatteryHub, distribuído sob a GNU GPL v3 (o mesmo texto de [LICENSE](LICENSE)).
+O widget da barra de tarefas, os alertas e os apelidos vêm de uma reescrita em Python do BatteryHub,
+do mesmo autor do Desk-ctrl (Kiri-F33), que o licencia aqui sob a [licença MIT](LICENSE).
 
 ## OpenRGB
 
