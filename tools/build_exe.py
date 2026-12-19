@@ -79,7 +79,7 @@ def version_file(path: Path) -> Path:
         "FileVersion": APP_VERSION,
         "ProductVersion": APP_VERSION,
         "OriginalFilename": f"{APP_NAME}.exe",
-        "LegalCopyright": "GPL-3.0",
+        "LegalCopyright": "MIT License",
     }
     table = ", ".join(f"StringStruct({k!r}, {v!r})" for k, v in strings.items())
     path.parent.mkdir(parents=True, exist_ok=True)

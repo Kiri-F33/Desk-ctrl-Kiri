@@ -110,4 +110,4 @@ Para pedir suporte a um aparelho, abra uma issue com o modelo, o VID/PID (aparec
 
 ## Licença e créditos
 
-[GNU GPL v3](LICENSE). O projeto parte do [desk-ctrl](https://github.com/patrickfgod/desk-ctrl), de Patrick, e traz ideias do [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) e do BatteryHub. O [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) é um programa à parte: o Desk-ctrl só lê a configuração dele. Os avisos completos estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). O projeto parte do [desk-ctrl](https://github.com/patrickfgod/desk-ctrl), de Patrick, e traz ideias do [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) e do BatteryHub. O [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) é um programa à parte: o Desk-ctrl só lê a configuração dele. Os avisos completos estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
