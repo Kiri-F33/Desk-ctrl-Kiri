@@ -45,6 +45,9 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 - Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
 - Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Animações**. O **Modo lite** tira todas.
 
+**Janelas**
+- Mova e redimensione qualquer janela segurando Alt e arrastando, sem mirar na borda, e encaixe nas bordas da tela. Quem faz isso é o [AltSnap](https://github.com/RamonUnch/AltSnap), que já vem com o Desk-ctrl: ligue em **Configurações → Janelas** e escolha a tecla e o que cada botão do mouse faz.
+
 **Versão nova**
 - O app consulta o GitHub uma vez por dia e avisa quando sai uma versão nova; nada é baixado sozinho. Para desligar: **Configurações → Geral → Avisar quando sair uma versão nova**.
 
@@ -113,4 +116,4 @@ Para pedir suporte a um aparelho, abra uma issue com o modelo, o VID/PID (aparec
 
 ## Licença e créditos
 
-[MIT](LICENSE). O projeto parte do [desk-ctrl](https://github.com/patrickfgod/desk-ctrl), de Patrick, e traz ideias do [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) e do BatteryHub. O [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) é um programa à parte: o Desk-ctrl só lê a configuração dele. Os avisos completos estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). O projeto parte do [desk-ctrl](https://github.com/patrickfgod/desk-ctrl), de Patrick, e traz ideias do [Twinkle Tray](https://github.com/xanderfrangos/twinkle-tray) e do BatteryHub. O [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) é um programa à parte: o Desk-ctrl só lê a configuração dele. O [AltSnap](https://github.com/RamonUnch/AltSnap) também é um programa à parte, de outro autor e sob a GNU GPL v3: o pacote oficial vem junto, sem alterações. Os avisos completos estão em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
