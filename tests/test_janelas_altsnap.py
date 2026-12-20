@@ -54,11 +54,20 @@ def test_a_opcao_vem_desligada():
 def test_abrir_a_pagina_deixa_o_altsnap_pronto_com_os_padroes(qapp, chamadas):
     window = _window()
     assert altsnap.up_to_date()
-    assert window.altsnap_options["LMB"].currentData() == "Move"
-    assert window.altsnap_options["Aero"].isChecked() is True
+    assert window.altsnap_options["Input.LMB"].currentData() == "Move"
+    assert window.altsnap_options["General.Aero"].isChecked() is True
     assert window.altsnap_switch.isChecked() is False and window.error_label.isHidden()
     window.altsnap_switch.setChecked(True)
     assert window.current_config(Config()).altsnap_enabled is True
+
+
+def test_a_pagina_tem_um_controle_para_cada_opcao_com_o_valor_de_fabrica(qapp, chamadas):
+    window = _window()
+    assert set(window.altsnap_options) == {opt.id for opt in altsnap.OPTIONS}
+    for opt in altsnap.OPTIONS:
+        assert window._altsnap_value(opt) == opt.default, opt.id
+    assert chamadas == [] and not window._altsnap_pending  # só abrir não grava nada
+    assert list(window.altsnap_groups) == [title for title, _, _ in altsnap.GROUPS]
 
 
 def test_pacote_ausente_aparece_na_janela_e_trava_as_opcoes(qapp, chamadas, monkeypatch):
@@ -69,32 +78,61 @@ def test_pacote_ausente_aparece_na_janela_e_trava_as_opcoes(qapp, chamadas, monk
     window = _window()
     window.apply_now()
     assert "não está com o app" in window.error_label.text()
-    assert not window.altsnap_options["LMB"].isEnabled()
+    assert not window.altsnap_options["Input.LMB"].isEnabled()
 
 
 def test_a_pagina_mostra_o_que_esta_no_arquivo_do_altsnap(qapp, chamadas):
     altsnap.install(_zip())
     altsnap.write_option("Input", "RMB", "Close")
     altsnap.write_option("General", "Aero", "0")
-    altsnap.write_option("Input", "MMB", "StackList2")  # escolhido na janela do AltSnap
+    altsnap.write_option("Input", "MMB", "Shrt3")  # só existe na janela do AltSnap
+    altsnap.write_option("Input", "Hotkeys", "70 71")
+    altsnap.write_option("Advanced", "SnapGap", "-4")
+    altsnap.write_option("Blacklist", "Scroll", "*|Photoshop")
     window = _window()
-    assert window.altsnap_options["RMB"].currentData() == "Close"
-    assert window.altsnap_options["LMB"].currentData() == "Move"
-    assert window.altsnap_options["Aero"].isChecked() is False
-    assert window.altsnap_options["MMB"].currentText() == "Personalizado (StackList2)"
-    assert chamadas == []  # só abrir a página não grava nem recarrega
+    assert window.altsnap_options["Input.RMB"].currentData() == "Close"
+    assert window.altsnap_options["General.Aero"].isChecked() is False
+    assert window.altsnap_options["Input.MMB"].currentText() == "Personalizado (Shrt3)"
+    assert window.altsnap_options["Input.Hotkeys"].currentText() == "70 71"
+    assert window.altsnap_options["Advanced.SnapGap"].value() == -4
+    assert window.altsnap_options["Blacklist.Scroll"].text() == "*|Photoshop"
+    assert window._altsnap_value(altsnap.option("Input", "MMB")) == "Shrt3"  # e não se perde
+    assert window._altsnap_value(altsnap.option("Input", "Hotkeys")) == "70 71"
+    assert chamadas == []
 
 
-def test_mudar_uma_opcao_grava_no_arquivo_e_recarrega(qapp, chamadas):
+def test_mudar_opcoes_grava_no_arquivo_e_recarrega_uma_vez(qapp, chamadas):
     altsnap.install(_zip())
     window = _window()
-    box = window.altsnap_options["Scroll"]
-    box.setCurrentIndex(box.findData("Volume"))
-    window.altsnap_options["Aero"].setChecked(False)
+    wheel = window.altsnap_options["Input.Scroll"]
+    wheel.setCurrentIndex(wheel.findData("Volume"))
+    window.altsnap_options["General.Aero"].setChecked(False)
+    window.altsnap_options["Advanced.SnapGap"].setValue(-1)
+    keys = window.altsnap_options["Input.Hotkeys"]
+    keys.setCurrentIndex(keys.findData("5B 5C"))
+    window.altsnap_options["Input.ModKey"].setEditText("a2 a3")
+    box = window.altsnap_options["Blacklist.Scroll"]
+    box.setText("*|Photoshop ")
+    box.textEdited.emit(box.text())
+    assert chamadas == []  # espera juntar as mudanças
+    window._flush_altsnap()
     assert altsnap.read_option("Input", "Scroll") == "Volume"
     assert altsnap.read_option("General", "Aero") == "0"
-    assert chamadas == ["reload", "reload"]
+    assert altsnap.read_option("Advanced", "SnapGap") == "-1"
+    assert altsnap.read_option("Input", "Hotkeys") == "5B 5C"
+    assert altsnap.read_option("Input", "ModKey") == "a2 a3"
+    assert altsnap.read_option("Blacklist", "Scroll") == "*|Photoshop"
+    assert altsnap.read_option("Input", "LMB") == "Move"  # o que não mudou fica como estava
+    assert chamadas == ["reload"]
     assert not window._apply_timer.isActive()  # nada disto vai para o config.json
+
+
+def test_fechar_a_janela_grava_o_que_estava_na_espera(qapp, chamadas):
+    altsnap.install(_zip())
+    window = _window()
+    window.altsnap_options["General.AutoFocus"].setChecked(True)
+    window.close()
+    assert altsnap.read_option("General", "AutoFocus") == "1" and chamadas == ["reload"]
 
 
 def test_abrir_as_opcoes_do_altsnap_fechado_explica(qapp, chamadas):
