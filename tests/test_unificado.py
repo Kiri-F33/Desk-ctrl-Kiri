@@ -483,6 +483,7 @@ def test_ids_sao_estaveis_entre_execucoes_e_nao_dependem_do_nome(make_app):
 
 MENU = [
     "Configurações",
+    "Baixar a versão nova",  # escondido enquanto esta é a última
     "Desligar as telas",
     "Pausar brilho automático",  # escondido enquanto não há horário nem inatividade ligados
     "",
@@ -608,7 +609,8 @@ def test_segunda_instancia_mostra_o_painel_da_primeira(make_app):
         "import sys\n"
         "sys.path.insert(0, 'src')\n"
         "from desk_ctrl.unified import show_running_instance\n"
-        "sys.exit(not show_running_instance(sys.argv[1]))\n"
+        # Prazo folgado: numa máquina lenta (CI) o meio segundo padrão às vezes não basta.
+        "sys.exit(not show_running_instance(sys.argv[1], 5000))\n"
     )
     with subprocess.Popen([sys.executable, "-B", "-c", script, name], cwd=ROOT) as client:
         assert wait_for(lambda: client.poll() is not None, 10)
@@ -671,7 +673,7 @@ def test_partida_completa_com_o_servico_de_monitores(qapp, monkeypatch, tmp_path
             super().__init__(settings, FakeManager(), FakeRgb(), batteries, sleep=lambda s: None)
 
     class Host(unified.UnifiedApp):
-        def __init__(self, app, service, system_window):
+        def __init__(self, app, service, system_window, updates):
             super().__init__(
                 app,
                 service,

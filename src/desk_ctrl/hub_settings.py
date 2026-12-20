@@ -158,8 +158,10 @@ class HubSettingsWindow(QWidget):
         save: Callable[[Config], None] = save_config,
         save_display: Callable[[DisplaySettings], None] = save_display_settings,
         reload: Callable[[], Config | None] | None = None,
+        latest_version: Callable[[], str | None] = lambda: None,
     ) -> None:
         super().__init__()
+        self._latest_version = latest_version
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -333,10 +335,23 @@ class HubSettingsWindow(QWidget):
         )
         card.setVisible(bool(settings_paths()))  # sem o TranslucentTB, não faria diferença
         page.section("Sobre")
-        button = QPushButton("Abrir no GitHub")
+        newer = self._latest_version()
+        button = QPushButton(f"Baixar a {newer}" if newer else "Abrir no GitHub")
         button.setMinimumHeight(CONTROL_HEIGHT)
         button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
-        page.card(f"{APP_NAME} {APP_VERSION}", "Veja se há uma versão nova na página.", button)
+        self.about_card = page.card(
+            f"{APP_NAME} {APP_VERSION}",
+            f"A versão {newer} está disponível."
+            if newer
+            else "Veja se há uma versão nova na página.",
+            button,
+        )
+        self.check_updates = Switch(self._config.check_updates)
+        page.card(
+            "Avisar quando sair uma versão nova",
+            "Consulta o GitHub uma vez por dia. Nada é baixado sozinho.",
+            self.check_updates,
+        )
         return page
 
     def _motion_page(self) -> Page:
@@ -745,6 +760,7 @@ class HubSettingsWindow(QWidget):
             show_asleep=self.asleep.isChecked(),
             dualsense_battery=self.dualsense.isChecked(),
             follow_translucenttb=self.follow_glass.isChecked(),
+            check_updates=self.check_updates.isChecked(),
             lite_mode=self.lite.isChecked(),
             motions=clean_motions({k: b.currentData() for k, b in self.motions.items()}),
             aliases=aliases,

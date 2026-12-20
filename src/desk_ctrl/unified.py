@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -25,10 +26,11 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QTranslator,
+    QUrl,
     Signal,
     Slot,
 )
-from PySide6.QtGui import QAction, QCursor
+from PySide6.QtGui import QAction, QCursor, QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
@@ -65,7 +67,7 @@ from desk_ctrl.display_settings import (
 )
 from desk_ctrl.glass import panel_glass
 from desk_ctrl.hub_settings import HubSettingsOpener
-from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME
+from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME, RELEASES_URL
 from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.overlay import LevelOverlay
 from desk_ctrl.single_instance import SingleInstance
@@ -84,11 +86,14 @@ from desk_ctrl.ui_qt import (
     detect_windows_dark_theme,
     notify_existing_instance,
 )
+from desk_ctrl.update_check import UpdateCheck
 from desk_ctrl.win_events import SystemWindow, TrayWheel, cursor_over
 
 REOPEN_GUARD_S = 0.25  # o clique que fecha o popup não pode reabri-lo
 CONNECTIONS_MS = 5000  # de quanto em quanto tempo se nota quem foi ligado ou desligado
 OPEN_REFRESH_GAP_S = 3.0
+UPDATE_FIRST_CHECK_MS = 30_000  # depois de abrir: não disputa a partida com os aparelhos
+UPDATE_RECHECK_MS = 6 * 3600 * 1000  # app aberto por dias: vê de novo se já passou um dia
 CLICK_BOX = 24  # lado do retângulo em volta do cursor, quando o Windows não diz onde o ícone está
 
 
@@ -110,6 +115,8 @@ def show_running_instance(server_name: str = INSTANCE_SERVER_NAME, timeout_ms: i
 class UnifiedApp(QObject):
     """Liga serviço, bandeja, widget, painel, configurações e instância única."""
 
+    _update_checked = Signal()  # a consulta da versão nova terminou (vem de outra thread)
+
     def __init__(
         self,
         app: QApplication,
@@ -128,8 +135,10 @@ class UnifiedApp(QObject):
         display_saver: Callable[[DisplaySettings], None] = save_display_settings,
         system_window: SystemWindow | None = None,
         queries=None,
+        updates: UpdateCheck | None = None,
     ) -> None:
         super().__init__()
+        self.updates = updates  # None: o app nunca consulta a internet (testes)
         self.app = app
         self.service = service
         self._config_provider = config_provider
@@ -205,6 +214,7 @@ class UnifiedApp(QObject):
             detect=lambda device: service.submit(MenuAction("detect_capabilities", None, device)),
             devices=self._known_devices,
             reload=config_reload,
+            latest_version=self._known_update,
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
         self.controller.settings_requested.connect(self.open_settings)
@@ -218,6 +228,10 @@ class UnifiedApp(QObject):
         self._connections.timeout.connect(
             lambda: service.submit(CHECK_CONNECTIONS)
         )
+        self._update_timer = QTimer(self, interval=UPDATE_RECHECK_MS)
+        self._update_timer.timeout.connect(self._check_update)
+        self._update_checked.connect(self._show_update, Qt.ConnectionType.QueuedConnection)
+        self._show_update(notify=False)  # o que a última abertura já sabia
 
         scheme_changed = getattr(app.styleHints(), "colorSchemeChanged", None)
         if scheme_changed is not None:
@@ -287,8 +301,48 @@ class UnifiedApp(QObject):
         self.pause_action.setCheckable(True)
         self.pause_action.toggled.connect(self.automation.set_schedule_paused)
         self.pause_action.toggled.connect(self.automation.set_idle_paused)
-        menu.insertActions(quit_action, [self.screens_off_action, self.pause_action])
+        self.update_action = QAction("Baixar a versão nova", menu)
+        self.update_action.setVisible(False)
+        self.update_action.triggered.connect(
+            lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL))
+        )
+        menu.insertActions(
+            quit_action, [self.update_action, self.screens_off_action, self.pause_action]
+        )
         menu.insertSeparator(quit_action)
+
+    # -- versão nova --
+
+    def _known_update(self) -> str | None:
+        if self.updates is None or not self._config.check_updates:
+            return None
+        return self.updates.available()
+
+    def _check_update(self) -> None:
+        """Consulta fora da interface; a resposta volta por `_update_checked`."""
+        updates = self.updates
+        if updates is None or not self._config.check_updates or not updates.due():
+            return
+
+        def run() -> None:
+            updates.check()
+            with suppress(RuntimeError):  # o app fechou no meio da consulta
+                self._update_checked.emit()
+
+        threading.Thread(target=run, name="desk-ctrl-versao", daemon=True).start()
+
+    @Slot()
+    def _show_update(self, notify: bool = True) -> None:
+        version = self._known_update()
+        self.update_action.setVisible(version is not None)
+        if version is None:
+            return
+        self.update_action.setText(f"Baixar a versão {version}")
+        if notify and self.updates is not None and self.updates.should_notify():
+            self.controller.show_message(
+                f"{APP_NAME} {version} disponível",
+                "Clique com o botão direito no widget e escolha Baixar a versão nova.",
+            )
 
     # -- tema --
 
@@ -440,6 +494,8 @@ class UnifiedApp(QObject):
         self.controller.refresh_now()
         self._arm_poll()
         self.refresh_state()  # apelidos e ícones novos, também no painel
+        self._show_update(notify=False)  # o aviso foi ligado ou desligado
+        self._check_update()
 
     # -- painel: abrir, fechar, posicionar --
 
@@ -539,6 +595,8 @@ class UnifiedApp(QObject):
         self._wheel.set_enabled(self.display.scroll_enabled)
         self._arm_poll()
         self._connections.start()
+        self._update_timer.start()
+        QTimer.singleShot(UPDATE_FIRST_CHECK_MS, self, self._check_update)
 
     def shutdown(self) -> None:
         """Encerra serviço, leitores e laço da bandeja. Pode ser chamado mais de uma vez."""
@@ -547,6 +605,7 @@ class UnifiedApp(QObject):
         self._closed = True
         self._poll.stop()
         self._connections.stop()
+        self._update_timer.stop()
         self._wheel.set_enabled(False)
         self.automation.stop()
         self.overlay.hide()
@@ -618,7 +677,7 @@ def run_unified() -> int:
         host: UnifiedApp | None = None
         initial = load_display_settings()
         service = DisplayService(lambda: host.display if host else initial, batteries=batteries)
-        host = UnifiedApp(app, service, system_window=SystemWindow())
+        host = UnifiedApp(app, service, system_window=SystemWindow(), updates=UpdateCheck())
         try:
             host.start()
             return app.exec()
