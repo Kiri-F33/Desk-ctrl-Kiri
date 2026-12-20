@@ -51,6 +51,7 @@ class Config:
     lite_mode: bool = False  # sem nenhuma animação
     motions: dict[str, str] = field(default_factory=dict)  # bloco -> animação; ausente = padrão
     show_history: bool = True  # aba Histórico no painel; a gravação continua mesmo desligada
+    check_updates: bool = True  # pergunta ao GitHub, uma vez por dia, se há versão nova
 
 
 def app_dir() -> Path:
