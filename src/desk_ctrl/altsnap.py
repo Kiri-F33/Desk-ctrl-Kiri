@@ -20,9 +20,9 @@ import sys
 import time
 import uuid
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from desk_ctrl.altsnap_options import GROUPS, MAIN, OPTIONS, Option
 from desk_ctrl.config import app_dir
 
 VERSION = "1.68"
@@ -287,7 +287,7 @@ class Manager:
 
 def read_option(section: str, key: str, default: str = "", path: Path | None = None) -> str:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    buffer = ctypes.create_unicode_buffer(1024)
+    buffer = ctypes.create_unicode_buffer(32768)  # as listas de zonas são longas
     kernel32.GetPrivateProfileStringW(
         section, key, default, buffer, len(buffer), str(path or ini_path())
     )
@@ -303,89 +303,13 @@ def write_option(section: str, key: str, value: str, path: Path | None = None) -
     kernel32.WritePrivateProfileStringW(None, None, None, str(path))  # descarrega o cache
 
 
-@dataclass(frozen=True)
-class Option:
-    section: str
-    key: str
-    title: str
-    hint: str
-    choices: tuple[tuple[str, str], ...]  # valor no arquivo -> texto na tela
-    default: str
-
-    @property
-    def switch(self) -> bool:
-        return self.choices == SWITCH
-
-
-SWITCH = (("0", "Desativado"), ("1", "Ativado"))
-
-BUTTON_ACTIONS = (
-    ("Nothing", "Nada"),
-    ("Move", "Mover a janela"),
-    ("Resize", "Redimensionar a janela"),
-    ("Menu", "Menu de ações"),
-    ("Close", "Fechar"),
-    ("Minimize", "Minimizar"),
-    ("Maximize", "Maximizar ou restaurar"),
-    ("Center", "Centralizar na tela"),
-    ("AlwaysOnTop", "Manter sempre no topo"),
-    ("Lower", "Mandar para trás"),
-    ("Borderless", "Tirar a borda"),
-    ("SideSnap", "Encaixar no lado mais próximo"),
-    ("MinAllOther", "Minimizar as outras janelas"),
-    ("Mute", "Silenciar o som"),
-    ("Kill", "Encerrar o programa à força"),
-)
-WHEEL_ACTIONS = (
-    ("Nothing", "Nada"),
-    ("AltTab", "Trocar de janela"),
-    ("Volume", "Volume"),
-    ("Transparency", "Transparência da janela"),
-    ("Zoom", "Aumentar e diminuir a janela"),
-    ("Roll", "Enrolar a janela na barra de título"),
-    ("NPStacked", "Alternar entre as janelas empilhadas"),
-    ("HScroll", "Rolagem horizontal"),
-)
-HOTKEYS = (
-    ("A4 A5", "Alt (qualquer um)"),
-    ("A4", "Alt esquerdo"),
-    ("A5", "Alt direito (AltGr)"),
-    ("5B 5C", "Tecla Windows"),
-    ("A2 A3", "Ctrl"),
-)
-
-OPTIONS: tuple[Option, ...] = (
-    Option("Input", "Hotkeys", "Tecla para segurar", "Com ela pressionada, o mouse age na janela "
-           "inteira, sem precisar mirar na barra de título.", HOTKEYS, "A4 A5"),
-    Option("Input", "LMB", "Botão esquerdo", "", BUTTON_ACTIONS, "Move"),
-    Option("Input", "RMB", "Botão direito", "", BUTTON_ACTIONS, "Resize"),
-    Option("Input", "MMB", "Botão do meio", "", BUTTON_ACTIONS, "Menu"),
-    Option("Input", "MB4", "Botão lateral 4 (voltar)", "", BUTTON_ACTIONS, "Nothing"),
-    Option("Input", "MB5", "Botão lateral 5 (avançar)", "", BUTTON_ACTIONS, "Nothing"),
-    Option("Input", "Scroll", "Roda do mouse", "", WHEEL_ACTIONS, "Nothing"),
-    Option("General", "Aero", "Encaixar nas bordas da tela", "Arraste até um lado ou canto do "
-           "monitor para a janela ocupar aquela parte.", SWITCH, "1"),
-    Option("Advanced", "AeroTopMaximizes", "Maximizar ao arrastar para o topo", "Desligado, a "
-           "janela ocupa só a metade de cima.", SWITCH, "1"),
-    Option("General", "AutoSnap", "Grudar ao arrastar", "Sem isto, segure Shift para grudar.", (
-        ("0", "Não grudar"),
-        ("1", "Nas bordas da tela e na barra de tarefas"),
-        ("2", "Também por fora das outras janelas"),
-        ("3", "Também por dentro das outras janelas"),
-    ), "2"),
-    Option("General", "ResizeCenter", "Redimensionar pelo meio da janela", "", (
-        ("1", "Cresce para todos os lados"),
-        ("0", "Puxa o canto de baixo, à direita"),
-        ("3", "Puxa o lado mais próximo"),
-        ("2", "Move a janela"),
-    ), "1"),
-    Option("General", "AutoFocus", "Trazer para a frente a janela arrastada", "", SWITCH, "0"),
-)  # fmt: skip
-
-
-def option(key: str) -> Option:
-    return next(o for o in OPTIONS if o.key == key)
+def option(section: str, key: str) -> Option:
+    return next(o for o in OPTIONS if o.section == section and o.key == key)
 
 
 def current(opt: Option, path: Path | None = None) -> str:
-    return read_option(opt.section, opt.key, opt.default, path) or opt.default
+    """O valor no arquivo; sem a chave lá, o padrão do AltSnap."""
+    return read_option(opt.section, opt.key, opt.default, path)
+
+
+__all__ = ["GROUPS", "MAIN", "OPTIONS", "Option"]

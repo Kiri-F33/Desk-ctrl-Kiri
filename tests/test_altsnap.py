@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from desk_ctrl import altsnap
+from desk_ctrl import altsnap_options as ao
 from desk_ctrl.config import app_dir
 
 INI = "[General]\r\n; comentário que tem de ficar\r\nAero=1\r\n\r\n[Input]\r\nLMB=Move\r\n"
@@ -136,17 +137,59 @@ def test_gravar_em_pasta_que_nao_existe_levanta(tmp_path: Path) -> None:
         altsnap.write_option("General", "Aero", "0", tmp_path / "nada" / "AltSnap.ini")
 
 
-def test_opcoes_tem_padrao_valido_e_nao_se_repetem() -> None:
-    keys = [(o.section, o.key) for o in altsnap.OPTIONS]
-    assert len(keys) == len(set(keys))
+def _official_ini() -> dict[tuple[str, str], str]:
+    """Todas as chaves do `AltSnap.ini` que vem no pacote oficial, com o valor de fábrica."""
+    with zipfile.ZipFile(altsnap.bundled_zip()) as archive:
+        text = archive.read("AltSnap.ini").decode("utf-16")
+    found, section = {}, ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif line and not line.startswith(";") and "=" in line:
+            key, value = line.split("=", 1)
+            found[(section, key.strip())] = value.strip()
+    return found
+
+
+def test_todas_as_opcoes_do_altsnap_estao_no_app() -> None:
+    official = _official_ini()
+    ours = {(o.section, o.key): o for o in altsnap.OPTIONS}
+    assert len(official) > 150
+    assert sorted(set(official) - set(ours)) == []  # nenhuma ficou de fora
+    assert sorted(set(ours) - set(official)) == []  # nenhuma inventada
+    assert len(ours) == len(altsnap.OPTIONS)  # nenhuma repetida
+
+
+def test_o_padrao_de_cada_opcao_e_o_de_fabrica() -> None:
+    official = _official_ini()
     for opt in altsnap.OPTIONS:
-        assert opt.default in dict(opt.choices), opt.key
-        assert opt.title
+        assert opt.default == official[(opt.section, opt.key)], opt.id
+
+
+def test_cada_opcao_tem_titulo_e_um_padrao_que_cabe_no_controle() -> None:
+    for name, options in ("principais", altsnap.MAIN), *((t, o) for t, _, o in altsnap.GROUPS):
+        assert len({o.title for o in options}) == len(options), name  # sem títulos iguais
+    for opt in altsnap.OPTIONS:
+        assert opt.title, opt.id
+        if opt.kind == ao.CHOICE:
+            assert opt.default in dict(opt.choices), opt.id
+        elif opt.kind == ao.NUMBER:
+            assert opt.low <= int(opt.default) <= opt.high, opt.id
+        elif opt.kind == ao.SWITCH:
+            assert opt.default in ("0", "1"), opt.id
 
 
 def test_valor_atual_cai_no_padrao_sem_arquivo(tmp_path: Path) -> None:
-    opt = altsnap.option("LMB")
+    opt = altsnap.option("Input", "LMB")
     assert altsnap.current(opt, tmp_path / "AltSnap.ini") == "Move"
+
+
+def test_le_listas_longas_inteiras(tmp_path: Path) -> None:
+    ini = tmp_path / "AltSnap.ini"
+    zones = "0,0,960,540," * 400  # bem mais que o limite antigo de leitura
+    ini.write_bytes(f"[Zones]\r\nZone0={zones}\r\n".encode("utf-16"))
+    assert altsnap.read_option("Zones", "Zone0", "", ini) == zones
 
 
 # -- o programa aberto: tudo falso, nenhum teste abre o AltSnap de verdade --
