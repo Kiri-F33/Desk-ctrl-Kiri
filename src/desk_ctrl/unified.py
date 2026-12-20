@@ -220,7 +220,6 @@ class UnifiedApp(QObject):
             devices=self._known_devices,
             reload=config_reload,
             latest_version=self._known_update,
-            altsnap_changed=self._sync_altsnap,
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
         self.controller.settings_requested.connect(self.open_settings)

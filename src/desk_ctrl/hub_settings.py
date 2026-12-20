@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import copy
 import json
-import threading
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 
@@ -144,7 +143,6 @@ class DeviceCard(Card):
 
 class HubSettingsWindow(QWidget):
     saved = Signal(object, object)  # Config (None se não mudou), DisplaySettings
-    _altsnap_done = Signal(str)  # o download terminou; texto do erro, ou vazio
     features_wanted = Signal()  # reler os recursos DDC/CI
 
     def __init__(
@@ -161,11 +159,10 @@ class HubSettingsWindow(QWidget):
         save_display: Callable[[DisplaySettings], None] = save_display_settings,
         reload: Callable[[], Config | None] | None = None,
         latest_version: Callable[[], str | None] = lambda: None,
-        altsnap_changed: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__()
         self._latest_version = latest_version
-        self._altsnap_changed = altsnap_changed
+        self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -593,26 +590,15 @@ class HubSettingsWindow(QWidget):
         page = Page(
             "Janelas",
             "Mova e redimensione qualquer janela segurando uma tecla, sem mirar na borda. "
-            "Quem faz isso é o AltSnap, um programa à parte que o Desk-ctrl instala e controla.",
-        )
-        self.altsnap_button = QPushButton("Baixar")
-        self.altsnap_button.setMinimumSize(110, CONTROL_HEIGHT)
-        self.altsnap_button.clicked.connect(self._install_altsnap)
-        self._altsnap_done.connect(self._altsnap_installed)
-        self._altsnap_install_card = page.card(
-            f"AltSnap {altsnap.VERSION}",
-            "Baixa cerca de 210 KB da página oficial no GitHub e confere o arquivo. "
-            "É software livre (GNU GPL v3), de RamonUnch.",
-            self.altsnap_button,
+            f"Quem faz isso é o AltSnap {altsnap.VERSION}, de RamonUnch, que vem com o Desk-ctrl.",
         )
         self.altsnap_switch = Switch(self._config.altsnap_enabled)
-        self._altsnap_cards = [
-            page.card(
-                "Mover janelas com o teclado e o mouse",
-                "O AltSnap abre junto com o Desk-ctrl e fecha com ele.",
-                self.altsnap_switch,
-            )
-        ]
+        page.card(
+            "Mover janelas com o teclado e o mouse",
+            "O AltSnap abre junto com o Desk-ctrl e fecha com ele.",
+            self.altsnap_switch,
+        )
+        self._altsnap_cards = []  # o que só serve com o AltSnap pronto para usar
         self.altsnap_options: dict[str, QComboBox | Switch] = {}
         sections = {"Hotkeys": "Mouse", "Aero": "Encaixe"}
         for opt in altsnap.OPTIONS:
@@ -644,12 +630,13 @@ class HubSettingsWindow(QWidget):
         return page
 
     def _load_altsnap(self) -> None:
-        """Mostra o que vale para o estado de agora e traz as opções do `AltSnap.ini`."""
-        ready = altsnap.installed()
-        self._altsnap_install_card.setVisible(not ready)
-        for card in self._altsnap_cards:
-            card.setVisible(ready)
-        if not ready:
+        """Deixa o AltSnap pronto e traz as opções do `AltSnap.ini` para a tela."""
+        try:
+            altsnap.ensure_installed()
+        except OSError as exc:
+            self._altsnap_problem = str(exc)
+            for card in self._altsnap_cards:
+                card.setEnabled(False)
             return
         for opt in altsnap.OPTIONS:
             control, value = self.altsnap_options[opt.key], altsnap.current(opt)
@@ -671,35 +658,6 @@ class HubSettingsWindow(QWidget):
             self._show_error(str(exc))
             return
         self._show_error("")
-
-    def _install_altsnap(self) -> None:
-        self.altsnap_button.setEnabled(False)
-        self.altsnap_button.setText("Baixando…")
-
-        def run() -> None:
-            try:
-                altsnap.download_and_install()
-                error = ""
-            except OSError as exc:
-                error = str(exc)
-            try:
-                self._altsnap_done.emit(error)
-            except RuntimeError:  # a janela foi fechada no meio do download
-                pass
-
-        threading.Thread(target=run, name="desk-ctrl-altsnap", daemon=True).start()
-
-    def _altsnap_installed(self, error: str) -> None:
-        self.altsnap_button.setEnabled(True)
-        self.altsnap_button.setText("Baixar")
-        self._show_error(error)
-        if error:
-            return
-        self._load_altsnap()
-        if self.altsnap_switch.isChecked():
-            self._altsnap_changed()  # já estava ligado: abre agora
-        else:
-            self.altsnap_switch.setChecked(True)  # quem baixou quer usar; grava e abre
 
     def _open_altsnap_settings(self) -> None:
         if not altsnap.open_own_settings():
@@ -936,6 +894,8 @@ class HubSettingsWindow(QWidget):
 
     def _problem(self) -> str:
         """O que ainda não vale por estar incompleto (o resto já foi gravado)."""
+        if self._altsnap_problem:
+            return self._altsnap_problem
         for row in self.hotkey_list.rows:
             if problem := row.problem():
                 return problem

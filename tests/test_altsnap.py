@@ -32,59 +32,50 @@ def _zip(extra: dict[str, bytes] | None = None, skip: str = "") -> bytes:
     return buffer.getvalue()
 
 
-class _Resposta:
-    def __init__(self, data: bytes) -> None:
-        self._data = data
-
-    def read(self, size: int) -> bytes:
-        return self._data[:size]
-
-    def __enter__(self) -> _Resposta:
-        return self
-
-    def __exit__(self, *_args) -> None:
-        return None
-
-
 def test_fica_na_pasta_de_dados_do_app() -> None:
     assert altsnap.install_dir() == app_dir() / "AltSnap"
     assert altsnap.installed() is False
 
 
-def test_o_endereco_e_o_da_versao_oficial_por_https() -> None:
-    assert altsnap.ZIP_URL == (
-        "https://github.com/RamonUnch/AltSnap/releases/download/1.68/AltSnap1.68bin_x64.zip"
-    )
-    assert len(altsnap.ZIP_SHA256) == 64
+def test_o_pacote_que_vem_com_o_app_e_o_oficial() -> None:
+    assert altsnap.bundled_zip().name == "AltSnap1.68bin_x64.zip"
+    data = altsnap.read_bundle()
+    assert hashlib.sha256(data).hexdigest() == altsnap.ZIP_SHA256
 
 
-def test_download_aceita_so_o_arquivo_com_o_sha_certo(monkeypatch) -> None:
-    data = _zip()
-    pedidos = []
-
-    def opener(request, timeout):
-        pedidos.append(request.full_url)
-        return _Resposta(data)
-
-    with pytest.raises(altsnap.AltSnapError, match="não é o AltSnap oficial"):
-        altsnap.download(opener)
-    monkeypatch.setattr(altsnap, "ZIP_SHA256", hashlib.sha256(data).hexdigest())
-    assert altsnap.download(opener) == data
-    assert pedidos == [altsnap.ZIP_URL] * 2
+def test_pacote_trocado_ou_ausente_nao_e_instalado(tmp_path: Path) -> None:
+    fake = tmp_path / "AltSnap.zip"
+    fake.write_bytes(_zip())
+    with pytest.raises(altsnap.AltSnapError, match="não é o oficial"):
+        altsnap.read_bundle(fake)
+    with pytest.raises(altsnap.AltSnapError, match="não está com o app"):
+        altsnap.read_bundle(tmp_path / "sumiu.zip")
 
 
-def test_download_grande_demais_e_recusado(monkeypatch) -> None:
-    monkeypatch.setattr(altsnap, "ZIP_MAX_BYTES", 10)
-    with pytest.raises(altsnap.AltSnapError):
-        altsnap.download(lambda request, timeout: _Resposta(b"x" * 100))
+def test_prepara_na_primeira_vez_e_nao_refaz_depois(tmp_path: Path, monkeypatch) -> None:
+    folder = tmp_path / "AltSnap"
+    monkeypatch.setattr(altsnap, "_window", lambda: None)  # nenhum AltSnap aberto
+    assert not altsnap.up_to_date(folder)
+    altsnap.ensure_installed(folder)
+    assert altsnap.up_to_date(folder) and altsnap.exe_path(folder).stat().st_size > 50_000
+    altsnap.write_option("Input", "LMB", "Resize", altsnap.ini_path(folder))
+    monkeypatch.setattr(altsnap, "read_bundle", lambda path=None: pytest.fail("refez"))
+    altsnap.ensure_installed(folder)
+    assert altsnap.read_option("Input", "LMB", "", altsnap.ini_path(folder)) == "Resize"
 
 
-def test_sem_internet_vira_erro_com_texto_para_a_tela() -> None:
-    def opener(request, timeout):
-        raise OSError("sem rede")
-
-    with pytest.raises(altsnap.AltSnapError, match="Não foi possível baixar o AltSnap: sem rede"):
-        altsnap.download(opener)
+def test_versao_nova_do_pacote_troca_os_arquivos_e_mantem_as_escolhas(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = tmp_path / "AltSnap"
+    monkeypatch.setattr(altsnap, "_window", lambda: None)
+    altsnap.install(_zip(), folder)
+    altsnap.write_option("Input", "LMB", "Resize", altsnap.ini_path(folder))
+    (folder / altsnap.MARKER_NAME).write_text("1.00", encoding="utf-8")
+    assert not altsnap.up_to_date(folder)
+    altsnap.ensure_installed(folder)
+    assert altsnap.up_to_date(folder) and altsnap.exe_path(folder).stat().st_size > 50_000
+    assert altsnap.read_option("Input", "LMB", "", altsnap.ini_path(folder)) == "Resize"
 
 
 def test_instala_e_fica_pronto(tmp_path: Path) -> None:
@@ -243,7 +234,8 @@ def test_gerente_desligado_fecha_ate_o_que_sobrou_de_outra_abertura(falso) -> No
     assert not altsnap.running()
 
 
-def test_gerente_sem_o_altsnap_instalado_nao_faz_nada(falso, tmp_path: Path) -> None:
-    manager = altsnap.Manager(tmp_path / "vazio")
+def test_gerente_prepara_o_altsnap_antes_de_abrir(falso, tmp_path: Path) -> None:
+    folder = tmp_path / "novo"
+    manager = altsnap.Manager(folder)
     manager.sync(True)
-    assert falso["comandos"] == []
+    assert altsnap.up_to_date(folder) and falso["comandos"] == [("-h",)]
