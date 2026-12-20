@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desk_ctrl import aura_service, autostart, motion
+from desk_ctrl import altsnap, aura_service, autostart, motion
+from desk_ctrl.altsnap_options import KEYS, NUMBER, SWITCH, TEXT
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -162,6 +163,7 @@ class HubSettingsWindow(QWidget):
     ) -> None:
         super().__init__()
         self._latest_version = latest_version
+        self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -195,6 +197,7 @@ class HubSettingsWindow(QWidget):
             ("Brilho automático", "\ue706", self._automatic_page()),
             ("Baterias", "\ue83f", self._battery_page()),
             ("Atalhos e mouse", "\ue765", self._hotkeys_page()),
+            ("Janelas", "\ue7c4", self._windows_page()),
             ("Avançado", "\ue90f", self._advanced_page()),
         ):
             page.body.addStretch(1)
@@ -584,6 +587,152 @@ class HubSettingsWindow(QWidget):
     def _sync_hotkeys(self, *_args) -> None:
         self._break_link_card.setVisible(bool(self.hotkey_list.rows))
 
+    def _windows_page(self) -> Page:
+        page = Page(
+            "Janelas",
+            "Mova e redimensione qualquer janela segurando uma tecla, sem mirar na borda. "
+            f"Quem faz isso é o AltSnap {altsnap.VERSION}, de RamonUnch, que vem com o Desk-ctrl.",
+        )
+        self.altsnap_switch = Switch(self._config.altsnap_enabled)
+        page.card(
+            "Mover janelas com o teclado e o mouse",
+            "O AltSnap abre junto com o Desk-ctrl e fecha com ele.",
+            self.altsnap_switch,
+        )
+        self.altsnap_options: dict[str, QWidget] = {}
+        self._altsnap_cards: list[QWidget] = []  # o que só serve com o AltSnap pronto
+        self._altsnap_pending: dict[str, altsnap.Option] = {}
+        self._altsnap_timer = QTimer(self)
+        self._altsnap_timer.setSingleShot(True)
+        self._altsnap_timer.setInterval(APPLY_DELAY_MS)
+        self._altsnap_timer.timeout.connect(self._flush_altsnap)
+        page.section("Mouse")
+        for opt in altsnap.MAIN:
+            if opt.key == "Aero":
+                page.section("Encaixe")
+            self._altsnap_cards.append(page.card(opt.title, opt.hint, self._altsnap_control(opt)))
+        page.section("Todas as outras opções")
+        self.altsnap_groups: dict[str, Expander] = {}
+        for title, hint, options in altsnap.GROUPS:
+            group = self.altsnap_groups[title] = Expander(title, hint)
+            for opt in options:
+                group.add(opt.title, opt.hint, self._altsnap_control(opt))
+            page.body.addWidget(group)
+            self._altsnap_cards.append(group)
+        more = QPushButton("Abrir")
+        more.setMinimumSize(110, CONTROL_HEIGHT)
+        more.clicked.connect(self._open_altsnap_settings)
+        self._altsnap_cards.append(
+            page.card(
+                "Janela do próprio AltSnap",
+                "Para identificar uma janela e salvar zonas a partir de janelas de teste. "
+                "O AltSnap precisa estar ativado.",
+                more,
+            )
+        )
+        self._load_altsnap()
+        return page
+
+    def _altsnap_control(self, opt: altsnap.Option) -> QWidget:
+        """O controle de uma opção do `AltSnap.ini`; mudou, vai para o arquivo dele."""
+
+        def changed(*_args) -> None:
+            self._altsnap_touch(opt)
+
+        if opt.kind == SWITCH:
+            control = Switch(False)
+            control.toggled.connect(changed)
+        elif opt.kind == NUMBER:
+            control = spin(opt.low, opt.high, int(opt.default))
+            control.valueChanged.connect(changed)
+        elif opt.kind == TEXT:
+            control = QLineEdit()
+            control.setMinimumSize(280, CONTROL_HEIGHT)
+            control.textEdited.connect(changed)
+        else:  # lista pronta; a de teclas também aceita o que for digitado
+            control = combo(opt.choices, opt.default)
+            control.setMaximumWidth(360)
+            if opt.kind == KEYS:
+                control.setEditable(True)
+                control.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                control.setMinimumWidth(220)
+                control.editTextChanged.connect(changed)
+            control.currentIndexChanged.connect(changed)
+        for part in (control, *control.findChildren(QLineEdit)):  # a caixa de dentro também
+            part.setProperty(LIVE, True)  # não vai para o config.json
+        self.altsnap_options[opt.id] = control
+        return control
+
+    def _altsnap_value(self, opt: altsnap.Option) -> str:
+        control = self.altsnap_options[opt.id]
+        if opt.kind == SWITCH:
+            return "1" if control.isChecked() else "0"
+        if opt.kind == NUMBER:
+            return str(control.value())
+        if opt.kind == TEXT:
+            return control.text().strip()
+        if opt.kind == KEYS:
+            typed = control.currentText().strip()
+            index = control.findText(typed)
+            return control.itemData(index) if index >= 0 else typed
+        return control.currentData()
+
+    def _altsnap_show(self, opt: altsnap.Option, value: str) -> None:
+        control = self.altsnap_options[opt.id]
+        with QSignalBlocker(control):
+            if opt.kind == SWITCH:
+                control.setChecked(value not in ("", "0"))
+            elif opt.kind == NUMBER:
+                try:
+                    control.setValue(int(value))
+                except ValueError:
+                    control.setValue(int(opt.default))
+            elif opt.kind == TEXT:
+                control.setText(value)
+                control.setCursorPosition(0)
+            elif control.findData(value) >= 0:
+                control.setCurrentIndex(control.findData(value))
+            elif opt.kind == KEYS:
+                control.setEditText(value)
+            else:  # escolhido pela janela do próprio AltSnap, ou à mão no arquivo
+                control.addItem(f"Personalizado ({value})", value)
+                control.setCurrentIndex(control.count() - 1)
+
+    def _load_altsnap(self) -> None:
+        """Deixa o AltSnap pronto e traz as opções do `AltSnap.ini` para a tela."""
+        try:
+            altsnap.ensure_installed()
+        except OSError as exc:
+            self._altsnap_problem = str(exc)
+            for card in self._altsnap_cards:
+                card.setEnabled(False)
+            return
+        for opt in altsnap.OPTIONS:
+            self._altsnap_show(opt, altsnap.current(opt))
+
+    def _altsnap_touch(self, opt: altsnap.Option) -> None:
+        self._altsnap_pending[opt.id] = opt
+        self._altsnap_timer.start()
+
+    def _flush_altsnap(self) -> None:
+        """Grava o que mudou e manda o AltSnap reler uma vez só."""
+        self._altsnap_timer.stop()
+        pending, self._altsnap_pending = list(self._altsnap_pending.values()), {}
+        if not pending:
+            return
+        try:
+            for opt in pending:
+                altsnap.write_option(opt.section, opt.key, self._altsnap_value(opt))
+            altsnap.reload()
+        except OSError as exc:
+            self._show_error(str(exc))
+            return
+        self._show_error(self._problem())
+
+    def _open_altsnap_settings(self) -> None:
+        if not altsnap.open_own_settings():
+            self._show_error("Ative o AltSnap para abrir as opções dele.")
+
     def _advanced_page(self) -> Page:
         s = self._base
         page = Page("Avançado", "Só mexa aqui se algo não estiver funcionando bem.")
@@ -761,6 +910,7 @@ class HubSettingsWindow(QWidget):
             dualsense_battery=self.dualsense.isChecked(),
             follow_translucenttb=self.follow_glass.isChecked(),
             check_updates=self.check_updates.isChecked(),
+            altsnap_enabled=self.altsnap_switch.isChecked(),
             lite_mode=self.lite.isChecked(),
             motions=clean_motions({k: b.currentData() for k, b in self.motions.items()}),
             aliases=aliases,
@@ -814,6 +964,8 @@ class HubSettingsWindow(QWidget):
 
     def _problem(self) -> str:
         """O que ainda não vale por estar incompleto (o resto já foi gravado)."""
+        if self._altsnap_problem:
+            return self._altsnap_problem
         for row in self.hotkey_list.rows:
             if problem := row.problem():
                 return problem
@@ -888,6 +1040,7 @@ class HubSettingsWindow(QWidget):
     def closeEvent(self, event) -> None:
         if self._apply_timer.isActive():  # mudou e fechou em seguida
             self.apply_now()
+        self._flush_altsnap()
         super().closeEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

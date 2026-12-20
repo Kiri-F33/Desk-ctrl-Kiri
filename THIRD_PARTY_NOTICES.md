@@ -70,6 +70,14 @@ do mesmo autor do Desk-ctrl (Kiri-F33), que o licencia aqui sob a [licença MIT]
 O protocolo do ASUS AURA foi implementado a partir do que o projeto OpenRGB documentou.
 <https://gitlab.com/CalcProgrammer1/OpenRGB>
 
+## AltSnap
+
+O AltSnap, de Raymond Gillibert (RamonUnch), é distribuído sob a GNU GPL v3 e é um programa à
+parte. O Desk-ctrl traz o pacote oficial dele, sem alterações (`vendor/AltSnap1.68bin_x64.zip`, com
+a licença em `License.txt`), confere o SHA-256 e o descompacta em `%APPDATA%\Desk-ctrl\AltSnap`. O
+Desk-ctrl só abre o programa e grava no `AltSnap.ini`; não usa o código dele.
+Código-fonte: <https://github.com/RamonUnch/AltSnap>
+
 ## No instalador
 
 - **Qt 6 e PySide6** (The Qt Company): GNU LGPL v3. As bibliotecas ficam em arquivos separados, na

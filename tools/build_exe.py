@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from desk_ctrl.altsnap import ZIP_NAME as ALTSNAP_ZIP  # noqa: E402
 from desk_ctrl.identity import APP_NAME, APP_VERSION  # noqa: E402
 
 ICON = ROOT / "assets" / "desk-ctrl.ico"
@@ -116,6 +117,8 @@ def pyinstaller_args(root: Path, icon: Path, version: Path) -> list[str]:
         "--specpath",
         str(build),
     ]
+    # O pacote oficial do AltSnap vai inteiro; o app confere e descompacta ao usar.
+    args += ["--add-data", f"{root / 'vendor' / ALTSNAP_ZIP}{os.pathsep}AltSnap"]
     args += [f"--exclude-module={module}" for module in EXCLUDED_MODULES]
     return args
 

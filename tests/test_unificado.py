@@ -673,7 +673,7 @@ def test_partida_completa_com_o_servico_de_monitores(qapp, monkeypatch, tmp_path
             super().__init__(settings, FakeManager(), FakeRgb(), batteries, sleep=lambda s: None)
 
     class Host(unified.UnifiedApp):
-        def __init__(self, app, service, system_window, updates):
+        def __init__(self, app, service, system_window, updates, windows):
             super().__init__(
                 app,
                 service,
