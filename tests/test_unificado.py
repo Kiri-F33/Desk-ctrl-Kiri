@@ -609,7 +609,8 @@ def test_segunda_instancia_mostra_o_painel_da_primeira(make_app):
         "import sys\n"
         "sys.path.insert(0, 'src')\n"
         "from desk_ctrl.unified import show_running_instance\n"
-        "sys.exit(not show_running_instance(sys.argv[1]))\n"
+        # Prazo folgado: numa máquina lenta (CI) o meio segundo padrão às vezes não basta.
+        "sys.exit(not show_running_instance(sys.argv[1], 5000))\n"
     )
     with subprocess.Popen([sys.executable, "-B", "-c", script, name], cwd=ROOT) as client:
         assert wait_for(lambda: client.poll() is not None, 10)
