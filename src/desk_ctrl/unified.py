@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 import time
@@ -34,7 +35,7 @@ from PySide6.QtGui import QAction, QCursor, QDesktopServices
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
-from desk_ctrl import autostart, error_log, motion
+from desk_ctrl import altsnap, autostart, error_log, motion
 from desk_ctrl.app import CHECK_CONNECTIONS, set_app_user_model_id
 from desk_ctrl.app_icon import app_icon
 from desk_ctrl.automation import Automation
@@ -89,6 +90,8 @@ from desk_ctrl.ui_qt import (
 from desk_ctrl.update_check import UpdateCheck
 from desk_ctrl.win_events import SystemWindow, TrayWheel, cursor_over
 
+log = logging.getLogger(__name__)
+
 REOPEN_GUARD_S = 0.25  # o clique que fecha o popup não pode reabri-lo
 CONNECTIONS_MS = 5000  # de quanto em quanto tempo se nota quem foi ligado ou desligado
 OPEN_REFRESH_GAP_S = 3.0
@@ -136,8 +139,10 @@ class UnifiedApp(QObject):
         system_window: SystemWindow | None = None,
         queries=None,
         updates: UpdateCheck | None = None,
+        windows: altsnap.Manager | None = None,
     ) -> None:
         super().__init__()
+        self.windows = windows  # None: o app nunca abre o AltSnap (testes)
         self.updates = updates  # None: o app nunca consulta a internet (testes)
         self.app = app
         self.service = service
@@ -215,6 +220,7 @@ class UnifiedApp(QObject):
             devices=self._known_devices,
             reload=config_reload,
             latest_version=self._known_update,
+            altsnap_changed=self._sync_altsnap,
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
         self.controller.settings_requested.connect(self.open_settings)
@@ -310,6 +316,18 @@ class UnifiedApp(QObject):
             quit_action, [self.update_action, self.screens_off_action, self.pause_action]
         )
         menu.insertSeparator(quit_action)
+
+    # -- AltSnap --
+
+    def _sync_altsnap(self) -> None:
+        """Abre ou fecha o AltSnap conforme a opção; uma falha vira aviso no painel."""
+        if self.windows is None:
+            return
+        try:
+            self.windows.sync(self._config_provider().altsnap_enabled)
+        except OSError as error:
+            log.warning("AltSnap não abriu", exc_info=True)
+            self.service.report_error(error)
 
     # -- versão nova --
 
@@ -496,6 +514,7 @@ class UnifiedApp(QObject):
         self.refresh_state()  # apelidos e ícones novos, também no painel
         self._show_update(notify=False)  # o aviso foi ligado ou desligado
         self._check_update()
+        self._sync_altsnap()
 
     # -- painel: abrir, fechar, posicionar --
 
@@ -597,6 +616,7 @@ class UnifiedApp(QObject):
         self._connections.start()
         self._update_timer.start()
         QTimer.singleShot(UPDATE_FIRST_CHECK_MS, self, self._check_update)
+        self._sync_altsnap()
 
     def shutdown(self) -> None:
         """Encerra serviço, leitores e laço da bandeja. Pode ser chamado mais de uma vez."""
@@ -606,6 +626,8 @@ class UnifiedApp(QObject):
         self._poll.stop()
         self._connections.stop()
         self._update_timer.stop()
+        if self.windows is not None:
+            self.windows.close()
         self._wheel.set_enabled(False)
         self.automation.stop()
         self.overlay.hide()
@@ -677,7 +699,13 @@ def run_unified() -> int:
         host: UnifiedApp | None = None
         initial = load_display_settings()
         service = DisplayService(lambda: host.display if host else initial, batteries=batteries)
-        host = UnifiedApp(app, service, system_window=SystemWindow(), updates=UpdateCheck())
+        host = UnifiedApp(
+            app,
+            service,
+            system_window=SystemWindow(),
+            updates=UpdateCheck(),
+            windows=altsnap.Manager(),
+        )
         try:
             host.start()
             return app.exec()

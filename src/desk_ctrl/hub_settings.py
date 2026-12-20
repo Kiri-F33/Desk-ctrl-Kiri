@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 
@@ -38,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desk_ctrl import aura_service, autostart, motion
+from desk_ctrl import altsnap, aura_service, autostart, motion
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -143,6 +144,7 @@ class DeviceCard(Card):
 
 class HubSettingsWindow(QWidget):
     saved = Signal(object, object)  # Config (None se não mudou), DisplaySettings
+    _altsnap_done = Signal(str)  # o download terminou; texto do erro, ou vazio
     features_wanted = Signal()  # reler os recursos DDC/CI
 
     def __init__(
@@ -159,9 +161,11 @@ class HubSettingsWindow(QWidget):
         save_display: Callable[[DisplaySettings], None] = save_display_settings,
         reload: Callable[[], Config | None] | None = None,
         latest_version: Callable[[], str | None] = lambda: None,
+        altsnap_changed: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__()
         self._latest_version = latest_version
+        self._altsnap_changed = altsnap_changed
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -195,6 +199,7 @@ class HubSettingsWindow(QWidget):
             ("Brilho automático", "\ue706", self._automatic_page()),
             ("Baterias", "\ue83f", self._battery_page()),
             ("Atalhos e mouse", "\ue765", self._hotkeys_page()),
+            ("Janelas", "\ue7c4", self._windows_page()),
             ("Avançado", "\ue90f", self._advanced_page()),
         ):
             page.body.addStretch(1)
@@ -584,6 +589,122 @@ class HubSettingsWindow(QWidget):
     def _sync_hotkeys(self, *_args) -> None:
         self._break_link_card.setVisible(bool(self.hotkey_list.rows))
 
+    def _windows_page(self) -> Page:
+        page = Page(
+            "Janelas",
+            "Mova e redimensione qualquer janela segurando uma tecla, sem mirar na borda. "
+            "Quem faz isso é o AltSnap, um programa à parte que o Desk-ctrl instala e controla.",
+        )
+        self.altsnap_button = QPushButton("Baixar")
+        self.altsnap_button.setMinimumSize(110, CONTROL_HEIGHT)
+        self.altsnap_button.clicked.connect(self._install_altsnap)
+        self._altsnap_done.connect(self._altsnap_installed)
+        self._altsnap_install_card = page.card(
+            f"AltSnap {altsnap.VERSION}",
+            "Baixa cerca de 210 KB da página oficial no GitHub e confere o arquivo. "
+            "É software livre (GNU GPL v3), de RamonUnch.",
+            self.altsnap_button,
+        )
+        self.altsnap_switch = Switch(self._config.altsnap_enabled)
+        self._altsnap_cards = [
+            page.card(
+                "Mover janelas com o teclado e o mouse",
+                "O AltSnap abre junto com o Desk-ctrl e fecha com ele.",
+                self.altsnap_switch,
+            )
+        ]
+        self.altsnap_options: dict[str, QComboBox | Switch] = {}
+        sections = {"Hotkeys": "Mouse", "Aero": "Encaixe"}
+        for opt in altsnap.OPTIONS:
+            if opt.key in sections:
+                page.section(sections[opt.key])
+                self._altsnap_cards.append(page.body.itemAt(page.body.count() - 1).widget())
+            control = Switch(False) if opt.switch else combo(opt.choices, opt.default)
+            control.setProperty(LIVE, True)  # vai para o AltSnap.ini, não para o config.json
+            self.altsnap_options[opt.key] = control
+            self._altsnap_cards.append(page.card(opt.title, opt.hint, control))
+        page.section("Mais")
+        self._altsnap_cards.append(page.body.itemAt(page.body.count() - 1).widget())
+        more = QPushButton("Abrir")
+        more.setMinimumSize(110, CONTROL_HEIGHT)
+        more.clicked.connect(self._open_altsnap_settings)
+        self._altsnap_cards.append(
+            page.card(
+                "Todas as opções do AltSnap",
+                "Zonas, listas de exceção e o resto, na janela do próprio AltSnap. "
+                "Ele precisa estar ativado.",
+                more,
+            )
+        )
+        self._load_altsnap()
+        for opt in altsnap.OPTIONS:
+            control = self.altsnap_options[opt.key]
+            signal = control.toggled if opt.switch else control.currentIndexChanged
+            signal.connect(lambda *_args, o=opt: self._write_altsnap(o))
+        return page
+
+    def _load_altsnap(self) -> None:
+        """Mostra o que vale para o estado de agora e traz as opções do `AltSnap.ini`."""
+        ready = altsnap.installed()
+        self._altsnap_install_card.setVisible(not ready)
+        for card in self._altsnap_cards:
+            card.setVisible(ready)
+        if not ready:
+            return
+        for opt in altsnap.OPTIONS:
+            control, value = self.altsnap_options[opt.key], altsnap.current(opt)
+            with QSignalBlocker(control):
+                if opt.switch:
+                    control.setChecked(value != "0")
+                    continue
+                if control.findData(value) < 0:  # escolhido pela janela do próprio AltSnap
+                    control.addItem(f"Personalizado ({value})", value)
+                control.setCurrentIndex(control.findData(value))
+
+    def _write_altsnap(self, opt: altsnap.Option) -> None:
+        control = self.altsnap_options[opt.key]
+        value = ("1" if control.isChecked() else "0") if opt.switch else control.currentData()
+        try:
+            altsnap.write_option(opt.section, opt.key, value)
+            altsnap.reload()
+        except OSError as exc:
+            self._show_error(str(exc))
+            return
+        self._show_error("")
+
+    def _install_altsnap(self) -> None:
+        self.altsnap_button.setEnabled(False)
+        self.altsnap_button.setText("Baixando…")
+
+        def run() -> None:
+            try:
+                altsnap.download_and_install()
+                error = ""
+            except OSError as exc:
+                error = str(exc)
+            try:
+                self._altsnap_done.emit(error)
+            except RuntimeError:  # a janela foi fechada no meio do download
+                pass
+
+        threading.Thread(target=run, name="desk-ctrl-altsnap", daemon=True).start()
+
+    def _altsnap_installed(self, error: str) -> None:
+        self.altsnap_button.setEnabled(True)
+        self.altsnap_button.setText("Baixar")
+        self._show_error(error)
+        if error:
+            return
+        self._load_altsnap()
+        if self.altsnap_switch.isChecked():
+            self._altsnap_changed()  # já estava ligado: abre agora
+        else:
+            self.altsnap_switch.setChecked(True)  # quem baixou quer usar; grava e abre
+
+    def _open_altsnap_settings(self) -> None:
+        if not altsnap.open_own_settings():
+            self._show_error("Ative o AltSnap para abrir as opções dele.")
+
     def _advanced_page(self) -> Page:
         s = self._base
         page = Page("Avançado", "Só mexa aqui se algo não estiver funcionando bem.")
@@ -761,6 +882,7 @@ class HubSettingsWindow(QWidget):
             dualsense_battery=self.dualsense.isChecked(),
             follow_translucenttb=self.follow_glass.isChecked(),
             check_updates=self.check_updates.isChecked(),
+            altsnap_enabled=self.altsnap_switch.isChecked(),
             lite_mode=self.lite.isChecked(),
             motions=clean_motions({k: b.currentData() for k, b in self.motions.items()}),
             aliases=aliases,

@@ -15,6 +15,7 @@ def test_config_sobrevive_a_ida_e_volta(tmp_path):
         follow_translucenttb=False,
         show_history=False,
         check_updates=False,
+        altsnap_enabled=True,
         aliases={"xenta:FA60@B7A27E70": "Mouse da sala"},
         icons={"xenta:FA60@B7A27E70": "mouse"},
         off_bar=["mchose_v9"],
