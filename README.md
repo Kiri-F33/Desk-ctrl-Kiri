@@ -45,6 +45,9 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 - Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
 - Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Animações**. O **Modo lite** tira todas.
 
+**Versão nova**
+- O app consulta o GitHub uma vez por dia e avisa quando sai uma versão nova; nada é baixado sozinho. Para desligar: **Configurações → Geral → Avisar quando sair uma versão nova**.
+
 ![Configurações](assets/preview-settings.png)
 
 ## Compatibilidade
