@@ -27,13 +27,10 @@ def chamadas(monkeypatch):
     feitas = []
     monkeypatch.setattr(altsnap, "reload", lambda folder=None: feitas.append("reload"))
     monkeypatch.setattr(altsnap, "open_own_settings", lambda: feitas.append("opcoes") or False)
-    monkeypatch.setattr(
-        altsnap, "download_and_install", lambda folder=None: altsnap.install(_zip())
-    )
     return feitas
 
 
-def _window(config: Config | None = None, changed=lambda: None) -> HubSettingsWindow:
+def _window(config: Config | None = None) -> HubSettingsWindow:
     window = HubSettingsWindow(
         config or Config(),
         DisplaySettings(),
@@ -41,7 +38,6 @@ def _window(config: Config | None = None, changed=lambda: None) -> HubSettingsWi
         save=lambda *_: None,
         save_display=lambda *_: None,
         apply_autostart=lambda *_: None,
-        altsnap_changed=changed,
     )
     window.show()
     window.nav.setCurrentRow(window.pages["Janelas"])
@@ -55,42 +51,25 @@ def test_a_opcao_vem_desligada():
     assert from_dict({"altsnap_enabled": 1}).altsnap_enabled is False
 
 
-def test_sem_o_altsnap_a_pagina_so_oferece_baixar(qapp, chamadas):
+def test_abrir_a_pagina_deixa_o_altsnap_pronto_com_os_padroes(qapp, chamadas):
     window = _window()
-    assert window._altsnap_install_card.isVisible()
-    assert not any(card.isVisible() for card in window._altsnap_cards)
-
-
-def test_baixar_instala_liga_e_mostra_as_opcoes(qapp, chamadas):
-    avisos = []
-    window = _window(changed=lambda: avisos.append(1))
-    window.altsnap_button.click()
-    assert wait_for(altsnap.installed)
-    assert wait_for(lambda: not window._altsnap_install_card.isVisible())
-    assert all(card.isVisible() for card in window._altsnap_cards)
-    assert window.altsnap_switch.isChecked()  # quem baixou quer usar
+    assert altsnap.up_to_date()
+    assert window.altsnap_options["LMB"].currentData() == "Move"
+    assert window.altsnap_options["Aero"].isChecked() is True
+    assert window.altsnap_switch.isChecked() is False and window.error_label.isHidden()
+    window.altsnap_switch.setChecked(True)
     assert window.current_config(Config()).altsnap_enabled is True
-    assert window.error_label.isHidden()
 
 
-def test_baixar_com_a_opcao_ja_ligada_abre_na_hora(qapp, chamadas):
-    avisos = []
-    window = _window(Config(altsnap_enabled=True), changed=lambda: avisos.append(1))
-    window.altsnap_button.click()
-    assert wait_for(lambda: avisos == [1])
-
-
-def test_falha_ao_baixar_aparece_na_janela_e_deixa_tentar_de_novo(qapp, chamadas, monkeypatch):
+def test_pacote_ausente_aparece_na_janela_e_trava_as_opcoes(qapp, chamadas, monkeypatch):
     def falha(folder=None):
-        raise altsnap.AltSnapError("Não foi possível baixar o AltSnap: sem rede")
+        raise altsnap.AltSnapError("O pacote do AltSnap não está com o app: sumiu")
 
-    monkeypatch.setattr(altsnap, "download_and_install", falha)
+    monkeypatch.setattr(altsnap, "ensure_installed", falha)
     window = _window()
-    window.altsnap_button.click()
-    assert wait_for(lambda: window.error_label.isVisible())
-    assert "sem rede" in window.error_label.text()
-    assert window.altsnap_button.isEnabled() and window.altsnap_button.text() == "Baixar"
-    assert window._altsnap_install_card.isVisible()
+    window.apply_now()
+    assert "não está com o app" in window.error_label.text()
+    assert not window.altsnap_options["LMB"].isEnabled()
 
 
 def test_a_pagina_mostra_o_que_esta_no_arquivo_do_altsnap(qapp, chamadas):

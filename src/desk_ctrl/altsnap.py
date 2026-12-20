@@ -1,9 +1,10 @@
 """AltSnap: mover e redimensionar janelas segurando Alt, controlado daqui.
 
-O AltSnap (https://github.com/RamonUnch/AltSnap, GNU GPL v3) é um programa à parte. O Desk-ctrl não
-traz o código dele: baixa a versão oficial quando o usuário pede, confere o SHA-256, guarda em
-`%APPDATA%\\<app>\\AltSnap` e o abre com o ícone escondido. As opções ficam no `AltSnap.ini` dele,
-ao lado do executável; este módulo lê e grava nesse arquivo e manda o AltSnap reler.
+O AltSnap (https://github.com/RamonUnch/AltSnap, GNU GPL v3) é um programa à parte, de outro autor.
+O Desk-ctrl traz o pacote oficial dele, sem mudar nada (o zip em `vendor/`), confere o SHA-256,
+descompacta em `%APPDATA%\\<app>\\AltSnap` e o abre com o ícone escondido. As opções ficam no
+`AltSnap.ini` dele, ao lado do executável; este módulo lê e grava nesse arquivo e manda o AltSnap
+reler.
 
 Quem já usa um AltSnap próprio continua com o dele: se já houver um aberto, este não abre outro.
 """
@@ -15,23 +16,22 @@ import hashlib
 import io
 import shutil
 import subprocess
-import urllib.request
+import sys
+import time
 import uuid
 import zipfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from desk_ctrl.config import app_dir
-from desk_ctrl.identity import APP_NAME, APP_VERSION
 
 VERSION = "1.68"
 SOURCE_URL = "https://github.com/RamonUnch/AltSnap"
-ZIP_URL = f"{SOURCE_URL}/releases/download/{VERSION}/AltSnap{VERSION}bin_x64.zip"
+ZIP_NAME = f"AltSnap{VERSION}bin_x64.zip"  # o pacote oficial, como publicado em Releases
 ZIP_SHA256 = "7db3dad3746e7b23857db92fc05ee2d3e17eee1b28e237709a612366ba909c79"
 ZIP_MAX_BYTES = 4 * 1024 * 1024  # o oficial tem ~210 KB
 UNPACKED_MAX_BYTES = 16 * 1024 * 1024
-TIMEOUT_S = 20
+MARKER_NAME = "desk-ctrl-versao.txt"  # qual versão o Desk-ctrl descompactou ali
 
 EXE_NAME, INI_NAME = "AltSnap.exe", "AltSnap.ini"
 REQUIRED = (EXE_NAME, "hooks.dll", INI_NAME, "License.txt")
@@ -66,24 +66,29 @@ def installed(folder: Path | None = None) -> bool:
     return all((folder / name).is_file() for name in REQUIRED)
 
 
-# -- baixar e instalar --
+# -- instalar o pacote que vem com o app --
 
 
-def download(opener: Callable = urllib.request.urlopen) -> bytes:
-    """O zip oficial, já conferido. Levanta `AltSnapError` se não for exatamente ele."""
-    request = urllib.request.Request(ZIP_URL, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    try:
-        with opener(request, timeout=TIMEOUT_S) as response:
-            data = response.read(ZIP_MAX_BYTES + 1)
-    except (OSError, ValueError) as error:
-        raise AltSnapError(f"Não foi possível baixar o AltSnap: {error}") from error
-    check(data)
-    return data
+def bundled_zip() -> Path:
+    """O pacote oficial: dentro do programa gerado, ou em `vendor/` rodando pelo código."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "AltSnap" / ZIP_NAME
+    return Path(__file__).resolve().parents[2] / "vendor" / ZIP_NAME
 
 
 def check(data: bytes) -> None:
     if len(data) > ZIP_MAX_BYTES or hashlib.sha256(data).hexdigest() != ZIP_SHA256:
-        raise AltSnapError("O arquivo baixado não é o AltSnap oficial; nada foi instalado.")
+        raise AltSnapError("O pacote do AltSnap não é o oficial; nada foi instalado.")
+
+
+def read_bundle(path: Path | None = None) -> bytes:
+    """O zip que vem com o app, já conferido. Levanta `AltSnapError` se não for o oficial."""
+    try:
+        data = (path or bundled_zip()).read_bytes()
+    except OSError as error:
+        raise AltSnapError(f"O pacote do AltSnap não está com o app: {error}") from error
+    check(data)
+    return data
 
 
 def _members(archive: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
@@ -117,6 +122,7 @@ def install(data: bytes, folder: Path | None = None) -> Path:
         old_ini = ini_path(folder)
         if old_ini.is_file():
             shutil.copy2(old_ini, ini_path(staging))  # as escolhas do usuário ficam
+        (staging / MARKER_NAME).write_text(VERSION, encoding="utf-8")
         if folder.exists():
             shutil.rmtree(folder)
         staging.replace(folder)
@@ -128,8 +134,26 @@ def install(data: bytes, folder: Path | None = None) -> Path:
     return folder
 
 
-def download_and_install(folder: Path | None = None) -> Path:
-    return install(download(), folder)
+def up_to_date(folder: Path | None = None) -> bool:
+    """Está instalado, e na versão que vem com este Desk-ctrl?"""
+    folder = folder or install_dir()
+    try:
+        return installed(folder) and (folder / MARKER_NAME).read_text(encoding="utf-8") == VERSION
+    except OSError:
+        return False
+
+
+def ensure_installed(folder: Path | None = None) -> Path:
+    """Descompacta o pacote na primeira vez e quando o Desk-ctrl traz uma versão nova."""
+    folder = folder or install_dir()
+    if up_to_date(folder):
+        return folder
+    data = read_bundle()
+    if stop(folder):  # o executável antigo aberto impediria a troca
+        limit = time.monotonic() + 3.0
+        while running() and time.monotonic() < limit:
+            time.sleep(0.05)
+    return install(data, folder)
 
 
 # -- o programa aberto --
@@ -246,8 +270,10 @@ class Manager:
         if not enabled:
             stop(self._folder)
             self._started = False
-        elif installed(self._folder) and start(self._folder):
-            self._started = True
+        else:
+            ensure_installed(self._folder)
+            if start(self._folder):
+                self._started = True
 
     def close(self) -> None:
         """Ao sair do Desk-ctrl: fecha só se foi este app que abriu."""
