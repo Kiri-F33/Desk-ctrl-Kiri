@@ -209,3 +209,89 @@ def test_fechar_com_ajuste_invalido_avisa_uma_vez_antes_de_descartar(janela) -> 
     assert not window.close() and window.isVisible()
     assert "Feche de novo" in window.error_label.text()
     assert window.close() and not store.path.exists()
+
+
+def _estragar_luzes(window) -> None:
+    for box in window.lights.channels.values():
+        box.setChecked(False)
+
+
+def test_aviso_de_descarte_volta_depois_de_corrigir(janela) -> None:
+    window, _ = janela
+    _estragar_luzes(window)
+    assert not window.close()
+    window.lights.channels[1].setChecked(True)
+    window.lights.flush()
+    assert window.error_label.text() == ""
+    _estragar_luzes(window)
+    assert not window.close()  # problema novo, aviso novo
+    assert "Feche de novo" in window.error_label.text()
+
+
+def test_falha_ao_gravar_as_configuracoes_segura_a_janela(janela, monkeypatch) -> None:
+    window, _ = janela
+    gravadas, real = [], window._save_display
+
+    def cheio(settings) -> None:
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(window, "_save_display", cheio)
+    window.event_delay.setValue(window.event_delay.value() + 1)
+    window.apply_now()  # o prazo venceu e falhou; fechar tenta de novo e avisa
+    assert not window.close() and window.isVisible()
+    assert "disco cheio" in window.error_label.text()
+    assert "Feche de novo" in window.error_label.text()
+    monkeypatch.setattr(window, "_save_display", lambda s: (gravadas.append(s), real(s)))
+    assert window.close() and len(gravadas) == 1  # voltou a dar certo: grava em vez de descartar
+
+
+def test_luzes_validas_nao_escondem_a_falha_do_altsnap(janela, monkeypatch) -> None:
+    from desk_ctrl import altsnap
+
+    window, store = janela
+
+    def ocupado(*_args) -> None:
+        raise altsnap.AltSnapError("AltSnap.ini em uso")
+
+    monkeypatch.setattr(altsnap, "write_option", ocupado)
+    window._altsnap_pending[altsnap.OPTIONS[0].id] = altsnap.OPTIONS[0]
+    window.lights.port.setValue(5801)
+    assert not window.close() and window.isVisible()
+    assert "em uso" in window.error_label.text()
+    assert store.load().telemetry_port == 5801
+    assert window.close()
+
+
+def test_redefinir_fecha_mesmo_com_falha_anterior(janela, monkeypatch) -> None:
+    from desk_ctrl import hub_settings
+
+    window, _ = janela
+    gravadas = []
+    monkeypatch.setattr(window, "_save_display", gravadas.append)
+    monkeypatch.setattr(
+        hub_settings.QMessageBox,
+        "question",
+        lambda *_: hub_settings.QMessageBox.StandardButton.Yes,
+    )
+    window._save_problem = "falhou antes"
+    _estragar_luzes(window)
+    window._reset()
+    assert not window.isVisible()
+    assert gravadas == [hub_settings.DisplaySettings()]  # nada antigo por cima
+
+
+def test_monitor_novo_nao_fecha_a_janela_com_mudanca_por_gravar() -> None:
+    from desk_ctrl.hub_settings import HubSettingsOpener, HubSettingsWindow
+
+    window = Mock(spec=HubSettingsWindow)
+    window.nav = Mock()
+    window.save_pending.return_value = "Deixe ao menos um canal ligado."
+    dono = Mock()
+    HubSettingsOpener._rebuild(dono, window)
+    HubSettingsOpener._rebuild(dono, window)
+    window.close.assert_not_called()
+    dono.open.assert_not_called()
+    window.save_pending.return_value = ""
+    HubSettingsOpener._rebuild(dono, window)
+    window.close.assert_called_once_with()
+    dono.open.assert_called_once()
