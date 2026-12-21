@@ -201,7 +201,7 @@ class TestFlyout(unittest.TestCase):
 
     def test_buttons_do_not_take_focus(self):
         buttons = self.flyout.findChildren(QPushButton)
-        self.assertEqual(len(buttons), 11)
+        self.assertEqual(len(buttons), 15)  # 4 a mais: zonas do Ambilight
         for button in buttons:
             with self.subTest(button=button.accessibleName()):
                 self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)

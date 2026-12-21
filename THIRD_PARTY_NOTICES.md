@@ -4,7 +4,8 @@ O Desk-ctrl é distribuído sob a [licença MIT](LICENSE). Ele inclui ou deriva 
 
 ## desk-ctrl, de Patrick (patrickfgod)
 
-Base do projeto: painel, brilho DDC/CI, leitura de baterias, RGB Maxsun e o ícone.
+Base do projeto: painel, brilho DDC/CI, leitura de baterias, RGB Maxsun e o ícone. Também os
+modos vivos de RGB (Ambilight, Música, Temperatura e Corrida), das versões 2.0 e 2.1.
 <https://github.com/patrickfgod/desk-ctrl>
 
 ```

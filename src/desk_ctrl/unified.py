@@ -220,6 +220,8 @@ class UnifiedApp(QObject):
             devices=self._known_devices,
             reload=config_reload,
             latest_version=self._known_update,
+            load_lights=lambda: service.rgb_live.config_store.load(),
+            apply_lights=lambda config: service.submit(MenuAction("rgb_apply_config", config)),
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
         self.controller.settings_requested.connect(self.open_settings)
