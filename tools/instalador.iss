@@ -58,6 +58,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "..\dist\{#Nome}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
+; Textos completos da GPL v3 (AltSnap) e da LGPL v3 (Qt e PySide6).
+Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#Nome}"; Filename: "{app}\{#Nome}.exe"; AppUserModelID: "{#Nome}.Tray"; Comment: "Brilho, baterias e luzes"
