@@ -339,6 +339,9 @@ class DeskCtrlService:
 
     def _live_failed(self, error):
         log.warning("Modo vivo de RGB parou: %s", error)
+        with self._lock:  # o painel não pode continuar mostrando o modo como ligado
+            if self._state.rgb_mode in LIVE_RGB_MODE_KEYS and not self._state.rgb_off:
+                self._state = replace(self._state, rgb_off=True, last_rgb_label="Parado")
         self.report_error(error)
 
     def _rgb_action(self, action):
@@ -384,6 +387,8 @@ class DeskCtrlService:
             if not isinstance(config, RgbLiveConfig):
                 raise ValueError("Configuração RGB inválida")
             self.rgb_live.config_store.save(config)
+            # A zona escolhida antes no painel fica na memória do motor e venceria a gravada.
+            self.rgb_live.set_ambilight_zone(config.ambilight_zone)
             self._update(ambilight_zone=config.ambilight_zone)
             # A running live mode only reads the file when its thread starts.
             if not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS:
