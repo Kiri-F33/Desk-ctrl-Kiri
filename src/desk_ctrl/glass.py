@@ -89,16 +89,15 @@ def apply_effect(hwnd: int, glass: Glass | None) -> bool:
         color = 1 << 24 | blue << 16 | green << 8 | red
     try:
         corners = ct.c_int(CORNERS_ROUND if state else CORNERS_DEFAULT)
-        ct.WinDLL("dwmapi").DwmSetWindowAttribute(
+        ct.WinDLL("dwmapi", winmode=0x800).DwmSetWindowAttribute(
             w.HWND(hwnd), DWMWA_CORNERS, ct.byref(corners), 4
         )
         policy = _AccentPolicy(state, 0, color, 0)
         data = _CompositionData(
             WCA_ACCENT_POLICY, ct.cast(ct.byref(policy), ct.c_void_p), ct.sizeof(policy)
         )
-        change = bind(
-            ct.WinDLL("user32").SetWindowCompositionAttribute, w.BOOL, w.HWND, ct.c_void_p
-        )
+        user = ct.WinDLL("user32", winmode=0x800)
+        change = bind(user.SetWindowCompositionAttribute, w.BOOL, w.HWND, ct.c_void_p)
         return bool(change(hwnd, ct.byref(data)))
     except (OSError, AttributeError):
         return False
