@@ -6,6 +6,7 @@ Um cartão por opção, com menu lateral. Cada mudança vale na hora, sem botão
 from __future__ import annotations
 
 import copy
+import html
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
@@ -38,8 +39,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desk_ctrl import altsnap, aura_service, autostart, motion
-from desk_ctrl.altsnap_options import KEYS, NUMBER, SWITCH, TEXT
+from desk_ctrl import altsnap, altsnap_options, aura_service, autostart, motion
+from desk_ctrl.altsnap_options import KEYS, LIST, NUMBER, SHORTCUT, SWITCH, TEXT
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -85,6 +86,7 @@ from desk_ctrl.settings_rows import (
     OrderList,
     Page,
     ScheduleRow,
+    ShortcutEdit,
     Switch,
     WheelGuard,
     combo,
@@ -269,6 +271,8 @@ class HubSettingsWindow(QWidget):
             "QLabel#pageTitle { font-size: 26px; font-weight: 600; }"
             "QLabel#sectionTitle { font-size: 15px; font-weight: 600; padding: 4px 0; }"
             "QLabel#cardTitle { font-size: 14px; }"
+            "QFrame#expandHeader QLabel#cardTitle { font-weight: 600; }"
+            f"QLabel#cardTitle:disabled {{ color: {faded}; }}"
             "QLabel#monitorTitle { font-size: 15px; font-weight: 600; }"
             f"QLabel#cardHint {{ font-size: 12px; color: {c['hint']}; }}"
             f"QLabel#cardHint:disabled {{ color: {faded}; }}"
@@ -614,6 +618,7 @@ class HubSettingsWindow(QWidget):
         )
         self.altsnap_options: dict[str, QWidget] = {}
         self._altsnap_cards: list[QWidget] = []  # o que só serve com o AltSnap pronto
+        self._altsnap_syncs: list = []
         self._altsnap_pending: dict[str, altsnap.Option] = {}
         self._altsnap_timer = QTimer(self)
         self._altsnap_timer.setSingleShot(True)
@@ -626,12 +631,17 @@ class HubSettingsWindow(QWidget):
             self._altsnap_cards.append(page.card(opt.title, opt.hint, self._altsnap_control(opt)))
         page.section("Todas as outras opções")
         self.altsnap_groups: dict[str, Expander] = {}
+        self._altsnap_rows: dict[str, QWidget] = {}
         for title, hint, options in altsnap.GROUPS:
             group = self.altsnap_groups[title] = Expander(title, hint)
             for opt in options:
-                group.add(opt.title, opt.hint, self._altsnap_control(opt))
+                control = self._altsnap_control(opt)
+                row = group.add(opt.title, opt.hint, control, below=opt.kind == LIST)
+                self._altsnap_rows[opt.id] = row
             page.body.addWidget(group)
             self._altsnap_cards.append(group)
+        for master in ("Input.ModKey", "Input.TTBActions", "Zones.UseZones"):
+            self._altsnap_follow(master)
         more = QPushButton("Abrir")
         more.setMinimumSize(110, CONTROL_HEIGHT)
         more.clicked.connect(self._open_altsnap_settings)
@@ -664,19 +674,26 @@ class HubSettingsWindow(QWidget):
             control = Switch(False)
             control.toggled.connect(changed)
         elif opt.kind == NUMBER:
-            control = spin(opt.low, opt.high, int(opt.default))
+            control = spin(opt.low, opt.high, int(opt.default), opt.unit)
             control.valueChanged.connect(changed)
-        elif opt.kind == TEXT:
+        elif opt.kind == SHORTCUT:
+            control = ShortcutEdit()
+            control.keySequenceChanged.connect(changed)
+        elif opt.kind in (TEXT, LIST):
             control = QLineEdit()
             control.setMinimumSize(280, CONTROL_HEIGHT)
             control.textEdited.connect(changed)
+            if opt.kind == LIST:  # a lista inteira, com espaço para quebrar a linha
+                control.textChanged.connect(
+                    lambda text: control.setToolTip(html.escape(text).replace(",", ", "))
+                )
         else:  # lista pronta; a de teclas também aceita o que for digitado
             control = combo(opt.choices, opt.default)
+            control.setMinimumWidth(280)  # uma coluna só, em vez de uma largura por lista
             control.setMaximumWidth(360)
             if opt.kind == KEYS:
                 control.setEditable(True)
                 control.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-                control.setMinimumWidth(220)
                 control.editTextChanged.connect(changed)
             control.currentIndexChanged.connect(changed)
         for part in (control, *control.findChildren(QLineEdit)):  # a caixa de dentro também
@@ -684,13 +701,41 @@ class HubSettingsWindow(QWidget):
         self.altsnap_options[opt.id] = control
         return control
 
+    def _altsnap_follow(self, master: str) -> None:
+        """Esmaece o que não faz nada enquanto a opção de que depende estiver desligada."""
+        extra = {o.id for o in altsnap_options.mouse("B") + altsnap_options.mouse("TB")}
+        title = {o.id for o in altsnap_options.mouse("T")}
+        rows = {
+            "Input.ModKey": extra,
+            "Input.TTBActions": title,
+            "Zones.UseZones": {
+                i for i in self._altsnap_rows
+                if i.startswith("Zones.") and i not in (master, "Zones.FancyZone")
+            },
+        }[master]  # fmt: skip
+        opt = next(o for o in altsnap.OPTIONS if o.id == master)
+
+        def sync(*_args) -> None:
+            on = self._altsnap_value(opt) not in ("", "0")
+            for row in rows:
+                self._altsnap_rows[row].setEnabled(on)
+
+        control = self.altsnap_options[master]
+        control.currentIndexChanged.connect(sync)
+        if control.isEditable():
+            control.editTextChanged.connect(sync)
+        self._altsnap_syncs.append(sync)
+        sync()
+
     def _altsnap_value(self, opt: altsnap.Option) -> str:
         control = self.altsnap_options[opt.id]
         if opt.kind == SWITCH:
             return "1" if control.isChecked() else "0"
         if opt.kind == NUMBER:
             return str(control.value())
-        if opt.kind == TEXT:
+        if opt.kind == SHORTCUT:
+            return str(control.value())
+        if opt.kind in (TEXT, LIST):
             return control.text().strip()
         if opt.kind == KEYS:
             typed = control.currentText().strip()
@@ -708,9 +753,13 @@ class HubSettingsWindow(QWidget):
                     control.setValue(int(value))
                 except ValueError:
                     control.setValue(int(opt.default))
-            elif opt.kind == TEXT:
+            elif opt.kind == SHORTCUT:
+                control.set_value(int(value) if value.isdecimal() else 0)
+            elif opt.kind in (TEXT, LIST):
                 control.setText(value)
                 control.setCursorPosition(0)
+                if opt.kind == LIST:
+                    control.setToolTip(html.escape(value).replace(",", ", "))
             elif control.findData(value) >= 0:
                 control.setCurrentIndex(control.findData(value))
             elif opt.kind == KEYS:
@@ -732,6 +781,8 @@ class HubSettingsWindow(QWidget):
             return
         for opt in altsnap.OPTIONS:
             self._altsnap_show(opt, altsnap.current(opt))
+        for sync in self._altsnap_syncs:  # os valores entram com os sinais bloqueados
+            sync()
 
     def _altsnap_touch(self, opt: altsnap.Option) -> None:
         self._altsnap_pending[opt.id] = opt

@@ -295,3 +295,13 @@ def test_monitor_novo_nao_fecha_a_janela_com_mudanca_por_gravar() -> None:
     HubSettingsOpener._rebuild(dono, window)
     window.close.assert_called_once_with()
     dono.open.assert_called_once()
+
+
+def test_canal_desligado_esmaece_os_leds_dele(janela) -> None:
+    window, _ = janela
+    luzes = window.lights
+    assert luzes.leds[1].isEnabled() and luzes.strip.isEnabled()
+    luzes.channels[1].setChecked(False)
+    assert not luzes.leds[1].isEnabled() and not luzes.strip.isEnabled()
+    assert luzes.leds[2].isEnabled()
+    assert luzes.leds[2].accessibleName() == "LEDs do canal 2"

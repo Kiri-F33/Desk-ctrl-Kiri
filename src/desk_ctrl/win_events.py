@@ -74,6 +74,33 @@ def parse_keys(text: str) -> tuple[int, int] | None:
     return mods, vk
 
 
+def keys_text(mods: int, vk: int) -> str | None:
+    """O contrário de `parse_keys`: o texto da combinação; None se não há como escrevê-la."""
+    names = [k for k, code in _VK.items() if code == vk]
+    if names:
+        key = int(names[0])
+    elif 0x70 <= vk <= 0x87:
+        key = int(_K.Key_F1) + vk - 0x70
+    else:
+        to_char = ct.WinDLL("user32", winmode=0x800).MapVirtualKeyW
+        to_char.argtypes, to_char.restype = [wt.UINT, wt.UINT], wt.UINT
+        key = ord(chr(to_char(vk, 2) & 0x7FFF).upper()[0])  # 2 = MAPVK_VK_TO_CHAR
+        if not 0x21 <= key <= 0xFF:
+            return None
+    flags = Qt.KeyboardModifier.NoModifier
+    for flag, value in (
+        (Qt.KeyboardModifier.AltModifier, MOD_ALT),
+        (Qt.KeyboardModifier.ControlModifier, MOD_CONTROL),
+        (Qt.KeyboardModifier.ShiftModifier, MOD_SHIFT),
+        (Qt.KeyboardModifier.MetaModifier, MOD_WIN),
+    ):
+        if mods & value:
+            flags |= flag
+    sequence = QKeySequence(QKeyCombination(flags, Qt.Key(key)))
+    text = sequence.toString(QKeySequence.SequenceFormat.PortableText)
+    return text if parse_keys(text) == (mods, vk) else None
+
+
 class SystemWindow(QWidget):
     """Janela nunca mostrada que recebe os avisos do Windows."""
 

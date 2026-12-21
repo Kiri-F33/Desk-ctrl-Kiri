@@ -120,7 +120,10 @@ def build_stylesheet(dark: bool, glass=None) -> str:
         QPushButton#linkBtn:checked:hover {{ background-color: {link_hover}; }}
         QPushButton#modeBtn, QPushButton#chipBtn, QPushButton#segBtn, QPushButton#zoneBtn {{ font-size: 11px; }}
         QPushButton#modeBtn::menu-indicator {{ image: none; width: 0; }}
-        QPushButton#iconBtn {{ min-width: 9px; }}
+        QPushButton#iconBtn, QPushButton#linkBtn {{ min-width: 14px; min-height: 20px; }}
+        QPushButton#iconBtn, QPushButton#linkBtn, QPushButton#modeBtn, QPushButton#chipBtn {{
+            border-color: {"transparent" if dark else "#CFCFD6"};
+        }}
         QPushButton#iconBtn[busy="true"] {{ background-color: {button}; }}
         QFrame#segmentedBar {{ background-color: {button}; border-radius: 6px; }}
         QPushButton#segBtn, QPushButton#zoneBtn {{ padding: 1px 4px; }}
