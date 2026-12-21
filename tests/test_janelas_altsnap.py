@@ -75,8 +75,7 @@ def test_pacote_ausente_aparece_na_janela_e_trava_as_opcoes(qapp, chamadas, monk
         raise altsnap.AltSnapError("O pacote do AltSnap não está com o app: sumiu")
 
     monkeypatch.setattr(altsnap, "ensure_installed", falha)
-    window = _window()
-    window.apply_now()
+    window = _window()  # o aviso aparece ao entrar na página, sem precisar mexer em nada
     assert "não está com o app" in window.error_label.text()
     assert not window.altsnap_options["Input.LMB"].isEnabled()
 
@@ -186,3 +185,38 @@ def test_altsnap_que_nao_abre_vira_aviso_e_o_app_segue(app):
     app.cfg = replace(app.cfg, altsnap_enabled=True)
     app.start()
     assert wait_for(lambda: "AltSnap" in app.host.service.state.status_message)
+
+
+
+def test_abrir_as_configuracoes_sem_ir_a_janelas_nao_mexe_no_altsnap(qapp, chamadas, monkeypatch):
+    monkeypatch.setattr(altsnap, "ensure_installed", lambda folder=None: pytest.fail("preparou"))
+    window = HubSettingsWindow(
+        Config(), DisplaySettings(), False,
+        save=lambda *_: None, save_display=lambda *_: None, apply_autostart=lambda *_: None,
+    )  # fmt: skip
+    window.show()
+    QApplication.processEvents()
+    window.close()
+    assert not altsnap.installed() and chamadas == []
+
+
+def test_gravacao_que_falha_nao_perde_as_outras_mudancas(qapp, chamadas, monkeypatch):
+    window = _window()
+    window.altsnap_options["Input.RMB"].setCurrentIndex(
+        window.altsnap_options["Input.RMB"].findData("Close")
+    )
+    window.altsnap_options["Advanced.SnapGap"].setValue(-4)
+    real, tentativas = altsnap.write_option, []
+
+    def ocupado(section, key, value, path=None):
+        tentativas.append(key)
+        raise altsnap.AltSnapError("AltSnap.ini em uso")
+
+    monkeypatch.setattr(altsnap, "write_option", ocupado)
+    window._flush_altsnap()
+    assert "em uso" in window.error_label.text() and len(window._altsnap_pending) == 2
+    monkeypatch.setattr(altsnap, "write_option", real)
+    window._flush_altsnap()  # a próxima tentativa (ou fechar a janela) grava as duas
+    assert not window._altsnap_pending
+    assert altsnap.read_option("Input", "RMB") == "Close"
+    assert altsnap.read_option("Advanced", "SnapGap") == "-4"

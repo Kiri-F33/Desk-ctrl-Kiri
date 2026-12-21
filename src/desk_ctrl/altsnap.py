@@ -123,15 +123,28 @@ def install(data: bytes, folder: Path | None = None) -> Path:
         if old_ini.is_file():
             shutil.copy2(old_ini, ini_path(staging))  # as escolhas do usuário ficam
         (staging / MARKER_NAME).write_text(VERSION, encoding="utf-8")
-        if folder.exists():
-            shutil.rmtree(folder)
-        staging.replace(folder)
+        _swap(staging, folder)
     except (OSError, zipfile.BadZipFile) as error:
         shutil.rmtree(staging, ignore_errors=True)
         if isinstance(error, AltSnapError):
             raise
         raise AltSnapError(f"Não foi possível instalar o AltSnap: {error}") from error
     return folder
+
+
+def _swap(staging: Path, folder: Path) -> None:
+    """Põe a pasta nova no lugar. Se não der, a antiga volta inteira, com o `AltSnap.ini`."""
+    if not folder.exists():
+        staging.replace(folder)
+        return
+    old = folder.with_name(f"{folder.name}.{uuid.uuid4().hex}.antiga")
+    folder.replace(old)  # com o AltSnap ainda aberto falha aqui, antes de qualquer perda
+    try:
+        staging.replace(folder)
+    except OSError:
+        old.replace(folder)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def up_to_date(folder: Path | None = None) -> bool:
@@ -153,6 +166,10 @@ def ensure_installed(folder: Path | None = None) -> Path:
         limit = time.monotonic() + 3.0
         while running() and time.monotonic() < limit:
             time.sleep(0.05)
+        if running():  # não fechou (por exemplo, aberto como administrador): nada é trocado
+            raise AltSnapError(
+                "O AltSnap não fechou para ser atualizado. Feche-o pelo ícone dele e tente de novo."
+            )
     return install(data, folder)
 
 
@@ -299,7 +316,8 @@ def write_option(section: str, key: str, value: str, path: Path | None = None) -
     path = path or ini_path()
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     if not kernel32.WritePrivateProfileStringW(section, key, value, str(path)):
-        raise AltSnapError(f"Não foi possível gravar em {path.name}: {ctypes.FormatError()}")
+        code = ctypes.get_last_error()  # a DLL guarda o erro aqui; o GetLastError já pode ser outro
+        raise AltSnapError(f"Não foi possível gravar em {path.name}: {ctypes.FormatError(code)}")
     kernel32.WritePrivateProfileStringW(None, None, None, str(path))  # descarrega o cache
 
 
