@@ -2,6 +2,7 @@
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from .win32_common import Guid, bind, format_win32_error, get_app_data_dir
 from contextlib import ExitStack
@@ -9,6 +10,7 @@ import ctypes as ct
 from ctypes import wintypes as wt
 from dataclasses import asdict, dataclass
 import sys
+import time
 from uuid import UUID, uuid4
 
 
@@ -479,6 +481,132 @@ def restore_default_effect(transport, snapshot_store, fallback_states=FACTORY_DE
         # A global commit would force the first two modes back to static.
         transport.write_register(channel.commit, b"\x01")
     return True
+
+
+def selected_channels(active_channels=(1, 2, 3, 4)) -> tuple[Channel, ...]:
+    if (not isinstance(active_channels, (list, tuple)) or not active_channels
+            or any(type(n) is not int or not 1 <= n <= 4 for n in active_channels)):
+        raise ValueError("Informe canais de 1 a 4")
+    return tuple(DEFAULT_CHANNELS[n - 1] for n in sorted(set(active_channels)))
+
+
+def validate_channel_led_counts(channel_led_counts):
+    if channel_led_counts is None:
+        return {}
+    pairs = channel_led_counts.items() if isinstance(channel_led_counts, Mapping) else channel_led_counts
+    counts = {}
+    try:
+        for ch, count in pairs:
+            if type(ch) is not int or not 1 <= ch <= len(DEFAULT_CHANNELS):
+                raise ValueError("Canal RGB fora de 1 a 4")
+            limit = DEFAULT_CHANNELS[ch - 1].leds_const
+            if type(count) is not int or not 1 <= count <= limit:
+                raise ValueError(f"Canal {ch} aceita de 1 a {limit} LEDs")
+            if ch in counts and counts[ch] != count:
+                raise ValueError(f"Quantidades conflitantes no canal {ch}")
+            counts[ch] = count
+    except TypeError as error:
+        raise ValueError("Informe pares de canal e quantidade") from error
+    return dict(sorted(counts.items()))
+
+
+def validate_live_brightness(level):
+    if type(level) is not int or not 0 <= level <= 4:
+        raise ValueError(f"Brilho RGB inválido: {level}")
+    return level
+
+
+def prepare_live_stream(transport, channels=DEFAULT_CHANNELS, brightness=0, snapshot_store=None):
+    validate_live_brightness(brightness)
+    if snapshot_store is not None:
+        capture_default_snapshot_if_needed(transport, snapshot_store)
+    for channel in channels:
+        for field, value in zip(FIELDS, (1, 0, 0, brightness)):
+            transport.write_register(getattr(channel, field), bytes([value]))
+        transport.write_register(channel.address, bytes(3 * channel.leds_const))
+        transport.write_register(channel.commit, b"\x01")
+
+
+def _write_pixels(transport, channel, pixel, brightness, count=None):
+    transport.write_register(channel.address, pixel * (channel.leds_const if count is None else count))
+    if brightness is not None:
+        transport.write_register(channel.brightness, bytes([brightness]))
+    transport.write_register(channel.commit, b"\x01")
+
+
+def write_live_frame(transport, rgb, channels=DEFAULT_CHANNELS, brightness=None, led_counts=None):
+    counts = validate_channel_led_counts(led_counts)
+    if brightness is not None:
+        validate_live_brightness(brightness)
+    pixel = encode_wire_pixel(rgb)
+    for channel in channels:
+        count = counts.get(DEFAULT_CHANNELS.index(channel) + 1) if counts else None
+        _write_pixels(transport, channel, pixel, brightness, count)
+
+
+def encode_wire_pixels(pixels, wire_count) -> bytes:
+    """Encode per-LED pixels, padding unused wire LEDs with black (exactly wire_count * 3 bytes)."""
+    if type(wire_count) is not int or wire_count < 1:
+        raise ValueError("Quantidade de LEDs no fio inválida")
+    pixels = list(pixels)
+    if not 1 <= len(pixels) <= wire_count:
+        raise ValueError(f"Informe de 1 a {wire_count} pixels")
+    data = b"".join(encode_wire_pixel(pixel) for pixel in pixels)
+    return data + bytes(3 * (wire_count - len(pixels)))
+
+
+def write_channel_pixels(transport, channel, pixels, wire_count=None, brightness=None):
+    wire = channel.leds_const if wire_count is None else wire_count
+    if type(wire) is not int or not 1 <= wire <= channel.leds_const:
+        raise ValueError(f"O canal aceita de 1 a {channel.leds_const} LEDs")
+    if brightness is not None:
+        validate_live_brightness(brightness)
+    transport.write_register(channel.address, encode_wire_pixels(pixels, wire))
+    if brightness is not None:
+        transport.write_register(channel.brightness, bytes([brightness]))
+    transport.write_register(channel.commit, b"\x01")
+
+
+def write_live_channel_frames(transport, channel_frames, channels=DEFAULT_CHANNELS, brightness=None,
+                              led_counts=None):
+    """Write a solid (r, g, b) or a per-LED pixel sequence for each channel index (1..4)."""
+    counts = validate_channel_led_counts(led_counts)
+    if brightness is not None:
+        validate_live_brightness(brightness)
+    for channel in channels:
+        index = DEFAULT_CHANNELS.index(channel) + 1
+        if index not in channel_frames:
+            continue
+        frame = channel_frames[index]
+        if len(frame) == 3 and all(type(v) is int for v in frame):
+            _write_pixels(transport, channel, encode_wire_pixel(frame), brightness, counts.get(index))
+        else:
+            write_channel_pixels(transport, channel, frame, counts.get(index), brightness)
+
+
+def probe_channels(controller, duration_s=2.0, sleep=time.sleep, on_channel=None) -> tuple[int, ...]:
+    with controller.transport_factory() as usb:
+        states = read_channel_states(usb)
+        buffers = [usb.read_register(c.address, 3 * c.leds_const) for c in DEFAULT_CHANNELS]
+        if controller.store.load() is None and not is_forced_static_state(states):
+            controller.store.save(states)
+        try:
+            apply_off(usb)
+            for index, channel in enumerate(DEFAULT_CHANNELS, 1):
+                write_live_frame(usb, (0, 221, 255), (channel,), 0)
+                if on_channel:
+                    on_channel(index)
+                sleep(duration_s)
+                _write_pixels(usb, channel, bytes(3), RGB_BRIGHTNESS_OFF)
+        finally:
+            try:
+                for channel, data in zip(DEFAULT_CHANNELS, buffers):
+                    usb.write_register(channel.address, data)
+                restore_default_effect(usb, None, states)
+            except OSError:
+                restore_default_effect(usb, controller.store)
+                raise
+    return (1, 2, 3, 4)
 
 
 def probe_device(transport) -> dict:
