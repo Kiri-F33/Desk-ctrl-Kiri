@@ -698,14 +698,14 @@ class TestFlyout(unittest.TestCase):
         refresh = self.flyout._refresh_btn
         self.flyout.apply_state(replace(STATE, refreshing_batteries=True))
         self.assertTrue(refresh.property("busy"))
-        self.assertEqual(refresh.text(), "…")
+        self.assertEqual(refresh.text(), ui_qt.ICON_BUSY)
         self.assertEqual(refresh.toolTip(), "Atualizando baterias...")
         self.assertFalse(refresh.isEnabled())
         refresh.click()
         self.service.submit.assert_not_called()
         self.flyout.apply_state(STATE)
         self.assertFalse(refresh.property("busy"))
-        self.assertEqual(refresh.text(), "↻")
+        self.assertEqual(refresh.text(), ui_qt.ICON_REFRESH)
         self.assertEqual(refresh.toolTip(), "Atualizar baterias")
         self.assertTrue(refresh.isEnabled())
 

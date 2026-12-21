@@ -314,3 +314,94 @@ def test_contorno_de_foco_so_pelo_teclado(qapp) -> None:
     ):
         chave.focusInEvent(QFocusEvent(QFocusEvent.Type.FocusIn, motivo))
         assert chave._ring is contorno
+
+
+def test_cor_escolhida_mantem_a_letra_e_vai_para_o_arquivo(qapp, chamadas) -> None:
+    from PySide6.QtGui import QColor
+
+    window = _window()
+    marca = window.altsnap_options["Input.PinColor"]
+    assert marca.color() == QColor(255, 255, 0) and marca.letter.text() == "T"
+    marca.set_color(QColor(1, 2, 171))
+    window._flush_altsnap()
+    assert altsnap.read_option("Input", "PinColor") == "01 02 AB 54"
+    marca.letter.textEdited.emit("Z")
+    window._flush_altsnap()
+    assert altsnap.read_option("Input", "PinColor") == "01 02 AB 5A"
+    assert window.altsnap_options["Input.FrameColor"].letter is None
+
+
+@pytest.mark.parametrize("texto", ["", "roxo", "FF 00", "FF 00 100", "-1 00 00"])
+def test_cor_invalida_no_arquivo_nao_quebra_nem_se_perde(qapp, texto: str) -> None:
+    from PySide6.QtGui import QColor
+
+    from desk_ctrl.settings_rows import ColorEdit
+
+    campo = ColorEdit("80 00 88")
+    campo.set_value(texto)
+    assert campo.value() == texto and campo.color() == QColor(0x80, 0, 0x88)
+
+
+def test_itens_marcados_viram_a_soma(qapp, chamadas) -> None:
+    window = _window()
+    botoes = window.altsnap_options["Advanced.BLCapButtons"]
+    assert botoes.items[1].isChecked() and botoes.items[2].isChecked()
+    botoes.items[2].trigger()
+    botoes.items[1 << 20].trigger()
+    window._flush_altsnap()
+    assert altsnap.read_option("Advanced", "BLCapButtons") == str(1 + (1 << 20))
+    menu = window.altsnap_options["Advanced.ACMenuItems"]
+    assert menu.text() == "Todos" and menu.all.isChecked()
+    menu.items[4096].trigger()  # sem o Fechar; as divisórias continuam
+    assert menu.value() == 1048575 - 4096 and not menu.all.isChecked()
+    menu.items[4096].trigger()
+    assert menu.value() == -1
+    menu.all.trigger()
+    assert menu.value() == 0 and menu.text() == "Nenhum"
+
+
+def test_soma_com_botao_fora_da_lista_nao_perde_o_botao(qapp) -> None:
+    from desk_ctrl.settings_rows import MaskButton
+
+    campo = MaskButton((("1", "Um"), ("2", "Dois")), 255)
+    campo.set_value(64)
+    assert campo.text() == "Personalizado"
+    campo.items[1].trigger()
+    assert campo.value() == 65
+
+
+def test_menu_de_marcar_continua_aberto(qapp, chamadas) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    window = _window()
+    botoes = window.altsnap_options["Advanced.BLCapButtons"]
+    lista = botoes.menu()
+    lista.popup(window.pos())
+    for bit in (4, 8):
+        centro = lista.actionGeometry(botoes.items[bit]).center()
+        QTest.mouseClick(lista, Qt.MouseButton.LeftButton, pos=centro)
+    assert lista.isVisible() and botoes.value() == 15
+    lista.setActiveAction(botoes.items[8])
+    QTest.keyClick(lista, Qt.Key.Key_Space)
+    assert lista.isVisible() and botoes.value() == 7
+    lista.close()
+
+
+@pytest.mark.parametrize("ligada", [False, True])
+def test_opcoes_do_windows_8_so_aparecem_se_ja_estiverem_em_uso(qapp, chamadas, ligada) -> None:
+    from desk_ctrl.altsnap_options import OLD_WINDOWS
+
+    altsnap.install(_zip())
+    altsnap.write_option("General", "InactiveScroll", str(int(ligada)))
+    window = _window()
+    assert {window._altsnap_rows[i].isHidden() for i in OLD_WINDOWS} == {not ligada}
+
+
+def test_segunda_acao_na_barra_de_titulo_precisa_das_duas_opcoes(qapp, chamadas) -> None:
+    window = _window()
+    linha, opcoes = window._altsnap_rows["Input.LMBTB"], window.altsnap_options
+    opcoes["Input.ModKey"].setCurrentIndex(opcoes["Input.ModKey"].findData("5B 5C"))
+    assert not linha.isEnabled()
+    opcoes["Input.TTBActions"].setCurrentIndex(1)
+    assert linha.isEnabled()

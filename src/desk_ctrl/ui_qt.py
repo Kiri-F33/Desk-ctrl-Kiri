@@ -68,6 +68,11 @@ def _rgba(color) -> str:
     return "rgba({}, {}, {}, {})".format(*color)
 
 
+# desenhos da "Segoe Fluent Icons" (Windows 11) e da "Segoe MDL2 Assets" (Windows 10)
+ICON_REFRESH, ICON_BUSY, ICON_SETTINGS, ICON_LINK = "\ue72c", "\ue712", "\ue713", "\ue71b"
+ICON_SUN, ICON_MOON = "\ue706", "\ue708"
+
+
 def build_stylesheet(dark: bool, glass=None) -> str:
     (bg, border, text, secondary, button, hover, separator, groove,
      fill, handle, active, active_border) = (
@@ -94,7 +99,10 @@ def build_stylesheet(dark: bool, glass=None) -> str:
         }}
         QLabel, QPushButton {{ color: {text}; font-size: 12px; }}
         QFrame#batteryPill QLabel {{ font-size: 11px; }}
-        QLabel#batteryValue, QPushButton#linkBtn, QPushButton#iconBtn {{ font-family: "Segoe UI Symbol"; }}
+        QLabel#batteryValue {{ font-family: "Segoe UI Symbol"; }}
+        QPushButton#linkBtn, QPushButton#iconBtn {{
+            font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 13px;
+        }}
         QLabel#section, QLabel#secondary {{ color: {secondary}; }}
         QLabel#section {{ color: {title}; font-size: 12px; font-weight: 600; }}
         QLabel#blockTitle {{ font-weight: 600; }}
@@ -846,7 +854,7 @@ class DeskCtrlFlyout(QWidget):
         self._body.setContentsMargins(12, 10, 12, 12)
         self._body.setSpacing(6)
 
-        self._refresh_btn = QPushButton("↻", objectName="iconBtn", toolTip="Atualizar baterias e monitores",
+        self._refresh_btn = QPushButton(ICON_REFRESH, objectName="iconBtn", toolTip="Atualizar baterias e monitores",
                                         accessibleName="Atualizar baterias e monitores")
         self._refresh_btn.clicked.connect(self._refresh_batteries_manually)
         self._theme_btn = QPushButton(objectName="iconBtn")
@@ -855,11 +863,12 @@ class DeskCtrlFlyout(QWidget):
         self._theme_btn.clicked.connect(on_toggle_theme)
         header = [self._theme_btn, self._refresh_btn]
         if on_settings is not None:
-            self.settings_button = QPushButton("\u2699\ufe0e", objectName="iconBtn", toolTip="Configurações",
+            self.settings_button = QPushButton(ICON_SETTINGS, objectName="iconBtn", toolTip="Configurações",
                                                accessibleName="Configurações")
             self.settings_button.clicked.connect(on_settings)
             header.append(self.settings_button)
-        self._add_header("Baterias", *header)
+        self._add_header("Desk-ctrl", *header)  # valem para o painel todo
+        self._add_header("Baterias")
         self._battery_grid = QGridLayout()
         self._battery_grid.setSpacing(6)
         self._battery_grid.setColumnStretch(0, 1)
@@ -867,7 +876,7 @@ class DeskCtrlFlyout(QWidget):
         self._body.addLayout(self._battery_grid)
         self._body.addSpacing(6)
 
-        self.link = QPushButton("🔗\ufe0e", objectName="linkBtn", checkable=True,
+        self.link = QPushButton(ICON_LINK, objectName="linkBtn", checkable=True,
                                 toolTip="Vincular brilho dos monitores")
         self.link.setAccessibleName(self.link.toolTip())
         self.link.toggled.connect(self._link_brightness)
@@ -1053,7 +1062,7 @@ class DeskCtrlFlyout(QWidget):
     def _paint_theme(self, dark):
         self._dark = dark
         self._glass = self._update_glass() if self._opening or self.isVisible() else None
-        self._theme_btn.setText("☀\ufe0e" if dark else "☾")
+        self._theme_btn.setText(ICON_SUN if dark else ICON_MOON)
         theme_label = "Usar tema claro" if dark else "Usar tema escuro"
         self._theme_btn.setToolTip(theme_label)
         self._theme_btn.setAccessibleName(theme_label)
@@ -1266,7 +1275,7 @@ class DeskCtrlFlyout(QWidget):
         self._sync_charge_timer()
         busy = state.refreshing_batteries
         _set_style_property(self._refresh_btn, "busy", busy)
-        self._refresh_btn.setText("…" if busy else "↻")
+        self._refresh_btn.setText(ICON_BUSY if busy else ICON_REFRESH)
         self._refresh_btn.setToolTip("Atualizando baterias..." if busy else "Atualizar baterias")
         self._refresh_btn.setEnabled(not busy)
         self._rgb_section.setVisible(state.rgb_available)
