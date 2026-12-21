@@ -195,7 +195,7 @@ class TestFlyout(unittest.TestCase):
                          "Periférico…")
         self.flyout._refresh_btn.click()
         self.assertEqual([c.args[0].kind for c in self.service.submit.call_args_list],
-                         ["refresh_batteries", "refresh_monitors"])
+                         ["refresh_batteries", "refresh_monitors", "rgb_check"])
         self.assertEqual(len(self.flyout.findChildren(ui_qt.WheelSlider)), 3)  # 2 monitores e o de todos
         self.assertTrue(self.flyout.link.isEnabled())
 
@@ -504,6 +504,18 @@ class TestFlyout(unittest.TestCase):
         card.apply_state(STATE)
         self.assertFalse(card._rgb_section.isHidden())
         self.assertTrue(all(button.isEnabled() for button in controls))
+
+    def test_closing_mid_drag_does_not_freeze_the_color_bar(self):
+        bar = self.flyout.color_bar
+        self.flyout.show()
+        bar.resize(254, 22)
+        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=QPoint(34, 11))
+        self.assertTrue(bar._dragging)
+        self.flyout.hide()  # Esc ou clique fora, com o botão ainda apertado
+        self.assertFalse(bar._dragging)
+        self.assertEqual(self.service.submit.call_args.args[0].kind, "rgb_color")
+        bar.show_color((0, 0, 255))  # as cores seguintes voltam a aparecer
+        self.assertEqual(QColor(*bar.color_at(bar._place)).hue(), 240)
 
     def test_rgb_controls_and_status(self):
         bar = self.flyout.color_bar

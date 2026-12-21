@@ -573,6 +573,14 @@ class ColorBar(QWidget):
             self._timer.stop()
             self._send()
 
+    def finish_drag(self):
+        """O painel fechou no meio de um arrasto: vale a cor em que o mouse estava."""
+        if self._dragging:
+            self._dragging = False
+            self._knob.set_held(False)
+        self._timer.stop()
+        self._send()
+
     def enterEvent(self, event):
         self._knob.set_hover(True)
         super().enterEvent(event)
@@ -1013,6 +1021,7 @@ class DeskCtrlFlyout(QWidget):
             self._open_refresh_timer.start()
         self._submit(MenuAction("refresh_batteries"))
         self._submit(MenuAction("refresh_monitors"))
+        self._submit(MenuAction("rgb_check", "sensors"))  # controlador ou sensor ligado depois
 
     def _advance_charge(self):
         if not motion.style("charging"):  # desligada nas Configurações com o painel aberto
@@ -1460,6 +1469,7 @@ class DeskCtrlFlyout(QWidget):
         self._keeper.closed(reason)
         self._flush_brightness()
         self._brightness_timer.stop()
+        self.color_bar.finish_drag()  # senão a barra ignora as cores seguintes para sempre
         self.last_hidden_at = monotonic()
         super().hideEvent(event)
 
