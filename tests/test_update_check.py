@@ -83,6 +83,21 @@ def test_a_consulta_so_pede_o_cabecalho_e_le_o_endereco_final() -> None:
     assert pedidos == [(LATEST_RELEASE_URL, "HEAD", uc.TIMEOUT_S)]
 
 
+def test_so_segue_redirecionamento_para_o_github() -> None:
+    import urllib.error
+    import urllib.request
+
+    handler = uc._OnlyGitHub()
+    pedido = urllib.request.Request(LATEST_RELEASE_URL, method="HEAD")
+    novo = handler.redirect_request(
+        pedido, None, 302, "Found", {}, f"{RELEASES_URL}/tag/v0.2.0"
+    )
+    assert novo.full_url == f"{RELEASES_URL}/tag/v0.2.0"
+    for fora in ("http://github.com/x", "https://github.com.exemplo.com/x", "file:///c:/x"):
+        with pytest.raises(urllib.error.HTTPError):
+            handler.redirect_request(pedido, None, 302, "Found", {}, fora)
+
+
 def test_sem_internet_a_consulta_devolve_none() -> None:
     def opener(request, timeout):
         raise OSError("sem rede")
@@ -176,3 +191,56 @@ def test_o_arquivo_padrao_fica_na_pasta_de_dados() -> None:
     from desk_ctrl.config import app_dir
 
     assert uc.UpdateCheck()._path == app_dir() / "atualizacao.json"
+
+
+def test_dois_pedidos_ao_mesmo_tempo_fazem_uma_consulta_so(tmp_path: Path) -> None:
+    import threading
+
+    entrou, pode_sair, consultas = threading.Event(), threading.Event(), []
+
+    def fetch():
+        consultas.append(1)
+        entrou.set()
+        pode_sair.wait(5)
+        return "0.1.6"
+
+    check = uc.UpdateCheck(tmp_path / uc.STATE_NAME, fetch, lambda: 1000.0, "0.1.5")
+    primeiro = threading.Thread(target=check.check)
+    primeiro.start()
+    assert entrou.wait(5)
+    assert check.check() is None  # a outra consulta ainda não voltou: não começa uma segunda
+    pode_sair.set()
+    primeiro.join(5)
+    assert consultas == [1] and check.available() == "0.1.6"
+
+
+def test_consulta_que_estoura_nao_trava_as_proximas(tmp_path: Path) -> None:
+    respostas = [RuntimeError("inesperado"), "0.1.6"]
+
+    def fetch():
+        resposta = respostas.pop(0)
+        if isinstance(resposta, Exception):
+            raise resposta
+        return resposta
+
+    check = uc.UpdateCheck(tmp_path / uc.STATE_NAME, fetch, lambda: 1000.0, "0.1.5")
+    with pytest.raises(RuntimeError):
+        check.check()
+    assert check.check() == "0.1.6"
+
+
+def test_gravacao_troca_o_arquivo_de_uma_vez(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / uc.STATE_NAME
+    path.write_text('{"latest": "0.1.6", "checked_at": 1}', encoding="utf-8")
+    check = uc.UpdateCheck(path, lambda: "0.1.7", lambda: 10**9, "0.1.5")
+
+    def falha(origem, destino):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(uc.os, "replace", falha)
+    assert check.check() == "0.1.7"
+    assert json.loads(path.read_text(encoding="utf-8"))["latest"] == "0.1.6"  # o antigo, inteiro
+    monkeypatch.undo()
+    check.should_notify()
+    assert json.loads(path.read_text(encoding="utf-8"))["latest"] == "0.1.7"
+    assert [p.name for p in tmp_path.iterdir()] == [uc.STATE_NAME]

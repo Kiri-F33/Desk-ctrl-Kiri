@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import io
 import zipfile
@@ -16,10 +17,16 @@ from desk_ctrl.config import app_dir
 INI = "[General]\r\n; comentário que tem de ficar\r\nAero=1\r\n\r\n[Input]\r\nLMB=Move\r\n"
 
 
+@functools.cache
+def _oficiais() -> dict[str, bytes]:
+    """O executável e a DLL de verdade: o app só aceita instalar e abrir esses."""
+    with zipfile.ZipFile(altsnap.bundled_zip()) as archive:
+        return {name: archive.read(name) for name in altsnap.BINARY_SHA256}
+
+
 def _zip(extra: dict[str, bytes] | None = None, skip: str = "") -> bytes:
     files = {
-        "AltSnap.exe": b"MZ exe",
-        "hooks.dll": b"MZ dll",
+        **_oficiais(),
         "AltSnap.ini": INI.encode("utf-16"),
         "License.txt": b"GPL",
         "Lang/pt_PR.ini": b"lang",
@@ -42,6 +49,12 @@ def test_o_pacote_que_vem_com_o_app_e_o_oficial() -> None:
     assert altsnap.bundled_zip().name == "AltSnap1.68bin_x64.zip"
     data = altsnap.read_bundle()
     assert hashlib.sha256(data).hexdigest() == altsnap.ZIP_SHA256
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        dentro = {
+            name: hashlib.sha256(archive.read(name)).hexdigest() for name in altsnap.BINARY_SHA256
+        }
+    assert dentro == altsnap.BINARY_SHA256
+    assert set(dentro) == {"AltSnap.exe", "hooks.dll"}
 
 
 def test_pacote_trocado_ou_ausente_nao_e_instalado(tmp_path: Path) -> None:
@@ -328,3 +341,40 @@ def test_erro_ao_gravar_diz_o_motivo_de_verdade(tmp_path: Path) -> None:
         altsnap.write_option("Input", "LMB", "Move", tmp_path / "nao-existe" / "AltSnap.ini")
     sucesso = altsnap.ctypes.FormatError(0).strip()  # "A operação foi concluída com êxito"
     assert sucesso not in str(erro.value)
+
+
+def test_executavel_trocado_e_instalado_de_novo_a_partir_do_zip(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = altsnap.install(_zip(), tmp_path / "AltSnap")
+    altsnap.write_option("General", "Aero", "7", altsnap.ini_path(folder))
+    monkeypatch.setattr(altsnap, "read_bundle", lambda path=None: _zip())
+    monkeypatch.setattr(altsnap, "stop", lambda folder=None: False)
+    (folder / "hooks.dll").write_bytes(b"MZ outra coisa")
+    assert not altsnap.intact(folder) and not altsnap.up_to_date(folder)
+
+    altsnap.ensure_installed(folder)
+
+    assert altsnap.intact(folder)
+    assert (folder / "hooks.dll").read_bytes() == _oficiais()["hooks.dll"]
+    ini = altsnap.ini_path(folder)
+    assert altsnap.read_option("General", "Aero", "", ini) == "7"  # as escolhas ficam
+
+
+def test_executavel_trocado_nao_e_aberto(tmp_path: Path, monkeypatch) -> None:
+    folder = altsnap.install(_zip(), tmp_path / "AltSnap")
+    abertos = []
+    monkeypatch.setattr(altsnap.subprocess, "Popen", lambda *a, **k: abertos.append(a))
+    altsnap._run("-h", folder=folder)
+    assert len(abertos) == 1
+
+    (folder / "AltSnap.exe").write_bytes(b"MZ outra coisa")
+    with pytest.raises(altsnap.AltSnapError, match="foi alterado"):
+        altsnap._run("-h", folder=folder)
+    assert len(abertos) == 1
+
+
+def test_zip_com_executavel_diferente_nao_e_instalado(tmp_path: Path) -> None:
+    with pytest.raises(altsnap.AltSnapError, match="não é o oficial"):
+        altsnap.install(_zip({"AltSnap.exe": b"MZ outra coisa"}), tmp_path / "AltSnap")
+    assert not (tmp_path / "AltSnap").exists()

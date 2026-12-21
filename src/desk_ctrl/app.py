@@ -588,11 +588,17 @@ def main(argv=None):
             aula = batteries.aula_reader.read_battery()
             bluetooth = batteries.bt_reader.list_connected()
             xenta = batteries.xenta_monitor.probe()
+            from .battery_unified import read_ak820  # import tardio: só este diagnóstico usa
+
             print(json.dumps({
                 "mchose": asdict(mchose) if mchose else None,
                 "xenta": [asdict(reading) for reading in xenta],
                 "aula": asdict(aula) if aula else None,
                 "bluetooth": [asdict(reading) for reading in bluetooth],
+                "dualsense": [
+                    asdict(reading) for reading in batteries.controller_reader.list_connected()
+                ],
+                "ak820": [asdict(device) for device in read_ak820()],
             }, indent=2))
         else:
             from .unified import run_unified  # import tardio: os diagnósticos não precisam do Qt
