@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from desk_ctrl import windows_integration as windows
 from scripts import install_shortcut
-from desk_ctrl.ui_qt import render_icon_image
+from desk_ctrl.app_icon import render_icon_image
 
 
 class TestStartup(unittest.TestCase):
@@ -63,26 +63,14 @@ class TestIcon(unittest.TestCase):
 
             self.assertTrue(image.hasAlphaChannel())
 
-            if size == 16:
-                for y in range(16):
-                    for x in range(16):
-                        monitor = (x == 0 and 2 <= y <= 10) or (1 <= x <= 9 and y in (1, 11))
-                        stand = (x in (4, 5) and y in (12, 13)) or (2 <= x <= 7 and y == 14)
-                        pin = 12 <= x <= 14 and y == 1
-                        battery = 11 <= x <= 15 and 2 <= y <= 14
-                        expected = 0xFFFFFFFF if monitor or stand or pin or battery else 0
-                        self.assertEqual(image.pixel(x, y), expected, (x, y))
-                continue
+            def pixel(x, y, image=image, size=size):
+                return image.pixelColor(int(x * size / 16), int(y * size / 16))
 
-            scale = size / 16
-            for x in (4.5, 13.5):
-                rows = [y for y in range(size) if image.pixelColor(int(x * scale), y).alpha()]
-                self.assertEqual((rows[0], rows[-1]), (int(scale), size - 1 - int(scale)))
-            for x in range(int(10 * scale), int(11 * scale)):
-                self.assertTrue(all(image.pixelColor(x, y).alpha() == 0 for y in range(size)))
-            for x in (12.5, 13.5, 14.5):
-                for y in (3.5, 7.5, 13.5):
-                    self.assertEqual(image.pixelColor(int(x * scale), int(y * scale)).alpha(), 255)
+            self.assertGreater(pixel(5, 8).lightness(), 230)  # a tela
+            self.assertLess(pixel(6.5, 8).lightness(), 110)  # o vão que separa a luz dela
+            light = pixel(9, 8)
+            self.assertTrue(light.red() > light.green() > light.blue() + 60, light.name())
+            self.assertLess(pixel(2, 8).lightness(), 90)  # o fundo
         self.assertEqual(windows.encode_ico(dict(reversed(tuple(frames.items())))), data)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "desk-ctrl.ico"

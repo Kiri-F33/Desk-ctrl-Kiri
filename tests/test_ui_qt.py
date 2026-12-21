@@ -25,6 +25,7 @@ from desk_ctrl import app, ui_qt
 from desk_ctrl.battery_common import BatteryReading, format_battery_label
 from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
+from desk_ctrl.look import look
 from desk_ctrl.tray import AppState, MenuAction
 
 MONITORS = (
@@ -43,28 +44,6 @@ STATE = AppState(monitors=MONITORS, batteries=BATTERIES, can_restore_rgb=True)
 class TestQtHelpers(unittest.TestCase):
 
 
-    def test_tray_fill_colors_and_height(self):
-        for outline in ("#ffffff", "#18181b"):
-            for state, color, top in (
-                ("normal", outline, 3), ("charging", "#4ade80", 3),
-                ("low", "#fbbf24", 8), ("critical", "#f87171", 11),
-            ):
-                with self.subTest(outline=outline, state=state):
-                    image = ui_qt.render_icon_image(16, outline, state)
-                    for y in range(16):
-                        for x in range(10, 16):
-                            pixel = image.pixelColor(x, y)
-                            pin = y == 1 and 12 <= x <= 14
-                            border = 11 <= x <= 15 and 2 <= y <= 14 and (x in (11, 15) or y in (2, 14))
-                            if pin or border:
-                                self.assertEqual((pixel.name(), pixel.alpha()), (outline, 255))
-                            elif 12 <= x <= 14 and top <= y <= 13:
-                                self.assertEqual((pixel.name(), pixel.alpha()), (color, 255))
-                            else:
-                                self.assertEqual(pixel.alpha(), 0)
-        with self.assertRaises(ValueError):
-            ui_qt.render_icon_image(16, state="unknown")
-
     def test_registry_theme_and_stylesheet(self):
         with patch.object(ui_qt.winreg, "OpenKey") as open_key, patch.object(
             ui_qt.winreg, "QueryValueEx", side_effect=[(0, 4), (1, 4), OSError()]
@@ -74,8 +53,8 @@ class TestQtHelpers(unittest.TestCase):
             self.assertTrue(ui_qt.detect_windows_dark_theme())
             self.assertEqual(open_key.call_args.args[0], ui_qt.winreg.HKEY_CURRENT_USER)
             self.assertEqual(query.call_args.args[-1], "AppsUseLightTheme")
-        self.assertIn("#1C1C1F", ui_qt.build_stylesheet(True))
-        self.assertIn("#F6F6F8", ui_qt.build_stylesheet(False))
+        self.assertIn(look(True).page, ui_qt.build_stylesheet(True))
+        self.assertIn(look(False).page, ui_qt.build_stylesheet(False))
         self.assertNotIn("QtWebEngine", Path(ui_qt.__file__).read_text(encoding="utf-8"))
 
     def test_stylesheet_has_no_button_focus_border(self):
@@ -101,18 +80,14 @@ class TestQtHelpers(unittest.TestCase):
                                                       QRect(-30, 0, 22, 40)), QPoint(-289, 48))
         self.assertEqual(ui_qt.compute_popup_position(QRect(0, 0, 100, 90), size), QPoint(8, 8))
 
-    def test_checked_link_contrast(self):
-        for dark, bg, text, border, hover in (
-            (True, "#E4E4E7", "#18181B", "#FFFFFF", "#F2F2F4"),
-            (False, "#27272A", "#F6F6F8", "#18181B", "#3F3F46"),
-        ):
+    def test_checked_link_uses_accent(self):
+        for dark in (True, False):
             with self.subTest(dark=dark):
-                style = " ".join(ui_qt.build_stylesheet(dark).split())
+                c, style = look(dark), " ".join(ui_qt.build_stylesheet(dark).split())
                 self.assertIn(
-                    f"QPushButton#linkBtn:checked {{ background-color: {bg}; "
-                    f"color: {text}; border-color: {border}; }}", style,
+                    f"QPushButton#linkBtn:checked {{ background-color: {c.accent}; "
+                    f"color: {c.on_accent}; border-color: {c.accent}; }}", style,
                 )
-                self.assertIn(f"QPushButton#linkBtn:checked:hover {{ background-color: {hover}; }}", style)
 
 
 class PanelHost(QObject):
@@ -649,7 +624,7 @@ class TestFlyout(unittest.TestCase):
         self.flyout.apply_state(replace(STATE, batteries=(BATTERIES[0], BATTERIES[1], standby, BATTERIES[3])))
         self.flyout.show()
         pill = self.flyout._battery_pills[2]
-        for dark, secondary in ((True, "#a1a1aa"), (False, "#52525b")):
+        for dark, secondary in ((d, look(d).secondary.lower()) for d in (True, False)):
             with self.subTest(dark=dark):
                 self.flyout.apply_theme(dark)
                 self.flyout.adjustSize()

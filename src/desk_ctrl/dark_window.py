@@ -11,6 +11,7 @@ from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import QApplication, QDialog, QStyle, QStyleFactory, QWidget
 
+from desk_ctrl.look import DARK as LOOK
 from desk_ctrl.title_bar import paint_title_bar
 
 _STYLE_NAME = "deskDarkStyle"
@@ -84,6 +85,8 @@ def _marked(source: QPalette, leave: tuple) -> QPalette:
         for role in QPalette.ColorRole:
             if role not in (QPalette.ColorRole.NColorRoles, *leave):
                 dark.setBrush(group, role, source.brush(group, role))
+        if group != QPalette.ColorGroup.Disabled:
+            dark.setColor(group, QPalette.ColorRole.Accent, QColor(LOOK.accent))
     return dark
 
 

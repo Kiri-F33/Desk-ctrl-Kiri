@@ -50,6 +50,7 @@ from desk_ctrl.altsnap_options import (
     SWITCH,
     TEXT,
 )
+from desk_ctrl.app_icon import app_icon
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -75,6 +76,7 @@ from desk_ctrl.display_settings import (
 )
 from desk_ctrl.error_log import LOG_NAME
 from desk_ctrl.identity import APP_NAME, APP_VERSION, RELEASES_URL
+from desk_ctrl.look import DARK as LOOK
 from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.motion_blocks import BLOCKS, choices_for, clean_motions, default_for
@@ -131,8 +133,8 @@ SPEED_CHOICES = (
 )
 APPLY_DELAY_MS = 350
 DARK = {  # a janela é sempre escura, seja qual for o tema do app
-    "page": "#202020", "card": "#2B2B2B", "selected": "#3D3D3D", "hover": "#2D2D2D",
-    "line": "#1D1D1D", "hint": "#A6A6A6", "error": "#FF99A4",
+    "side": "#101318", "page": LOOK.page, "card": LOOK.block, "selected": LOOK.hover,
+    "hover": LOOK.button, "line": LOOK.border, "hint": LOOK.secondary, "error": LOOK.low,
 }  # fmt: skip
 
 
@@ -208,7 +210,6 @@ class HubSettingsWindow(QWidget):
         self._apply_timer.timeout.connect(self.apply_now)
 
         self.nav = named(QListWidget(), "nav")
-        self.nav.setFixedWidth(220)
         self.nav.setIconSize(QSize(20, 20))
         self.stack = QStackedWidget()
         self.pages: dict[str, int] = {}
@@ -241,7 +242,25 @@ class HubSettingsWindow(QWidget):
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(self.nav)
+        side = named(QWidget(), "side")
+        side.setFixedWidth(232)
+        left = QVBoxLayout(side)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(0)
+        brand = QHBoxLayout()
+        brand.setContentsMargins(20, 22, 20, 14)
+        brand.setSpacing(12)
+        mark = QLabel()
+        mark.setPixmap(app_icon().pixmap(QSize(36, 36), self.devicePixelRatioF()))
+        names = QVBoxLayout()
+        names.setSpacing(0)
+        names.addWidget(named(QLabel(APP_NAME), "brand"))
+        names.addWidget(named(QLabel(f"Versão {APP_VERSION}"), "cardHint"))
+        brand.addWidget(mark)
+        brand.addLayout(names, 1)
+        left.addLayout(brand)
+        left.addWidget(self.nav, 1)
+        root.addWidget(side)
         root.addLayout(right, 1)
         DarkDress(self, follow_system=self._base.theme == "system")
         self._restyle()
@@ -259,14 +278,16 @@ class HubSettingsWindow(QWidget):
         self.setStyleSheet(
             f"QWidget#hubSettings, QWidget#pageHost {{ background: {c['page']}; }}"
             f"QScrollArea, QStackedWidget {{ background: {c['page']}; border: none; }}"
-            f"QListWidget#nav {{ background: {c['page']}; border: none; padding: 14px 8px;"
-            " font-size: 13px; outline: none; }"
-            "QListWidget#nav::item { height: 36px; padding-left: 10px; margin: 2px 0;"
-            f" border-radius: 5px; border-left: 3px solid transparent; color: {text.name()}; }}"
-            f"QListWidget#nav::item:hover {{ background: {c['hover']}; }}"
+            f"QWidget#side, QListWidget#nav {{ background: {c['side']}; border: none; }}"
+            "QListWidget#nav { padding: 6px 12px; font-size: 13px; outline: none; }"
+            "QListWidget#nav::item { height: 38px; padding-left: 10px; margin: 1px 0;"
+            f" border-radius: 8px; color: {c['hint']}; }}"
+            f"QListWidget#nav::item:hover {{ background: {c['card']}; color: {text.name()}; }}"
             f"QListWidget#nav::item:selected {{ background: {c['selected']};"
-            f" border-left: 3px solid {accent}; }}"
-            f"QFrame#card {{ background: {c['card']}; border: none; border-radius: 4px; }}"
+            f" color: {text.name()}; }}"
+            "QLabel#brand { font-size: 16px; font-weight: 600; }"
+            f"QFrame#card {{ background: {c['card']}; border: 1px solid {c['line']};"
+            " border-radius: 10px; }"
             f"QFrame#row {{ background: transparent; border: none;"
             f" border-top: 1px solid {c['line']}; }}"
             "QFrame#expandHeader { background: transparent; border: none; }"
@@ -279,8 +300,9 @@ class HubSettingsWindow(QWidget):
             f" color: {text.name()}; }}"
             f"QListWidget#orderList::item:hover, QListWidget#orderList::item:selected"
             f" {{ background: {c['selected']}; }}"
-            "QLabel#pageTitle { font-size: 26px; font-weight: 600; }"
-            "QLabel#sectionTitle { font-size: 15px; font-weight: 600; padding: 4px 0; }"
+            "QLabel#pageTitle { font-size: 28px; font-weight: 600; }"
+            "QLabel#sectionTitle { font-size: 13px; font-weight: 600; padding: 4px 0;"
+            f" color: {accent}; }}"
             "QLabel#cardTitle { font-size: 14px; }"
             "QFrame#expandHeader QLabel#cardTitle { font-weight: 600; }"
             f"QLabel#cardTitle:disabled {{ color: {faded}; }}"
@@ -291,7 +313,7 @@ class HubSettingsWindow(QWidget):
         )
         self._title_bar()
         for index, glyph in enumerate(self._glyphs):
-            self.nav.item(index).setIcon(glyph_icon(glyph, text))
+            self.nav.item(index).setIcon(glyph_icon(glyph, QColor(c["hint"]), QColor(accent)))
         if self.order is not None:
             self.order.set_icon(glyph_icon("\ue7f4", text))
 

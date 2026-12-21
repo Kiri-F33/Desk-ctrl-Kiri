@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from desk_ctrl.alerts import Alert, AlertTracker
+from desk_ctrl.app_icon import app_icon
 from desk_ctrl.battery import read_all
 from desk_ctrl.config import (
     MODE_TRAY,
@@ -260,7 +261,7 @@ class TrayController(QObject):
     def _show_placeholder(self, message: str) -> None:
         if self._placeholder is None:
             self._placeholder = self._new_icon()
-        self._placeholder.setIcon(render_icon(None))
+        self._placeholder.setIcon(app_icon())
         self._placeholder.setToolTip(message)
         self._placeholder.show()
 
