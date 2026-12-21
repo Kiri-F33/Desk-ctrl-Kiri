@@ -122,7 +122,7 @@ class Win32Focus(NullFocus):
     """As chamadas de verdade (ctypes). Qualquer erro devolve o valor neutro, em silêncio."""
 
     def __init__(self) -> None:
-        u = ctypes.WinDLL("user32", use_last_error=True)
+        u = ctypes.WinDLL("user32", use_last_error=True, winmode=0x800)
         u.GetForegroundWindow.restype = wt.HWND
         u.SetForegroundWindow.argtypes = [wt.HWND]
         u.SetForegroundWindow.restype = wt.BOOL
@@ -160,10 +160,10 @@ class Win32Focus(NullFocus):
         u.SetWinEventHook.restype = wt.HANDLE
         u.UnhookWinEvent.argtypes = [wt.HANDLE]
         u.UnhookWinEvent.restype = wt.BOOL
-        shell = ctypes.WinDLL("shell32")
+        shell = ctypes.WinDLL("shell32", winmode=0x800)
         shell.SHAppBarMessage.argtypes = [wt.DWORD, ctypes.POINTER(_AppBarData)]
         shell.SHAppBarMessage.restype = ctypes.c_size_t
-        kernel = ctypes.WinDLL("kernel32")
+        kernel = ctypes.WinDLL("kernel32", winmode=0x800)
         kernel.GetCurrentThreadId.argtypes = []
         kernel.GetCurrentThreadId.restype = wt.DWORD
         self._user32, self._shell32, self._kernel32 = u, shell, kernel

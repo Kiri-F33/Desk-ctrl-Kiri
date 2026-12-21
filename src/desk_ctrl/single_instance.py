@@ -11,7 +11,7 @@ ERROR_ALREADY_EXISTS = 183
 
 
 def _kernel32():
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     k32.CreateMutexW.restype = wt.HANDLE
     k32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
     k32.CloseHandle.argtypes = [wt.HANDLE]

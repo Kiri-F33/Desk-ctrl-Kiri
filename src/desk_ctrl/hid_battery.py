@@ -409,9 +409,9 @@ class WinHidBackend:
     """Enumera coleções HID e abre os dispositivos pelo `hid.dll` do Windows."""
 
     def __init__(self) -> None:
-        self._hid = ctypes.WinDLL("hid", use_last_error=True)
-        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        self._hid = ctypes.WinDLL("hid", use_last_error=True, winmode=0x800)
+        self._k32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
+        self._cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True, winmode=0x800)
         self._declare()
 
     def _declare(self) -> None:

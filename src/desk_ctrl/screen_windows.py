@@ -41,7 +41,7 @@ def monitor_of_window(hwnd: int) -> int:
     if sys.platform != "win32":
         return 0
     try:
-        user32 = ctypes.WinDLL("user32")
+        user32 = ctypes.WinDLL("user32", winmode=0x800)
         user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
         user32.MonitorFromWindow.restype = wt.HANDLE
         return int(user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) or 0)
@@ -60,9 +60,9 @@ def list_windows(need_process: bool = True, need_title: bool = True) -> list[Win
 
 
 def _list_windows(need_process: bool, need_title: bool) -> list[WindowInfo]:
-    user32 = ctypes.WinDLL("user32")
-    kernel32 = ctypes.WinDLL("kernel32")
-    dwm = ctypes.WinDLL("dwmapi")
+    user32 = ctypes.WinDLL("user32", winmode=0x800)
+    kernel32 = ctypes.WinDLL("kernel32", winmode=0x800)
+    dwm = ctypes.WinDLL("dwmapi", winmode=0x800)
     user32.EnumWindows.argtypes = [ctypes.c_void_p, wt.LPARAM]
     user32.IsWindowVisible.argtypes = [wt.HWND]
     user32.IsZoomed.argtypes = [wt.HWND]
