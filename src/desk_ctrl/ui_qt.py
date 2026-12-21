@@ -7,7 +7,7 @@ import winreg
 from PySide6.QtCore import (
     QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
 )
-from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu,
@@ -18,9 +18,11 @@ from PySide6.QtWidgets import (
 from . import motion
 from .backdrop import default_meter
 from .battery_common import BatteryReading, format_battery_label
+from .app_icon import paint_mark
 from .charge_badge import bolt_path, clip_around, draw_bolt
 from .display_settings import UPDATE_INTERVAL_MS
 from .glass import apply_effect
+from .look import look
 from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
 from .rgb_live import AMBILIGHT_ZONES
 from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
@@ -30,19 +32,14 @@ from .tray import AppState, MenuAction
 from .wheel import WheelSteps
 from .windows_integration import SINGLE_INSTANCE_NAME
 
-CARD_WIDTH = 300
+CARD_WIDTH = 320
 DEBOUNCE_MS = UPDATE_INTERVAL_MS
 OPEN_REFRESH_MS = 3500
-PILL_HEIGHT = 22
+PILL_HEIGHT = 34
 SLIDER_INSET = 3  # folga nas pontas do trilho para a bolinha não ser cortada
 BATTERY_ROWS = 2  # linhas de bateria sempre reservadas no painel
 _SHOW_REQUEST = b"show\n"
 _QUIT_REQUEST = b"quit\n"
-BATTERY_COLORS = {
-    True: ("#27272B", "#34343A", "#A1A1AA", "#F87171"),
-    False: ("#FFFFFF", "#DCDCE0", "#52525B", "#DC2626"),
-}
-
 
 def _windows_dark_theme(setting: str) -> bool:
     path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -59,8 +56,8 @@ def detect_windows_dark_theme() -> bool:
 
 
 PANEL_INK = {  # texto e texto fraco de cada tema, por cima do vidro
-    True: ((242, 242, 244), (161, 161, 170)),
-    False: ((24, 24, 27), (82, 82, 91)),
+    dark: tuple(QColor(c).getRgb()[:3] for c in (look(dark).text, look(dark).secondary))
+    for dark in (True, False)
 }
 
 
@@ -74,22 +71,11 @@ ICON_SUN, ICON_MOON = "\ue706", "\ue708"
 
 
 def build_stylesheet(dark: bool, glass=None) -> str:
-    (bg, border, text, secondary, button, hover, separator, groove,
-     fill, handle, active, active_border) = (
-        ("#1C1C1F", "#34343A", "#F2F2F4", "#A1A1AA", "#34343A", "#404047",
-         "#2C2C32", "#46464D", "#E4E4E7", "#FFFFFF", "#4A4A53", "#8E8E98")
-        if dark else
-        ("#F0F0F3", "#DCDCE0", "#18181B", "#52525B", "#E6E6EB", "#DADAE0",
-         "#E2E2E6", "#D4D4D8", "#3F3F46", "#18181B", "#D8D8E0", "#71717A")
-    )
-    link_bg, link_text, link_border, link_hover = (
-        ("#E4E4E7", "#18181B", "#FFFFFF", "#F2F2F4") if dark else
-        ("#27272A", "#F6F6F8", "#18181B", "#3F3F46")
-    )
-    block, block_border, _, low = BATTERY_COLORS[dark]
-    card, card_border, radius, title = bg, border, 10, secondary
+    c = look(dark)
+    card, block, card_border, block_border, radius = c.page, c.block, c.border, c.border, 12
+    title = c.secondary
     if glass is not None:
-        card, title = _rgba(glass.tint), text
+        card, title = _rgba(glass.tint), c.text
         if glass.surface is not None:
             block, radius = _rgba(glass.surface), 8  # 8: o canto que o Windows recorta
             card_border = block_border = _rgba(GLASS_BORDER_DARK if dark else GLASS_BORDER_LIGHT)
@@ -97,59 +83,66 @@ def build_stylesheet(dark: bool, glass=None) -> str:
         QFrame#card {{
             background-color: {card}; border: 1px solid {card_border}; border-radius: {radius}px;
         }}
-        QLabel, QPushButton {{ color: {text}; font-size: 12px; }}
-        QFrame#batteryPill QLabel {{ font-size: 11px; }}
+        QLabel, QPushButton {{ color: {c.text}; font-size: 12px; }}
+        QLabel#brand {{ font-size: 14px; font-weight: 600; }}
         QLabel#batteryValue {{ font-family: "Segoe UI Symbol"; }}
         QPushButton#linkBtn, QPushButton#iconBtn {{
-            font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 13px;
+            font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets"; font-size: 14px;
         }}
-        QLabel#section, QLabel#secondary {{ color: {secondary}; }}
+        QLabel#section, QLabel#secondary {{ color: {c.secondary}; }}
         QLabel#section {{ color: {title}; font-size: 12px; font-weight: 600; }}
-        QLabel#blockTitle {{ font-weight: 600; }}
+        QLabel#levelName {{ font-size: 13px; font-weight: 600; }}
+        QLabel#levelValue {{ font-size: 18px; font-weight: 600; }}
         QFrame#block {{
-            background-color: {block}; border: 1px solid {block_border}; border-radius: 8px;
+            background-color: {block}; border: 1px solid {block_border}; border-radius: 10px;
         }}
         QLabel#statusToast {{
-            background-color: {bg}; border: 1px solid {low}; color: {text};
-            border-radius: 6px; padding: 4px 8px; font-size: 11px;
+            background-color: {c.page}; border: 1px solid {c.low}; color: {c.text};
+            border-radius: 8px; padding: 6px 10px; font-size: 11px;
         }}
         QPushButton {{
-            background-color: {button}; border: 1px solid transparent; border-radius: 6px;
+            background-color: {c.button}; border: 1px solid transparent; border-radius: 8px;
         }}
-        QFrame#batteryPill[lowBattery="true"] QLabel {{ color: {low}; }}
-        QFrame#batteryPill[standby="true"] QLabel {{ color: {secondary}; }}
-        QPushButton {{ padding: 2px 6px; }}
-        QPushButton:hover {{ background-color: {hover}; }}
+        QFrame#batteryPill[lowBattery="true"] QLabel {{ color: {c.low}; }}
+        QFrame#batteryPill[standby="true"] QLabel {{ color: {c.secondary}; }}
+        QPushButton {{ padding: 3px 10px; }}
+        QPushButton:hover {{ background-color: {c.hover}; }}
         QPushButton:focus {{ outline: none; }}
-        QPushButton:disabled {{ color: {secondary}; background-color: transparent; }}
+        QPushButton:disabled {{ color: {c.secondary}; background-color: transparent; }}
+        QPushButton#iconBtn, QPushButton#linkBtn {{
+            padding: 0; min-width: 28px; max-width: 28px; min-height: 28px; max-height: 28px;
+        }}
+        QPushButton#iconBtn, QPushButton#linkBtn {{ background-color: transparent; }}
+        QPushButton#iconBtn:hover, QPushButton#linkBtn:hover {{ background-color: {c.hover}; }}
         QPushButton#linkBtn:checked {{
-            background-color: {link_bg}; color: {link_text}; border-color: {link_border};
+            background-color: {c.accent}; color: {c.on_accent}; border-color: {c.accent};
         }}
-        QPushButton#linkBtn:checked:hover {{ background-color: {link_hover}; }}
-        QPushButton#modeBtn, QPushButton#chipBtn, QPushButton#segBtn, QPushButton#zoneBtn {{ font-size: 11px; }}
         QPushButton#modeBtn::menu-indicator {{ image: none; width: 0; }}
-        QPushButton#iconBtn, QPushButton#linkBtn {{ min-width: 14px; min-height: 20px; }}
-        QPushButton#iconBtn, QPushButton#linkBtn, QPushButton#modeBtn, QPushButton#chipBtn {{
-            border-color: {"transparent" if dark else "#CFCFD6"};
+        QFrame#segmentedBar {{ background-color: {c.button}; border-radius: 8px; }}
+        QPushButton#segBtn, QPushButton#zoneBtn {{
+            font-size: 11px; padding: 4px; border-radius: 6px; background-color: transparent;
         }}
-        QPushButton#iconBtn[busy="true"] {{ background-color: {button}; }}
-        QFrame#segmentedBar {{ background-color: {button}; border-radius: 6px; }}
-        QPushButton#segBtn, QPushButton#zoneBtn {{ padding: 1px 4px; }}
+        QPushButton#segBtn:hover, QPushButton#zoneBtn:hover {{ background-color: {c.hover}; }}
         QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"],
         QPushButton#zoneBtn[selected="true"] {{
-            background-color: {active}; border-color: {active_border};
+            background-color: {c.accent}; color: {c.on_accent}; font-weight: 600;
         }}
         QSlider::groove:horizontal {{
-            height: 4px; margin: 0 {SLIDER_INSET}px; border-radius: 2px; background: {groove};
+            height: 8px; margin: 0 {SLIDER_INSET}px; border-radius: 4px; background: {c.groove};
         }}
-        QSlider::sub-page:horizontal {{ background: {fill}; border-radius: 2px; }}
+        QSlider::sub-page:horizontal {{
+            border-radius: 4px; background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                stop:0 {c.accent_dim}, stop:1 {c.accent});
+        }}
         QSlider::handle:horizontal {{
-            width: 16px; margin: -6px 0; background: transparent; border-radius: 8px;
+            width: 18px; margin: -5px 0; background: transparent; border-radius: 9px;
         }}
-        QMenu {{ background-color: {bg}; color: {text}; border: 1px solid {border}; padding: 4px; }}
-        QMenu::item {{ padding: 5px 12px; }}
-        QMenu::item:selected {{ background-color: {hover}; }}
-        QMenu::separator {{ background: {separator}; height: 1px; margin: 3px 5px; }}
+        QMenu {{
+            background-color: {c.page}; color: {c.text}; border: 1px solid {c.border}; padding: 4px;
+        }}
+        QMenu::item {{ padding: 6px 14px; border-radius: 4px; }}
+        QMenu::item:selected {{ background-color: {c.hover}; }}
+        QMenu::separator {{ background: {c.border}; height: 1px; margin: 4px 6px; }}
     """
 
 
@@ -175,60 +168,6 @@ def compute_popup_position(available_rect, popup_size, tray_rect=None, margin=8)
         y = top if tray_rect.bottom() <= available_rect.top() + 4 else bottom
         return QPoint(max(left, min(x, right)), y)
     return QPoint(right, bottom)
-
-
-def render_icon_image(size: int, color: str = "#FFFFFF", state: str = "normal") -> QImage:
-    fills = {
-        "normal": (color, 11),
-        "charging": ("#4ADE80", 11),
-        "low": ("#FBBF24", 6),
-        "critical": ("#F87171", 3),
-    }
-    if state not in fills:
-        raise ValueError(f"Invalid tray icon state: {state!r}")
-    fill, height = fills[state]
-    image = QImage(size, size, QImage.Format.Format_ARGB32)
-    image.setDotsPerMeterX(3780)
-    image.setDotsPerMeterY(3780)
-    image.fill(Qt.GlobalColor.transparent)
-    ink = QColor(color)
-    with QPainter(image) as painter:
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, size > 16)
-        if size == 16:
-            # Native tray pixels, with column 10 left clear between the shapes.
-            painter.fillRect(0, 2, 1, 9, ink)
-            painter.fillRect(1, 1, 9, 1, ink)
-            painter.fillRect(1, 11, 9, 1, ink)
-            painter.fillRect(4, 12, 2, 2, ink)
-            painter.fillRect(2, 14, 6, 1, ink)
-
-            painter.fillRect(12, 1, 3, 1, ink)
-            painter.fillRect(11, 2, 5, 1, ink)
-            painter.fillRect(11, 14, 5, 1, ink)
-            painter.fillRect(11, 2, 1, 13, ink)
-            painter.fillRect(15, 2, 1, 13, ink)
-            painter.fillRect(12, 14 - height, 3, height, QColor(fill))
-            return image
-
-        painter.scale(size / 16, size / 16)
-        pen = QPen(ink, 1.0)
-        pen.setCapStyle(Qt.PenCapStyle.FlatCap)
-        painter.setPen(pen)
-
-        monitor = QPainterPath(QPointF(10, 1.5))
-        monitor.lineTo(1.5, 1.5)
-        monitor.quadTo(0.5, 1.5, 0.5, 2.5)
-        monitor.lineTo(0.5, 10.5)
-        monitor.quadTo(0.5, 11.5, 1.5, 11.5)
-        monitor.lineTo(10, 11.5)
-        painter.drawPath(monitor)
-        painter.fillRect(QRectF(4, 12, 2, 2), ink)
-        painter.fillRect(QRectF(2, 14, 6, 1), ink)
-
-        painter.fillRect(QRectF(12, 14 - height, 3, height), QColor(fill))
-        painter.fillRect(QRectF(12, 1, 3, 1), ink)
-        painter.drawRoundedRect(QRectF(11.5, 2.5, 4, 12), 0.75, 0.75)
-    return image
 
 
 def short_battery_name(reading: BatteryReading) -> str:
@@ -313,7 +252,7 @@ class _DeviceIcon(QWidget):
         self.setFixedSize(15, 16)  # desenho de 12×12 e, no canto, o raio de quem carrega
 
     def paintEvent(self, event):
-        _, _, secondary, low = BATTERY_COLORS[self.dark]
+        c = look(self.dark)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.charging:
@@ -337,7 +276,7 @@ class _DeviceIcon(QWidget):
             painter.setClipPath(keep.subtracted(around.createStroke(slash)),
                                 Qt.ClipOperation.IntersectClip if self.charging
                                 else Qt.ClipOperation.ReplaceClip)
-        pen = QPen(QColor(low if self.low_battery else secondary), 1.25)
+        pen = QPen(QColor(c.low if self.low_battery else c.secondary), 1.25)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         shape = DEVICE_SHAPES.get(self.source, "generic")
@@ -417,8 +356,8 @@ class BatteryPill(QFrame):
         self.setProperty("lowBattery", reading.low_battery)
         self.setProperty("standby", reading.state == "standby")
         row = QHBoxLayout(self)
-        row.setContentsMargins(5, 3, 5, 3)
-        row.setSpacing(2)
+        row.setContentsMargins(9, 3, 10, 7)  # embaixo, a linha do nível
+        row.setSpacing(5)
         self._icon = _DeviceIcon(reading.source, reading.low_battery, dark, reading.state == "charging")
         row.addWidget(self._icon)
         row.addWidget(_ElidedLabel(short_battery_name(reading)), 1)
@@ -456,23 +395,34 @@ class BatteryPill(QFrame):
         self.update()
 
     def paintEvent(self, event):
-        background, border, secondary, low = BATTERY_COLORS[self.dark]
+        c = look(self.dark)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         outline = QPainterPath()
-        outline.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
-        painter.fillPath(outline, QColor(*self.surface) if self.surface else QColor(background))
-        if self.reading.state == "charging":
-            percent = 50 if self.reading.percent is None else max(0, min(100, self.reading.percent))
-            fill_width = self.width() * percent / 100
-            if fill_width:
-                fill = QRectF(0, 0, fill_width, self.height())
+        outline.addRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        painter.fillPath(outline, QColor(*self.surface) if self.surface else QColor(c.block))
+        charging, percent = self.reading.state == "charging", self.reading.percent
+        if charging:
+            level = 50 if percent is None else max(0, min(100, percent))
+            fill = QRectF(0, 0, self.width() * level / 100, self.height())
+            if fill.width():
                 painter.save()
                 painter.setClipPath(outline)
                 paint_charge(painter, fill, self._phase, motion.style("charging"), self.dark)
                 painter.restore()
-        edge = low if self.reading.low_battery else secondary if self.underMouse() else border
+        edge = c.low if self.reading.low_battery else c.secondary if self.underMouse() else c.border
         painter.strokePath(outline, QPen(QColor(edge), 1))
+        line = QRectF(10, self.height() - 8, self.width() - 20, 3)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(c.groove))
+        painter.drawRoundedRect(line, 1.5, 1.5)
+        if percent:
+            tone = QColor(c.low if self.reading.low_battery else c.charge if charging else c.secondary)
+            if self.reading.state == "standby":
+                tone.setAlpha(120)  # leitura velha
+            line.setWidth(max(3.0, line.width() * min(100, percent) / 100))
+            painter.setBrush(tone)
+            painter.drawRoundedRect(line, 1.5, 1.5)
 
 
 class ColorBar(QWidget):
@@ -605,7 +555,7 @@ class ColorBar(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         half = self.KNOB / 2
-        track = QRectF(half - 4, self.height() / 2 - 4, self.width() - self.KNOB + 8, 8)
+        track = QRectF(half - 6, self.height() / 2 - 6, self.width() - self.KNOB + 12, 12)
         colors = QLinearGradient(half, 0, self.width() - half, 0)
         colors.setColorAt(0, QColor("white"))
         colors.setColorAt(self.WHITE - 0.001, QColor("white"))
@@ -614,20 +564,22 @@ class ColorBar(QWidget):
             colors.setColorAt(min(place, 1.0), QColor(*self.color_at(place)))
         painter.setBrush(colors)
         painter.setPen(QPen(QColor(128, 128, 128, 120), 1))  # o branco aparece no tema claro
-        painter.drawRoundedRect(track, 4, 4)
+        painter.drawRoundedRect(track, 6, 6)
         if self._place is not None:
             place = self._place if self._shown is None else self._shown
             x = half + place * (self.width() - self.KNOB)
-            radius = min(half, 9 * self._knob.scale + 3 * self._swell)  # inteira nas pontas
+            radius = min(half, 10 * self._knob.scale + 3 * self._swell)  # inteira nas pontas
             center = QPointF(x, self.height() / 2)
             shape = motion.knob_shape(
-                center, radius, 4, right=True, start=track.left() + 4, end=track.right() - 4
+                center, radius, 6, right=True, start=track.left() + 6, end=track.right() - 6
             )
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(colors)  # dos lados, a bolinha continua a linha de cor
             painter.drawPath(shape)
-            painter.setBrush(QColor(*self.color_at(place)))
+            painter.setBrush(QColor("white"))  # anel branco: a cor escolhida se destaca do trilho
             painter.drawEllipse(center, radius - 0.5, radius - 0.5)
+            painter.setBrush(QColor(*self.color_at(place)))
+            painter.drawEllipse(center, radius - 3, radius - 3)
 
 
 class WheelSlider(QSlider):
@@ -715,12 +667,13 @@ class WheelSlider(QSlider):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        dark = getattr(self.window(), "_dark", True)
-        color = QColor("#E4E4E7" if dark else "#3F3F46")  # a cor da parte cheia: viram uma peça só
-        if not self.isEnabled():
-            color.setAlpha(110)
-        painter.setBrush(color)
-        painter.drawPath(motion.knob_shape(center, 7 * self._knob.scale, 2, start=SLIDER_INSET + 2))
+        c = look(getattr(self.window(), "_dark", True))
+        painter.setOpacity(1.0 if self.isEnabled() else 0.45)
+        painter.setBrush(QColor(c.accent))  # a cor do fim do trilho cheio: viram uma peça só
+        radius = 8 * self._knob.scale
+        painter.drawPath(motion.knob_shape(center, radius, 4, start=SLIDER_INSET + 4))
+        painter.setBrush(QColor(c.on_accent))
+        painter.drawEllipse(center, radius * 0.36, radius * 0.36)
 
     def wheelEvent(self, event):
         steps = self._wheel.add(event.angleDelta().y() or event.angleDelta().x())
@@ -731,26 +684,28 @@ class WheelSlider(QSlider):
 
 
 class LevelRow(QWidget):
-    """Rótulo, controle e valor numa linha; a roda vale na linha toda, não só no trilho."""
+    """Nome e valor em cima, controle embaixo; a roda vale em tudo, não só no trilho."""
 
-    def __init__(self, label, accessible_name):
+    def __init__(self, label, accessible_name, main=True):
         super().__init__()
-        row = QHBoxLayout(self)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(8)
-        caption = QLabel(label, objectName="secondary")
-        caption.setFixedWidth(38)
-        row.addWidget(caption)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.caption = _ElidedLabel(label)
+        self.caption.setObjectName("levelName" if main else "secondary")
+        top.addWidget(self.caption, 1)
+        self.percent = QLabel("100%", objectName="levelValue" if main else "")
+        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(self.percent)
+        column.addLayout(top)
         self.slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=accessible_name)
         self.slider.setRange(0, 100)
         self.slider.setSingleStep(5)
         self.slider.setPageStep(10)
-        self.slider.setFixedHeight(24)
-        row.addWidget(self.slider, 1)
-        self.percent = QLabel("100%")
-        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.percent.setFixedWidth(34)
-        row.addWidget(self.percent)
+        self.slider.setFixedHeight(26)
+        column.addWidget(self.slider)
 
     def wheelEvent(self, event):
         self.slider.wheelEvent(event)
@@ -766,22 +721,32 @@ class LevelRow(QWidget):
 
 
 class Block(QFrame):
-    """Um quadro do painel; o de cada monitor tem o nome em cima."""
+    """Um quadro do painel."""
 
-    def __init__(self, title=""):
+    def __init__(self):
         super().__init__(objectName="block")
         self.rows = QVBoxLayout(self)
-        self.rows.setContentsMargins(12, 8, 12, 8)
-        self.rows.setSpacing(4)
-        self.title = _ElidedLabel(title)
-        self.title.setObjectName("blockTitle")
-        self.rows.addWidget(self.title)  # ganha o pai antes de aparecer ou sumir
-        self.title.setVisible(bool(title))
+        self.rows.setContentsMargins(14, 10, 14, 10)
+        self.rows.setSpacing(6)
         self.wheel_row = None  # quem responde à roda sobre o nome e as margens
 
     def wheelEvent(self, event):
         if self.wheel_row is not None:
             self.wheel_row.wheelEvent(event)
+
+
+class BrandMark(QWidget):
+    """O "D" do ícone, sem o fundo, ao lado do nome."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedSize(20, 20)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(-2, 0)  # sem o fundo do ícone, encosta na margem
+        paint_mark(painter, 20, QColor(look(getattr(self.window(), "_dark", True)).text))
 
 
 def _as_rect(rect) -> Rect:
@@ -851,7 +816,7 @@ class DeskCtrlFlyout(QWidget):
         outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         outer.addWidget(card)
         self._body = QVBoxLayout(card)
-        self._body.setContentsMargins(12, 10, 12, 12)
+        self._body.setContentsMargins(14, 12, 14, 14)
         self._body.setSpacing(6)
 
         self._refresh_btn = QPushButton(ICON_REFRESH, objectName="iconBtn", toolTip="Atualizar baterias e monitores",
@@ -867,14 +832,8 @@ class DeskCtrlFlyout(QWidget):
                                                accessibleName="Configurações")
             self.settings_button.clicked.connect(on_settings)
             header.append(self.settings_button)
-        self._add_header("Desk-ctrl", *header)  # valem para o painel todo
-        self._add_header("Baterias")
-        self._battery_grid = QGridLayout()
-        self._battery_grid.setSpacing(6)
-        self._battery_grid.setColumnStretch(0, 1)
-        self._battery_grid.setColumnStretch(1, 1)
-        self._body.addLayout(self._battery_grid)
-        self._body.addSpacing(6)
+        self._add_header("Desk-ctrl", *header, brand=True)
+        self._body.addSpacing(4)
 
         self.link = QPushButton(ICON_LINK, objectName="linkBtn", checkable=True,
                                 toolTip="Vincular brilho dos monitores")
@@ -942,6 +901,13 @@ class DeskCtrlFlyout(QWidget):
         self.rival_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.rival_button.clicked.connect(lambda: submit(MenuAction("rgb_take_over")))
         lights.rows.addWidget(self.rival_button)
+        self._body.addSpacing(6)
+        self._add_header("Baterias")
+        self._battery_grid = QGridLayout()
+        self._battery_grid.setSpacing(6)
+        self._battery_grid.setColumnStretch(0, 1)
+        self._battery_grid.setColumnStretch(1, 1)
+        self._body.addLayout(self._battery_grid)
         self._body.addStretch()  # com o painel aberto, a sobra de altura fica embaixo
         self._status = _plain_label()
         self._status.setParent(self._card)
@@ -967,10 +933,13 @@ class DeskCtrlFlyout(QWidget):
                 lambda checked=False, mode=key: self._submit(MenuAction("rgb_mode", mode)))
             self._mode_actions[key] = choice
 
-    def _add_header(self, title, *buttons, layout=None):
+    def _add_header(self, title, *buttons, layout=None, brand=False):
         row = QHBoxLayout()
-        row.setSpacing(4)
-        row.addWidget(QLabel(title, objectName="section"))
+        row.setSpacing(8 if brand else 4)
+        if brand:
+            self._mark = BrandMark()
+            row.addWidget(self._mark)
+        row.addWidget(QLabel(title, objectName="brand" if brand else "section"))
         row.addStretch()
         for button in buttons:
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1096,8 +1065,8 @@ class DeskCtrlFlyout(QWidget):
             placeholder.show()
         for monitor in monitors:
             device = monitor.device_name
-            block = Block(monitor.friendly_name)
-            row = LevelRow("Brilho", f"Brilho de {monitor.friendly_name}")
+            block = Block()
+            row = LevelRow(monitor.friendly_name, f"Brilho de {monitor.friendly_name}")
             if monitor.kind == "soft":
                 row.setToolTip("Este monitor não aceita comandos de brilho: o app escurece a imagem.")
             row.slider.valueChanged.connect(
@@ -1106,7 +1075,7 @@ class DeskCtrlFlyout(QWidget):
             block.rows.addWidget(row)
             block.wheel_row = row
             self._sliders[device] = row.slider, row.percent
-            self._monitor_rows.append((block, block.title, monitor.friendly_name))
+            self._monitor_rows.append((block, row.caption, monitor.friendly_name))
             if monitor.sdr is not None:
                 self._sdr_rows[device] = self._sdr_row(block, device, monitor.friendly_name)
             self._monitors.addWidget(block)
@@ -1118,14 +1087,14 @@ class DeskCtrlFlyout(QWidget):
     def _build_group(self, monitors):
         """O quadro único de quando os monitores estão vinculados."""
         first = monitors[0].device_name
-        block = Block("Todos os monitores")
+        block = Block()
         names = _ElidedLabel(" · ".join(m.friendly_name for m in monitors))
         names.setObjectName("secondary")
-        block.rows.addWidget(names)
-        self._group = row = LevelRow("Brilho", "Brilho de todos os monitores")
+        self._group = row = LevelRow("Todos os monitores", "Brilho de todos os monitores")
         row.slider.valueChanged.connect(lambda value: self._brightness_changed(first, value))
         row.slider.sliderReleased.connect(self._flush_brightness)
         block.rows.addWidget(row)
+        block.rows.addWidget(names)
         block.wheel_row = row
         if self._sdr_rows:
             self._group_sdr = self._sdr_row(block, next(iter(self._sdr_rows)), "todos os monitores")
@@ -1157,7 +1126,7 @@ class DeskCtrlFlyout(QWidget):
             )
 
     def _sdr_row(self, block, device, name):
-        row = LevelRow("SDR", f"Brilho SDR de {name}")
+        row = LevelRow("SDR", f"Brilho SDR de {name}", main=False)
         row.setToolTip("Brilho do que não é HDR, com o HDR do Windows ligado")
         row.slider.valueChanged.connect(lambda value: self._sdr_changed(device, value))
         row.slider.sliderReleased.connect(self._flush_brightness)

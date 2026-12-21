@@ -7,6 +7,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
 from desk_ctrl import motion
+from desk_ctrl.look import look
 
 SHOW_MS = 1500
 BOTTOM_GAP = 60
@@ -29,13 +30,16 @@ class LevelOverlay(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(card)
         row = QHBoxLayout(card)
-        row.setContentsMargins(14, 10, 14, 10)
-        self.label, self.value = QLabel(), QLabel()
+        row.setContentsMargins(18, 12, 18, 12)
+        row.setSpacing(12)
+        self.sun = QLabel("\ue706", objectName="overlaySun")
+        self.label, self.value = QLabel(), QLabel(objectName="levelValue")
         self.bar = QProgressBar(textVisible=False)
         self.bar.setRange(0, 100)
-        self.bar.setFixedSize(140, 5)
-        self.value.setMinimumWidth(26)
-        for widget in (self.label, self.bar, self.value):
+        self.bar.setFixedSize(180, 8)
+        self.value.setMinimumWidth(34)
+        self.value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        for widget in (self.sun, self.label, self.bar, self.value):
             row.addWidget(widget)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -44,10 +48,14 @@ class LevelOverlay(QWidget):
         self._run = None
         self._leaving = False
 
-    def set_style(self, sheet: str) -> None:
+    def set_style(self, sheet: str, dark: bool = True) -> None:
+        c = look(dark)
         self.setStyleSheet(
-            sheet + "QProgressBar { background: #55808080; border: none; border-radius: 2px; }"
-            "QProgressBar::chunk { background: #0A84FF; border-radius: 2px; }"
+            f"{sheet} QProgressBar {{ background: {c.groove}; border: none; border-radius: 4px; }}"
+            "QProgressBar::chunk { border-radius: 4px; background: qlineargradient(x1:0, y1:0,"
+            f" x2:1, y2:0, stop:0 {c.accent_dim}, stop:1 {c.accent}); }}"
+            f"QLabel#overlaySun {{ color: {c.accent}; font-size: 18px;"
+            " font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; }"
         )
 
     def show_level(self, text: str, value: int) -> None:

@@ -15,7 +15,7 @@ _POWERSHELL_QUOTES = str.maketrans({quote: quote * 2 for quote in "'\u2018\u2019
 
 def render_app_icon_ico(output_path: Path | None = None) -> Path:
     from PySide6.QtCore import QBuffer, QIODevice
-    from desk_ctrl.ui_qt import render_icon_image
+    from desk_ctrl.app_icon import render_icon_image
 
     frames = {}
     for size in ICO_SIZES:

@@ -392,9 +392,9 @@ class UnifiedApp(QObject):
             Qt.ColorScheme.Unknown if theme == "system" else scheme
         )
         self.flyout.apply_theme(dark)
-        self.overlay.set_style(build_stylesheet(dark))
+        self.overlay.set_style(build_stylesheet(dark), dark)
         self.controller.menu.setStyleSheet(build_stylesheet(dark))
-        icon = app_icon(dark)
+        icon = app_icon()
         self.app.setWindowIcon(icon)
         self.flyout.setWindowIcon(icon)
 

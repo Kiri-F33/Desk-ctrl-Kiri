@@ -95,6 +95,7 @@ ACTION_CHOICES = (
 POWER_CHOICES = ((None, "Escolher"), (1, "Ligar"), (4, "Espera"), (5, "Desligar"))
 ICON_FONTS = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
 CONTROL_HEIGHT = 32
+PAGE_WIDTH = 880  # largura máxima da coluna de opções
 ORDER_ROW_HEIGHT = 44
 LIVE_DELAY_MS = 120
 SWITCH_MS = 130
@@ -359,19 +360,23 @@ def note(text: str) -> QLabel:
     return label
 
 
-def glyph_icon(glyph: str, color: QColor) -> QIcon:
-    pixmap = QPixmap(40, 40)
-    pixmap.setDevicePixelRatio(2)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
+def glyph_icon(glyph: str, color: QColor, selected: QColor | None = None) -> QIcon:
+    """`selected`: a cor do item escolhido numa lista."""
+    icon = QIcon()
     font = QFont()
     font.setFamilies(ICON_FONTS)
     font.setPixelSize(18)
-    painter.setFont(font)
-    painter.setPen(color)
-    painter.drawText(QRectF(0, 0, 20, 20), Qt.AlignmentFlag.AlignCenter, glyph)
-    painter.end()
-    return QIcon(pixmap)
+    for mode, ink in ((QIcon.Mode.Normal, color), (QIcon.Mode.Selected, selected or color)):
+        pixmap = QPixmap(40, 40)
+        pixmap.setDevicePixelRatio(2)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setFont(font)
+        painter.setPen(ink)
+        painter.drawText(QRectF(0, 0, 20, 20), Qt.AlignmentFlag.AlignCenter, glyph)
+        painter.end()
+        icon.addPixmap(pixmap, mode)
+    return icon
 
 
 class Switch(QCheckBox):
@@ -715,8 +720,8 @@ class Page(QScrollArea):
         host = named(QWidget(), "pageHost")
         self.setWidget(host)
         self.body = QVBoxLayout(host)
-        self.body.setContentsMargins(20, 12, 24, 20)
-        self.body.setSpacing(6)
+        self.body.setSpacing(8)
+        self._center()
         self.body.addWidget(named(QLabel(title), "pageTitle"))
         if hint:
             self.body.addWidget(note(hint))
@@ -726,6 +731,15 @@ class Page(QScrollArea):
         self._glide = QTimer(self)
         self._glide.setTimerType(Qt.TimerType.PreciseTimer)
         self._glide.timeout.connect(self._step)
+
+    def _center(self) -> None:
+        """Numa janela larga a coluna para de crescer: o controle fica perto do texto dele."""
+        side = max(28, (self.width() - PAGE_WIDTH) // 2)
+        self.body.setContentsMargins(side, 22, side, 28)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._center()
 
     def wheelEvent(self, event) -> None:
         """Roda comum: desliza até o ponto, um passo por quadro da tela, em vez de pular."""
