@@ -169,6 +169,7 @@ class HubSettingsWindow(QWidget):
         self._latest_version = latest_version
         self._load_lights, self._apply_lights = load_lights, apply_lights
         self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
+        self._close_warned = False  # já avisou que fechar descarta o que não foi gravado
         self._altsnap_loaded = False  # só é preparado e lido ao abrir a página Janelas
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
@@ -986,6 +987,8 @@ class HubSettingsWindow(QWidget):
         """O que ainda não vale por estar incompleto (o resto já foi gravado)."""
         if self._altsnap_problem:
             return self._altsnap_problem
+        if self.lights.problem:
+            return self.lights.problem
         for row in self.hotkey_list.rows:
             if problem := row.problem():
                 return problem
@@ -1062,6 +1065,13 @@ class HubSettingsWindow(QWidget):
             self.apply_now()
         self._flush_altsnap()
         self.lights.flush()
+        lost = self.lights.problem or ("" if not self._altsnap_pending else self.error_label.text())
+        if lost and not self._close_warned:
+            # Algo não pôde ser gravado: a janela fica aberta uma vez, com o motivo à vista.
+            self._close_warned = True
+            self._show_error(f"{lost} Feche de novo para descartar.")
+            event.ignore()
+            return
         super().closeEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
