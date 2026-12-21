@@ -220,3 +220,14 @@ def test_gravacao_que_falha_nao_perde_as_outras_mudancas(qapp, chamadas, monkeyp
     assert not window._altsnap_pending
     assert altsnap.read_option("Input", "RMB") == "Close"
     assert altsnap.read_option("Advanced", "SnapGap") == "-4"
+
+
+def test_a_bolinha_do_interruptor_acompanha_o_valor_lido_do_arquivo(qapp, chamadas) -> None:
+    window = _window()
+    chaves = [o for o in altsnap.OPTIONS if o.kind == "switch"]
+    assert {altsnap.current(o) != "0" for o in chaves} == {True, False}
+    for opt in chaves:  # o valor entra com os sinais bloqueados
+        for value in ("1", "0", "1"):
+            window._altsnap_show(opt, value)
+            control = window.altsnap_options[opt.id]
+            assert control._knob() == float(control.isChecked()) == float(value)
