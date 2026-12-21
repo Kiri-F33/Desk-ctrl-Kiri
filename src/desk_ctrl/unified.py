@@ -221,7 +221,7 @@ class UnifiedApp(QObject):
             reload=config_reload,
             latest_version=self._known_update,
             load_lights=lambda: service.rgb_live.config_store.load(),
-            apply_lights=lambda config: service.submit(MenuAction("rgb_apply_config", config)),
+            apply_lights=self._apply_lights,
         )
         self.controller.visual_changed.connect(self.settings.set_visual)
         self.controller.settings_requested.connect(self.open_settings)
@@ -418,6 +418,11 @@ class UnifiedApp(QObject):
     def _detected_monitors(self) -> tuple:
         """Todos os monitores, com o nome original e também os escondidos do painel."""
         return getattr(self.service.manager, "detected", ()) or self.service.state.monitors
+
+    def _apply_lights(self, config) -> None:
+        """Grava já, para a página saber se deu certo; o serviço só reinicia o modo vivo."""
+        self.service.rgb_live.config_store.save(config)
+        self.service.submit(MenuAction("rgb_apply_config", config))
 
     @Slot()
     def open_settings(self) -> None:

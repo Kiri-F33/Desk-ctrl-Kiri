@@ -33,6 +33,8 @@ class LightsPage(Page):
         )
         self._applied = config
         self._apply, self._show_error = apply, show_error
+        self.problem = ""  # o que ainda impede gravar o que está na tela
+        self._stale_zone: str | None = None  # zona de antes da última gravação
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(APPLY_DELAY_MS)
@@ -101,6 +103,9 @@ class LightsPage(Page):
 
     def set_zone(self, zone: str) -> None:
         """A zona também muda pelo painel: a página acompanha sem regravar."""
+        if zone == self._stale_zone:  # o estado ainda é o de antes do que acabou de ser aplicado
+            return
+        self._stale_zone = None
         if self._timer.isActive() or zone == self.zone.currentData():
             return
         with QSignalBlocker(self.zone):
@@ -138,17 +143,22 @@ class LightsPage(Page):
         try:
             config = self.current()
         except ValueError as error:
-            self._show_error(str(error))
+            self._report(str(error))
             return
         if config == self._applied:
-            if not waiting:
-                return
-            self._show_error("")
+            if waiting or self.problem:
+                self._report("")
             return
         try:
             self._apply(config)
         except OSError as error:
-            self._show_error(str(error))
+            self._report(str(error))
             return
+        if config.ambilight_zone != self._applied.ambilight_zone:
+            self._stale_zone = self._applied.ambilight_zone  # o painel ainda vai dizer a antiga
         self._applied = config
-        self._show_error("")
+        self._report("")
+
+    def _report(self, text: str) -> None:
+        self.problem = text
+        self._show_error(text)
