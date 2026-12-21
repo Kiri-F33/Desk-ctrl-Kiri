@@ -405,3 +405,85 @@ def test_segunda_acao_na_barra_de_titulo_precisa_das_duas_opcoes(qapp, chamadas)
     assert not linha.isEnabled()
     opcoes["Input.TTBActions"].setCurrentIndex(1)
     assert linha.isEnabled()
+
+
+def test_atalho_que_nao_serve_nao_apaga_o_que_estava_gravado(qapp, chamadas) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    altsnap.install(_zip())
+    altsnap.write_option("KBShortcuts", "Menu", str(256 + 0x4D))
+    window = _window()
+    campo = window.altsnap_options["KBShortcuts.Menu"]
+    avisos = []
+    campo.rejected.connect(avisos.append)
+    QTest.keyClick(campo, Qt.Key.Key_A)
+    assert campo.value() == 256 + 0x4D  # já durante a digitação
+    window._flush_altsnap()
+    assert altsnap.read_option("KBShortcuts", "Menu") == str(256 + 0x4D)
+    assert campo.keySequence().toString() == "Alt+M"
+    assert len(avisos) == 1 and window.error_label.text() == avisos[0]
+
+
+def test_atalho_digitado_troca_e_ctrl_sozinho_nao_apaga(qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from desk_ctrl.settings_rows import ShortcutEdit
+
+    campo = ShortcutEdit()
+    mudou = []
+    campo.changed.connect(lambda: mudou.append(campo.value()))
+    QTest.keyClick(campo, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+    assert mudou == [0x200 | 0x4B]
+    QTest.keyClick(campo, Qt.Key.Key_Control)
+    campo.editingFinished.emit()  # o Qt espera 1 s depois de soltar
+    assert mudou == [0x200 | 0x4B] and campo.keySequence().toString() == "Ctrl+K"
+    campo.clear()
+    assert mudou == [0x200 | 0x4B, 0]
+
+
+def test_cor_sem_a_letra_mostra_a_cor_do_arquivo(qapp) -> None:
+    from PySide6.QtGui import QColor
+
+    from desk_ctrl.settings_rows import ColorEdit
+
+    campo = ColorEdit("FF FF 00 54")
+    campo.set_value("01 02 03")
+    assert campo.color() == QColor(1, 2, 3) and campo.letter.text() == ""
+    assert campo.value() == "01 02 03"
+    campo.letter.textEdited.emit("Z")
+    assert campo.value() == "01 02 03 5A"
+
+
+def test_letra_apagada_volta_ao_sair_do_campo(qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from desk_ctrl.settings_rows import ColorEdit
+
+    campo = ColorEdit("FF FF 00 54")
+    QTest.keyClick(campo.letter, Qt.Key.Key_Backspace)
+    assert campo.letter.text() == ""
+    QTest.keyClick(campo.letter, Qt.Key.Key_Return)
+    assert campo.letter.text() == "T" and campo.value() == "FF FF 00 54"
+
+
+def test_rolagem_sem_foco_desligada_esmaece_as_opcoes_dela(qapp, chamadas) -> None:
+    altsnap.install(_zip())
+    altsnap.write_option("General", "InactiveScroll", "1")
+    window = _window()
+    linhas = [window._altsnap_rows[i] for i in ("Input.HScrollKey", "Blacklist.IScroll")]
+    assert all(linha.isEnabled() for linha in linhas)
+    window.altsnap_options["General.InactiveScroll"].setChecked(False)
+    assert not any(linha.isEnabled() or linha.isHidden() for linha in linhas)
+
+
+def test_soma_so_com_itens_fora_da_lista_aparece_na_dica(qapp) -> None:
+    from desk_ctrl.settings_rows import MaskButton
+
+    campo = MaskButton((("1", "Um"), ("2", "Dois")), 255)
+    campo.set_value(64)
+    assert "64" in campo.toolTip()
+    campo.set_value(0)
+    assert campo.toolTip() == ""

@@ -125,34 +125,65 @@ def spin(low: int, high: int, value: int, suffix: str = "") -> QSpinBox:
 class ShortcutEdit(QKeySequenceEdit):
     """Um atalho gravado como número: a tecla, mais 256 Alt, 512 Ctrl, 1024 Shift e 2048 Win."""
 
+    changed = Signal()
+    rejected = Signal(str)  # a combinação não serve; o atalho de antes continua valendo
+
     def __init__(self) -> None:
         super().__init__()
         self.setMaximumSequenceLength(1)
         self.setClearButtonEnabled(True)
         self.setMinimumSize(220, CONTROL_HEIGHT)
-        self._kept = 0  # o número do arquivo, quando não há como escrevê-lo em teclas
+        self._number = 0
+        self._pressing = False
         self._line = self.findChild(QLineEdit)
         self.set_value(0)
         self.keySequenceChanged.connect(self._typed)
+        self.editingFinished.connect(self._finished)
+
+    def _read(self) -> int | None:
+        """O número do que está escrito; 0 = vazio, None = combinação que não serve."""
+        if self.keySequence().isEmpty():
+            return 0
+        portable = QKeySequence.SequenceFormat.PortableText
+        mods, vk = parse_keys(self.keySequence().toString(portable)) or (0, 0)
+        return mods << 8 | vk or None
+
+    def keyPressEvent(self, event) -> None:
+        # O Qt esvazia o campo no começo de cada combinação; isso não é apagar o atalho.
+        self._pressing = True
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self._pressing = False
+        if self._read():
+            self._typed()
 
     def _typed(self, *_args) -> None:
-        self._kept = 0
-        bad = not self.keySequence().isEmpty() and not self.value()
-        self.setToolTip("Junte Alt, Ctrl, Shift ou Win a uma tecla comum." if bad else "")
+        number = self._read()
+        if self._pressing or number is None or number == self._number:
+            return
+        self._number = number
+        self._line.setPlaceholderText("Nenhum")
+        self.changed.emit()
+
+    def _finished(self) -> None:
+        number = self._read()
+        if not number:  # não serve, ou só um Ctrl solto: volta o que está valendo
+            self.set_value(self._number)
+        if number is None:
+            self.rejected.emit("Esse atalho não serve: junte Alt, Ctrl, Shift ou Win a uma tecla.")
 
     def value(self) -> int:
-        """0 = sem atalho (vazio, ou uma combinação que não serve)."""
-        portable = QKeySequence.SequenceFormat.PortableText
-        if self.keySequence().isEmpty():
-            return self._kept
-        mods, vk = parse_keys(self.keySequence().toString(portable)) or (0, 0)
-        return mods << 8 | vk
+        """O último atalho válido; 0 = sem atalho."""
+        return self._number
 
     def set_value(self, number: int) -> None:
+        # text None: não há como escrever em teclas; o número do arquivo fica como está
         text = keys_text(number >> 8, number & 0xFF) if number else ""
         portable = QKeySequence.SequenceFormat.PortableText
-        self.setKeySequence(QKeySequence.fromString(text or "", portable))
-        self._kept = number if text is None else 0
+        with QSignalBlocker(self):
+            self.setKeySequence(QKeySequence.fromString(text or "", portable))
+        self._number = number
         self._line.setPlaceholderText("Nenhum" if text is not None else f"Código {number}")
 
 
@@ -171,10 +202,11 @@ class ColorEdit(QWidget):
         if len(default.split()) == 4:
             self.letter = QLineEdit()
             self.letter.setMaxLength(1)
-            self.letter.setValidator(QRegularExpressionValidator(QRegularExpression("[!-~]")))
+            self.letter.setValidator(QRegularExpressionValidator(QRegularExpression("[!-~]?")))
             self.letter.setFixedSize(40, CONTROL_HEIGHT)
             self.letter.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.letter.textEdited.connect(self._typed)
+            self.letter.editingFinished.connect(self._show)  # apagada: volta a que vale
             row.addWidget(self.letter)
         self.button = QPushButton()
         self.button.setMinimumSize(120, CONTROL_HEIGHT)
@@ -198,9 +230,13 @@ class ColorEdit(QWidget):
         return numbers if len(numbers) == count and all(0 <= n <= 255 for n in numbers) else None
 
     def _numbers(self) -> list[int]:
-        """Os pares do texto, ou os de fábrica se ele não for uma cor."""
+        """Os pares do texto (a letra pode faltar), ou os de fábrica se ele não for uma cor."""
         count = len(self._default.split())
-        return self._pairs(self._text, count) or self._pairs(self._default, count)
+        return (
+            self._pairs(self._text, count)
+            or self._pairs(self._text, 3)
+            or self._pairs(self._default, count)
+        )
 
     def value(self) -> str:
         return self._text
@@ -242,8 +278,9 @@ class ColorEdit(QWidget):
         painter.end()
         self.button.setIcon(QIcon(swatch))
         self.button.setText(color.name().upper())
-        if self.letter is not None and self.letter.text() != chr(self._numbers()[3]):
-            self.letter.setText(chr(self._numbers()[3]))
+        letter = "".join(map(chr, self._numbers()[3:]))
+        if self.letter is not None and self.letter.text() != letter:
+            self.letter.setText(letter)
 
 
 class _StayMenu(QMenu):
@@ -304,7 +341,7 @@ class MaskButton(QPushButton):
             text = names or ("Personalizado" if number else "Nenhum")
         room = self.WIDTH - 48  # menos a seta e as margens
         self.setText(self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, room))
-        self.setToolTip(names)
+        self.setToolTip(names or (f"Soma gravada: {number}" if number else ""))
 
     def _toggle(self, bit: int, on: bool) -> None:
         # O que não está na lista (botões 6 em diante, divisórias) fica como estava.
