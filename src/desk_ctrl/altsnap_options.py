@@ -12,6 +12,8 @@ from dataclasses import dataclass
 SWITCH, CHOICE, NUMBER, TEXT, KEYS = "switch", "choice", "number", "text", "keys"
 SHORTCUT = "shortcut"  # tecla + 256 Alt + 512 Ctrl + 1024 Shift + 2048 Win, num número só
 LIST = "list"  # texto longo, num campo da largura da página
+COLOR = "color"  # "RR GG BB" em hexadecimal; com um 4º par, o código de uma letra
+MASK = "mask"  # soma de potências de 2, mostrada como itens para marcar; -1 = todos
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,16 @@ def text(section: str, key: str, title: str, hint: str = "", default: str = "") 
 def keys(section: str, key: str, title: str, hint: str, default: str, *presets) -> Option:
     """Lista de teclas em hexadecimal: prontas para escolher, ou digitadas."""
     return Option(section, key, title, hint, KEYS, default, tuple(presets))
+
+
+def color(section: str, key: str, title: str, hint: str, default: str) -> Option:
+    return Option(section, key, title, hint, COLOR, default)
+
+
+def mask(section: str, key: str, title: str, hint: str, default: int, high: int, *items) -> Option:
+    """`high` é a soma de tudo, também do que não aparece na lista."""
+    choices = tuple((str(bit), label) for bit, label in items)
+    return Option(section, key, title, hint, MASK, str(default), choices, -1, high)
 
 
 # -- ações do mouse --
@@ -237,6 +249,11 @@ ALTERNATE = (
     *mouse("B"),
 )
 
+MOUSE_BITS = (
+    *((1 << place, title) for place, (_, title) in enumerate(BUTTONS)),
+    (1 << 20, "Roda do mouse"),
+    (1 << 21, "Roda horizontal"),
+)
 TITLEBAR = (
     choice("Input", "TTBActions", "Ações ao clicar na barra de título", "", "0",
            ("0", "Desativado"),
@@ -244,46 +261,28 @@ TITLEBAR = (
            ("2", "Segurando a tecla"),
            ("3", "Dos dois jeitos")),
     *mouse("T"),
-    number("Advanced", "BLCapButtons", "Botões que não agem sobre minimizar, maximizar e fechar",
-           "Soma: esquerdo 1, direito 2, meio 4, lateral 4 = 8, lateral 5 = 16. 0 nenhum, "
-           "-1 todos.", 3, -1, 4194303),
-    number("Advanced", "BLUpperBorder", "Botões que não agem na borda de cima da janela",
-           "A mesma soma da opção anterior.", 3, -1, 4194303),
+    mask("Advanced", "BLCapButtons", "Botões que não agem sobre minimizar, maximizar e fechar",
+         "", 3, 4194303, *MOUSE_BITS),
+    mask("Advanced", "BLUpperBorder", "Botões que não agem na borda de cima da janela",
+         "", 3, 4194303, *MOUSE_BITS),
 )
 TITLEBAR_ALTERNATE = mouse("TB")
 
-def _during() -> tuple[Option, ...]:
-    """Chaves `...M` (já movendo) e `...R` (já redimensionando), lado a lado por botão."""
-    made = []
-    for moving, resizing in zip(mouse("M"), mouse("R"), strict=True):
-        made.append(_retitle(moving, f"{moving.title}, enquanto move"))
-        made.append(_retitle(resizing, f"{resizing.title}, enquanto redimensiona"))
-    return tuple(made)
 
-
-def _retitle(opt: Option, title: str) -> Option:
-    return Option(
-        opt.section, opt.key, title, opt.hint, opt.kind, opt.default, opt.choices, opt.low, opt.high
+NOT_DRAGGED = tuple(
+    Option("Input", key, title, hint, CHOICE, "Nothing", ACTIONS)
+    for key, title, hint in (
+        ("GrabWithAlt", "Ao só apertar a tecla, sem clicar",
+         "Para touchpads: a ação começa sem precisar de botão."),
+        ("GrabWithAltB", "Ao só apertar a tecla, com a da segunda ação", ""),
+        ("MoveUp", "Ao soltar o botão de mover",
+         "Vale no clique longo, ou com o clique atravessando ligado."),
+        ("MoveUpB", "Ao soltar o botão de mover, com a tecla da segunda ação", ""),
+        ("MoveUpT", "Ao soltar o botão de mover, na barra de título", ""),
+        ("ResizeUp", "Ao soltar o botão de redimensionar", ""),
+        ("ResizeUpB", "Ao soltar o botão de redimensionar, com a tecla da segunda ação", ""),
+        ("ResizeUpT", "Ao soltar o botão de redimensionar, na barra de título", ""),
     )
-
-
-WHILE_MOVING = (
-    *_during(),
-    *(
-        Option("Input", key, title, hint, CHOICE, "Nothing", ACTIONS)
-        for key, title, hint in (
-            ("GrabWithAlt", "Ao só apertar a tecla, sem clicar",
-             "Para touchpads: a ação começa sem precisar de botão."),
-            ("GrabWithAltB", "Ao só apertar a tecla, com a da segunda ação", ""),
-            ("MoveUp", "Ao soltar o botão de mover sem ter arrastado",
-             "Vale no clique longo, ou com o clique atravessando ligado."),
-            ("MoveUpB", "Soltar o de mover, com a tecla da segunda ação", ""),
-            ("MoveUpT", "Soltar o de mover, na barra de título", ""),
-            ("ResizeUp", "Ao soltar o botão de redimensionar sem ter arrastado", ""),
-            ("ResizeUpB", "Soltar o de redimensionar, com a tecla da segunda ação", ""),
-            ("ResizeUpT", "Soltar o de redimensionar, na barra de título", ""),
-        )
-    ),
 )  # fmt: skip
 
 WHEEL_SPLIT = (
@@ -393,10 +392,9 @@ LOOK = (
     text("General", "Theme", "Tema dos ícones do AltSnap", "Nome de uma pasta em Themes, como "
          "erasmion. Vazio usa os de fábrica; só vale depois de reabrir o AltSnap."),
     switch("Advanced", "TopmostIndicator", "Marca nas janelas sempre no topo", "", "1"),
-    text("Input", "PinColor", "Cor e letra dessa marca",
-         "RR GG BB em hexadecimal, mais o código da letra (54 é T).", "FF FF 00 54"),
-    text("Input", "FrameColor", "Cor do contorno ao arrastar sem mostrar a janela",
-         "RR GG BB em hexadecimal.", "80 00 88"),
+    color("Input", "PinColor", "Cor e letra dessa marca", "", "FF FF 00 54"),
+    color("Input", "FrameColor", "Cor do contorno ao arrastar sem mostrar a janela", "",
+          "80 00 88"),
     choice("Advanced", "UseCursor", "Cursor durante as ações", "", "1",
            ("1", "Todos os cursores do AltSnap"),
            ("2", "Sem a mão ao mover"),
@@ -409,11 +407,23 @@ LOOK = (
     switch("Advanced", "NumberMenuItems", "Números em vez de letras na lista de janelas"),
     switch("Advanced", "MenuShowEmptyLabelWin", "Listar janelas sem título"),
     switch("Advanced", "MenuShowOffscreenWin", "Listar janelas fora da tela"),
-    number("Advanced", "ACMenuItems", "Itens do menu de ações", "Soma: 1 sempre no topo, 2 sem "
-           "borda, 4 e 8 centralizar, 16 enrolar, 32 para trás, 64 maximizar na vertical, 128 "
-           "minimizar as outras, 256 encaixar, 1024 maximizar, 2048 minimizar, 4096 fechar, "
-           "16384 encerrar à força, 65536 travar, 262144 clique original, 524288 nada. -1 mostra "
-           "todos.", -1, -1, 1048575),
+    mask("Advanced", "ACMenuItems", "Itens do menu de ações", "", -1, 1048575,
+         (1, "Sempre no topo"),
+         (2, "Sem borda"),
+         (4, "Centralizar na área de trabalho"),
+         (8, "Centralizar no monitor"),
+         (16, "Enrolar"),
+         (32, "Mandar para trás"),
+         (64, "Maximizar na vertical"),
+         (128, "Minimizar as outras"),
+         (256, "Encaixar no lado ou canto"),
+         (1024, "Maximizar"),
+         (2048, "Minimizar"),
+         (4096, "Fechar"),
+         (16384, "Encerrar à força"),
+         (65536, "Travar no lugar"),
+         (262144, "Clique original"),
+         (524288, "Nada")),
 )  # fmt: skip
 
 ZONES = (
@@ -437,10 +447,8 @@ ZONES = (
     number("Zones", "ZonesPrevwOpacity", "Opacidade dessa prévia", "De 0 a 255.", 128, 0, 255),
     number("Zones", "ShowZonesOnChange", "Tempo de exibição ao trocar de layout",
            "Em décimos de segundo; 0 não mostra.", 12, 0, 255),
-    text("Zones", "ZonesPrevwBGCol", "Cor de fundo da prévia", "RR GG BB em hexadecimal.",
-         "FF FF FF"),
-    text("Zones", "ZonesPrevwBDCol", "Cor da borda da prévia", "RR GG BB em hexadecimal.",
-         "00 00 00"),
+    color("Zones", "ZonesPrevwBGCol", "Cor de fundo da prévia", "", "FF FF FF"),
+    color("Zones", "ZonesPrevwBDCol", "Cor da borda da prévia", "", "00 00 00"),
     number("Zones", "MaxLayouts", "Quantos layouts existem", "Até 10.", 4, 0, 10),
     number("Zones", "LayoutNumber", "Layout em uso", "Começa em 0.", 0, 0, 9),
     number("Zones", "GridNx", "Grade do layout 0: colunas", "", 3, 1, 64),
@@ -526,6 +534,24 @@ PERFORMANCE = (
            "", 32, 1, 255, unit=" ms"),
 )  # fmt: skip
 
+# Só para o Windows 8 ou anterior: some da tela, a não ser que já esteja ligado no arquivo.
+OLD_MASTER = "General.InactiveScroll"
+OLD_WINDOWS = (OLD_MASTER, "Input.HScrollKey", "Blacklist.IScroll")
+
+# o que não faz nada enquanto a opção da esquerda estiver desligada
+DEPENDS: dict[str, tuple[str, ...]] = {
+    "Input.ModKey": (
+        *(o.id for o in (*mouse("B"), *mouse("TB"))),
+        "Input.GrabWithAltB", "Input.MoveUpB", "Input.ResizeUpB",
+    ),
+    "Input.TTBActions": (
+        *(o.id for o in (*mouse("T"), *mouse("TB"))), "Input.MoveUpT", "Input.ResizeUpT",
+    ),
+    "Zones.UseZones": tuple(
+        o.id for o in ZONES if o.key not in ("UseZones", "FancyZone")
+    ),
+}  # fmt: skip
+
 # título do grupo, explicação, opções
 GROUPS: tuple[tuple[str, str, tuple[Option, ...]], ...] = (
     ("Mais sobre o encaixe e o movimento", "", GENERAL),
@@ -533,7 +559,10 @@ GROUPS: tuple[tuple[str, str, tuple[Option, ...]], ...] = (
     ("Segunda ação de cada botão", "Com uma segunda tecla pressionada.", ALTERNATE),
     ("Ações na barra de título", "", TITLEBAR),
     ("Segunda ação na barra de título", "Com a tecla da segunda ação.", TITLEBAR_ALTERNATE),
-    ("Durante um movimento", "Outro botão apertado com a janela já em movimento.", WHILE_MOVING),
+    ("Enquanto a janela é movida", "Outro botão apertado durante o movimento.", mouse("M")),
+    ("Enquanto a janela é redimensionada", "Outro botão apertado durante o ajuste.", mouse("R")),
+    ("Tecla ou clique sem arrastar", "O que acontece quando a janela não sai do lugar.",
+     NOT_DRAGGED),
     ("Teclas", HEX, KEYBOARD),
     ("Atalhos de teclado", "Clique no campo e aperte as teclas.", SHORTCUTS),
     ("Distâncias e passos", "", SNAPPING),

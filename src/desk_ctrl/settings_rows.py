@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     QObject,
     QRect,
     QRectF,
+    QRegularExpression,
     QSignalBlocker,
     QSize,
     Qt,
@@ -19,10 +20,20 @@ from PySide6.QtCore import (
     QVariantAnimation,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPalette, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPalette,
+    QPixmap,
+    QRegularExpressionValidator,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -32,6 +43,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -141,6 +153,167 @@ class ShortcutEdit(QKeySequenceEdit):
         self.setKeySequence(QKeySequence.fromString(text or "", portable))
         self._kept = number if text is None else 0
         self._line.setPlaceholderText("Nenhum" if text is not None else f"Código {number}")
+
+
+class ColorEdit(QWidget):
+    """Uma cor gravada como "RR GG BB"; com um 4º par, também a letra desenhada com ela."""
+
+    changed = Signal()
+
+    def __init__(self, default: str) -> None:
+        super().__init__()
+        self._default = self._text = default
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self.letter: QLineEdit | None = None
+        if len(default.split()) == 4:
+            self.letter = QLineEdit()
+            self.letter.setMaxLength(1)
+            self.letter.setValidator(QRegularExpressionValidator(QRegularExpression("[!-~]")))
+            self.letter.setFixedSize(40, CONTROL_HEIGHT)
+            self.letter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.letter.textEdited.connect(self._typed)
+            row.addWidget(self.letter)
+        self.button = QPushButton()
+        self.button.setMinimumSize(120, CONTROL_HEIGHT)
+        self.button.clicked.connect(self._choose)
+        row.addWidget(self.button)
+        self._show()
+
+    def setAccessibleName(self, name: str) -> None:
+        super().setAccessibleName(name)
+        self.button.setAccessibleName(name)
+        if self.letter is not None:
+            self.letter.setAccessibleName(f"{name}: letra")
+
+    @staticmethod
+    def _pairs(text: str, count: int) -> list[int] | None:
+        pairs = text.split()
+        try:
+            numbers = [int(pair, 16) for pair in pairs]
+        except ValueError:
+            return None
+        return numbers if len(numbers) == count and all(0 <= n <= 255 for n in numbers) else None
+
+    def _numbers(self) -> list[int]:
+        """Os pares do texto, ou os de fábrica se ele não for uma cor."""
+        count = len(self._default.split())
+        return self._pairs(self._text, count) or self._pairs(self._default, count)
+
+    def value(self) -> str:
+        return self._text
+
+    def set_value(self, text: str) -> None:
+        self._text = text  # como está no arquivo; só muda se alguém escolher outra
+        self._show()
+
+    def color(self) -> QColor:
+        return QColor(*self._numbers()[:3])
+
+    def set_color(self, color: QColor) -> None:
+        self._change([color.red(), color.green(), color.blue(), *self._numbers()[3:]])
+
+    def _typed(self, letter: str) -> None:
+        if letter:
+            self._change([*self._numbers()[:3], ord(letter)])
+
+    def _change(self, numbers: list[int]) -> None:
+        self._text = " ".join(f"{n:02X}" for n in numbers)
+        self._show()
+        self.changed.emit()
+
+    def _choose(self) -> None:
+        color = QColorDialog.getColor(self.color(), self.window(), self.accessibleName())
+        if color.isValid():
+            self.set_color(color)
+
+    def _show(self) -> None:
+        color = self.color()
+        swatch = QPixmap(32, 32)
+        swatch.setDevicePixelRatio(2)
+        swatch.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(swatch)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(128, 128, 128))  # aparece no preto e no branco
+        painter.setBrush(color)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, 15, 15), 3, 3)
+        painter.end()
+        self.button.setIcon(QIcon(swatch))
+        self.button.setText(color.name().upper())
+        if self.letter is not None and self.letter.text() != chr(self._numbers()[3]):
+            self.letter.setText(chr(self._numbers()[3]))
+
+
+class _StayMenu(QMenu):
+    """Menu de marcar: continua aberto a cada item, com o mouse ou com a barra de espaço."""
+
+    def mouseReleaseEvent(self, event) -> None:
+        action = self.actionAt(event.position().toPoint())
+        if action is not None and action.isCheckable():
+            action.trigger()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        action = self.activeAction()
+        if event.key() == Qt.Key.Key_Space and action is not None and action.isCheckable():
+            action.trigger()
+            return
+        super().keyPressEvent(event)
+
+
+class MaskButton(QPushButton):
+    """Itens para marcar, gravados como uma soma. `every`: a soma de tudo; -1 = todos."""
+
+    changed = Signal()
+    WIDTH = 280
+
+    def __init__(self, items, every: int) -> None:
+        super().__init__()
+        self._value, self._every = 0, every
+        self.setFixedSize(self.WIDTH, CONTROL_HEIGHT)
+        menu = _StayMenu(self)
+        self.all = menu.addAction("Todos")
+        self.all.setCheckable(True)
+        self.all.triggered.connect(lambda on: self._change(-1 if on else 0))
+        menu.addSeparator()
+        self.items = {}
+        for bit, label in items:
+            action = self.items[int(bit)] = menu.addAction(label)
+            action.setCheckable(True)
+            action.triggered.connect(lambda on, bit=int(bit): self._toggle(bit, on))
+        self._known = sum(self.items)
+        self.setMenu(menu)
+        self.set_value(0)
+
+    def value(self) -> int:
+        return self._value
+
+    def set_value(self, number: int) -> None:
+        self._value = number
+        on = [bit for bit in self.items if number & bit]  # em -1, todos os bits estão ligados
+        for bit, action in self.items.items():
+            action.setChecked(bit in on)
+        self.all.setChecked(len(on) == len(self.items))
+        names = ", ".join(self.items[bit].text() for bit in on)
+        if len(on) == len(self.items):
+            text = "Todos"
+        else:
+            text = names or ("Personalizado" if number else "Nenhum")
+        room = self.WIDTH - 48  # menos a seta e as margens
+        self.setText(self.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, room))
+        self.setToolTip(names)
+
+    def _toggle(self, bit: int, on: bool) -> None:
+        # O que não está na lista (botões 6 em diante, divisórias) fica como estava.
+        number = self._every if self._value < 0 else self._value
+        number = number | bit if on else number & ~bit
+        self._change(-1 if number & self._known == self._known else number)
+
+    def _change(self, number: int) -> None:
+        self.set_value(number)
+        self.changed.emit()
 
 
 class IntervalPicker(QWidget):

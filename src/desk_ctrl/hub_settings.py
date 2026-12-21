@@ -40,7 +40,16 @@ from PySide6.QtWidgets import (
 )
 
 from desk_ctrl import altsnap, altsnap_options, aura_service, autostart, motion
-from desk_ctrl.altsnap_options import KEYS, LIST, NUMBER, SHORTCUT, SWITCH, TEXT
+from desk_ctrl.altsnap_options import (
+    COLOR,
+    KEYS,
+    LIST,
+    MASK,
+    NUMBER,
+    SHORTCUT,
+    SWITCH,
+    TEXT,
+)
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -78,10 +87,12 @@ from desk_ctrl.settings_rows import (
     LIVE,
     OVERLAY_CHOICES,
     Card,
+    ColorEdit,
     Expander,
     HotkeyRow,
     IntervalPicker,
     ItemList,
+    MaskButton,
     MonitorRow,
     OrderList,
     Page,
@@ -618,7 +629,7 @@ class HubSettingsWindow(QWidget):
         )
         self.altsnap_options: dict[str, QWidget] = {}
         self._altsnap_cards: list[QWidget] = []  # o que só serve com o AltSnap pronto
-        self._altsnap_syncs: list = []
+        self._altsnap_by_id = {opt.id: opt for opt in altsnap.OPTIONS}
         self._altsnap_pending: dict[str, altsnap.Option] = {}
         self._altsnap_timer = QTimer(self)
         self._altsnap_timer.setSingleShot(True)
@@ -640,8 +651,9 @@ class HubSettingsWindow(QWidget):
                 self._altsnap_rows[opt.id] = row
             page.body.addWidget(group)
             self._altsnap_cards.append(group)
-        for master in ("Input.ModKey", "Input.TTBActions", "Zones.UseZones"):
+        for master in altsnap_options.DEPENDS:
             self._altsnap_follow(master)
+        self._sync_altsnap_rows()
         more = QPushButton("Abrir")
         more.setMinimumSize(110, CONTROL_HEIGHT)
         more.clicked.connect(self._open_altsnap_settings)
@@ -679,6 +691,12 @@ class HubSettingsWindow(QWidget):
         elif opt.kind == SHORTCUT:
             control = ShortcutEdit()
             control.keySequenceChanged.connect(changed)
+        elif opt.kind == COLOR:
+            control = ColorEdit(opt.default)
+            control.changed.connect(changed)
+        elif opt.kind == MASK:
+            control = MaskButton(opt.choices, opt.high)
+            control.changed.connect(changed)
         elif opt.kind in (TEXT, LIST):
             control = QLineEdit()
             control.setMinimumSize(280, CONTROL_HEIGHT)
@@ -702,38 +720,26 @@ class HubSettingsWindow(QWidget):
         return control
 
     def _altsnap_follow(self, master: str) -> None:
-        """Esmaece o que não faz nada enquanto a opção de que depende estiver desligada."""
-        extra = {o.id for o in altsnap_options.mouse("B") + altsnap_options.mouse("TB")}
-        title = {o.id for o in altsnap_options.mouse("T")}
-        rows = {
-            "Input.ModKey": extra,
-            "Input.TTBActions": title,
-            "Zones.UseZones": {
-                i for i in self._altsnap_rows
-                if i.startswith("Zones.") and i not in (master, "Zones.FancyZone")
-            },
-        }[master]  # fmt: skip
-        opt = next(o for o in altsnap.OPTIONS if o.id == master)
-
-        def sync(*_args) -> None:
-            on = self._altsnap_value(opt) not in ("", "0")
-            for row in rows:
-                self._altsnap_rows[row].setEnabled(on)
-
         control = self.altsnap_options[master]
-        control.currentIndexChanged.connect(sync)
+        control.currentIndexChanged.connect(self._sync_altsnap_rows)
         if control.isEditable():
-            control.editTextChanged.connect(sync)
-        self._altsnap_syncs.append(sync)
-        sync()
+            control.editTextChanged.connect(self._sync_altsnap_rows)
+
+    def _sync_altsnap_rows(self, *_args) -> None:
+        """Esmaece o que não faz nada enquanto alguma opção de que depende estiver desligada."""
+        idle: dict[str, bool] = {}
+        for master, rows in altsnap_options.DEPENDS.items():
+            off = self._altsnap_value(self._altsnap_by_id[master]) in ("", "0")
+            for row in rows:
+                idle[row] = idle.get(row, False) or off
+        for row, off in idle.items():
+            self._altsnap_rows[row].setEnabled(not off)
 
     def _altsnap_value(self, opt: altsnap.Option) -> str:
         control = self.altsnap_options[opt.id]
         if opt.kind == SWITCH:
             return "1" if control.isChecked() else "0"
-        if opt.kind == NUMBER:
-            return str(control.value())
-        if opt.kind == SHORTCUT:
+        if opt.kind in (NUMBER, SHORTCUT, COLOR, MASK):
             return str(control.value())
         if opt.kind in (TEXT, LIST):
             return control.text().strip()
@@ -755,6 +761,13 @@ class HubSettingsWindow(QWidget):
                     control.setValue(int(opt.default))
             elif opt.kind == SHORTCUT:
                 control.set_value(int(value) if value.isdecimal() else 0)
+            elif opt.kind == COLOR:
+                control.set_value(value)
+            elif opt.kind == MASK:
+                try:
+                    control.set_value(int(value))
+                except ValueError:
+                    control.set_value(int(opt.default))
             elif opt.kind in (TEXT, LIST):
                 control.setText(value)
                 control.setCursorPosition(0)
@@ -781,8 +794,10 @@ class HubSettingsWindow(QWidget):
             return
         for opt in altsnap.OPTIONS:
             self._altsnap_show(opt, altsnap.current(opt))
-        for sync in self._altsnap_syncs:  # os valores entram com os sinais bloqueados
-            sync()
+        self._sync_altsnap_rows()  # os valores entram com os sinais bloqueados
+        old = self.altsnap_options[altsnap_options.OLD_MASTER].isChecked()
+        for row in altsnap_options.OLD_WINDOWS:
+            self._altsnap_rows[row].setVisible(old)
 
     def _altsnap_touch(self, opt: altsnap.Option) -> None:
         self._altsnap_pending[opt.id] = opt
