@@ -1,0 +1,177 @@
+"""Página Luzes das Configurações e a barra de zona do Ambilight no painel."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from desk_ctrl import altsnap, ui_qt
+from desk_ctrl.config import Config
+from desk_ctrl.display_settings import DisplaySettings
+from desk_ctrl.hub_settings import HubSettingsWindow
+from desk_ctrl.rgb_live import RgbConfigStore, RgbLiveConfig
+from desk_ctrl.rgb_ms_argb import DEFAULT_CHANNELS
+from desk_ctrl.settings_lights import LightsPage
+from desk_ctrl.tray import AppState, MenuAction
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+def _page(config=None):
+    aplicados, avisos = [], []
+    page = LightsPage(config or RgbLiveConfig(), aplicados.append, avisos.append)
+    return page, aplicados, avisos
+
+
+def test_a_pagina_mostra_o_que_esta_gravado(qapp) -> None:
+    config = RgbLiveConfig(
+        active_channels=(1, 3),
+        channel_led_counts={1: 40},
+        ambilight_zone="left",
+        channel_physical_leds={1: 26},
+        ambilight_reverse=True,
+        telemetry_port=5400,
+    )
+    page, aplicados, _ = _page(config)
+    assert page.zone.currentData() == "left"
+    assert page.ambilight_reverse.isChecked() and not page.telemetry_reverse.isChecked()
+    assert page.port.value() == 5400
+    assert [n for n, box in page.channels.items() if box.isChecked()] == [1, 3]
+    assert page.leds[1].value() == 40 and page.strip.value() == 26
+    assert page.leds[2].value() == DEFAULT_CHANNELS[1].leds_const  # sem ajuste: o máximo
+    assert page.current() == config
+    page.flush()
+    assert aplicados == []  # só abrir não regrava
+
+
+def test_mudancas_sao_aplicadas_juntas(qapp) -> None:
+    page, aplicados, avisos = _page()
+    page.zone.setCurrentIndex(page.zone.findData("center"))
+    page.port.setValue(5500)
+    page.telemetry_reverse.setChecked(True)
+    page.channels[4].setChecked(False)
+    page.leds[1].setValue(30)
+    page.strip.setValue(20)
+    assert aplicados == []  # espera juntar
+    page.flush()
+    assert aplicados == [
+        RgbLiveConfig(
+            active_channels=(1, 2, 3),
+            channel_led_counts={1: 30},
+            ambilight_zone="center",
+            channel_physical_leds={1: 20},
+            telemetry_reverse=True,
+            telemetry_port=5500,
+        )
+    ]
+    assert avisos[-1] == ""
+    page.flush()
+    assert len(aplicados) == 1  # nada novo: não aplica de novo
+
+
+@pytest.mark.parametrize("caso", ["sem canal", "fita maior que o canal"])
+def test_combinacao_invalida_avisa_e_nao_aplica(qapp, caso) -> None:
+    page, aplicados, avisos = _page()
+    if caso == "sem canal":
+        for box in page.channels.values():
+            box.setChecked(False)
+    else:
+        page.leds[1].setValue(10)  # a fita continua no máximo
+    page.flush()
+    assert aplicados == [] and avisos[-1]
+    page.channels[1].setChecked(True)
+    page.strip.setValue(5)
+    page.flush()
+    assert len(aplicados) == 1 and avisos[-1] == ""
+
+
+def test_falha_ao_aplicar_aparece_e_deixa_tentar_de_novo(qapp) -> None:
+    vezes = []
+
+    def aplica(config):
+        vezes.append(config)
+        if len(vezes) == 1:
+            raise OSError("disco cheio")
+
+    avisos = []
+    page = LightsPage(RgbLiveConfig(), aplica, avisos.append)
+    page.port.setValue(5600)
+    page.flush()
+    assert avisos == ["disco cheio"]
+    page._touch()
+    page.flush()
+    assert len(vezes) == 2 and avisos[-1] == ""
+
+
+def test_zona_mudada_no_painel_aparece_na_pagina_sem_regravar(qapp) -> None:
+    page, aplicados, _ = _page()
+    page.set_zone("right")
+    assert page.zone.currentData() == "right" and not page._timer.isActive()
+    page.flush()
+    assert aplicados == []
+    page.port.setValue(5700)
+    page.set_zone("left")  # com mudança na espera, o que o usuário mexeu na página vale
+    assert page.zone.currentData() == "right"
+
+
+@pytest.fixture
+def janela(qapp, monkeypatch, tmp_path):
+    monkeypatch.setattr(altsnap, "reload", lambda folder=None: None)
+    store = RgbConfigStore(tmp_path / "rgb_config.json")
+    window = HubSettingsWindow(
+        Config(),
+        DisplaySettings(),
+        False,
+        save=lambda *_: None,
+        save_display=lambda *_: None,
+        apply_autostart=lambda *_: None,
+        load_lights=store.load,
+        apply_lights=store.save,
+    )
+    window.show()
+    window.nav.setCurrentRow(window.pages["Luzes"])
+    QApplication.processEvents()
+    return window, store
+
+
+def test_as_configuracoes_tem_a_pagina_luzes(janela) -> None:
+    window, store = janela
+    assert window.stack.currentWidget() is window.lights
+    window.lights.port.setValue(5800)
+    assert not window._apply_timer.isActive()  # não é do config.json
+    window.close()  # fechar grava o que estava na espera
+    assert store.load().telemetry_port == 5800
+
+
+def test_erro_da_pagina_luzes_aparece_na_janela(janela) -> None:
+    window, store = janela
+    for box in window.lights.channels.values():
+        box.setChecked(False)
+    window.lights.flush()
+    assert "canal" in window.error_label.text() and not window.error_label.isHidden()
+    assert not store.path.exists()
+
+
+def test_barra_de_zona_so_aparece_no_ambilight(qapp) -> None:
+    submit = Mock()
+    flyout = ui_qt.DeskCtrlFlyout(submit)
+    flyout.show()
+    base = AppState(rgb_modes=AppState().rgb_modes + (("ambilight", "Ambilight"),))
+    flyout.apply_state(replace(base, rgb_mode="static"))
+    assert not flyout._zone_bar.isVisible()
+    flyout.apply_state(replace(base, rgb_mode="ambilight", ambilight_zone="center"))
+    assert flyout._zone_bar.isVisible()
+    assert [k for k, b in flyout._zone_buttons.items() if b.property("selected")] == ["center"]
+    assert flyout.mode_button.text().startswith("Ambilight")
+    flyout._zone_buttons["left"].click()
+    assert submit.call_args.args[0] == MenuAction("rgb_ambilight_zone", "left")
+    flyout.apply_state(replace(base, rgb_mode="ambilight", rgb_off=True))
+    assert not flyout._zone_bar.isVisible()
+    flyout.close()
+    flyout.deleteLater()

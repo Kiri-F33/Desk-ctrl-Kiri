@@ -22,6 +22,7 @@ from .charge_badge import bolt_path, clip_around, draw_bolt
 from .display_settings import UPDATE_INTERVAL_MS
 from .glass import apply_effect
 from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
+from .rgb_live import AMBILIGHT_ZONES
 from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
 from .taskbar import Rect
 from .taskbar_focus import CLOSE_FOREGROUND, CLOSE_TOGGLE, POLL_MS as INPUT_POLL_MS, BarKeeper, default_focus
@@ -117,13 +118,14 @@ def build_stylesheet(dark: bool, glass=None) -> str:
             background-color: {link_bg}; color: {link_text}; border-color: {link_border};
         }}
         QPushButton#linkBtn:checked:hover {{ background-color: {link_hover}; }}
-        QPushButton#modeBtn, QPushButton#chipBtn, QPushButton#segBtn {{ font-size: 11px; }}
+        QPushButton#modeBtn, QPushButton#chipBtn, QPushButton#segBtn, QPushButton#zoneBtn {{ font-size: 11px; }}
         QPushButton#modeBtn::menu-indicator {{ image: none; width: 0; }}
         QPushButton#iconBtn {{ min-width: 9px; }}
         QPushButton#iconBtn[busy="true"] {{ background-color: {button}; }}
         QFrame#segmentedBar {{ background-color: {button}; border-radius: 6px; }}
-        QPushButton#segBtn {{ padding: 1px 4px; }}
-        QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"] {{
+        QPushButton#segBtn, QPushButton#zoneBtn {{ padding: 1px 4px; }}
+        QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"],
+        QPushButton#zoneBtn[selected="true"] {{
             background-color: {active}; border-color: {active_border};
         }}
         QSlider::groove:horizontal {{
@@ -889,6 +891,19 @@ class DeskCtrlFlyout(QWidget):
         self.color_bar.picked.connect(lambda rgb: submit(MenuAction("rgb_color", rgb)))
         section.addWidget(lights)
         lights.rows.addWidget(self.color_bar)
+        self._zone_bar = QFrame(objectName="segmentedBar", accessibleName="Zona do Ambilight")
+        zones = QHBoxLayout(self._zone_bar)
+        zones.setContentsMargins(2, 2, 2, 2)
+        zones.setSpacing(2)
+        self._zone_buttons = {}
+        for key, name in AMBILIGHT_ZONES:
+            button = QPushButton(name, objectName="zoneBtn", accessibleName=f"Ambilight: {name}")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda checked=False, value=key: submit(MenuAction("rgb_ambilight_zone", value)))
+            self._zone_buttons[key] = button
+            zones.addWidget(button, {"full": 72, "left": 62, "center": 52, "right": 52}[key])
+        lights.rows.addWidget(self._zone_bar)
         self._rgb_bar = bar = QFrame(objectName="segmentedBar", accessibleName="Brilho do gabinete")
         segments = QHBoxLayout(bar)
         segments.setContentsMargins(2, 2, 2, 2)
@@ -1257,6 +1272,10 @@ class DeskCtrlFlyout(QWidget):
         show_color = not state.rgb_off and state.rgb_mode in state.rgb_color_modes
         self.color_bar.show_color(state.rgb_color if show_color else None)
         self.rival_button.setVisible(state.rgb_blocked)
+        # Só o Ambilight tem zona; nos outros modos a barra some.
+        self._zone_bar.setVisible(not state.rgb_off and state.rgb_mode == "ambilight")
+        for key, button in self._zone_buttons.items():
+            _set_style_property(button, "selected", key == state.ambilight_zone)
         self._rgb_bar.setEnabled(state.rgb_dims_every_mode or not state.rgb_mode
                                  or state.rgb_mode in state.rgb_color_modes)
         for level, button in self._rgb_brightness_buttons.items():
