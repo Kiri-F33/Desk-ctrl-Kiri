@@ -46,6 +46,124 @@ class RgbTests(unittest.TestCase):
         self.usb = FakeUsb()
         self.controller = r.RgbController(lambda: self.usb, self.store)
 
+    def test_stream(self):
+        channels = r.selected_channels([4, 2, 4])
+        self.assertEqual(channels, r.DEFAULT_CHANNELS[1::2])
+        for bad in ([], (0,), [5], "1", [True], [1.0]):
+            with self.assertRaises(ValueError):
+                r.selected_channels(bad)
+        with self.assertRaises(ValueError):
+            r.prepare_live_stream(self.usb, channels, 8)
+        r.prepare_live_stream(self.usb, channels, 3, self.store)
+        self.assertTrue(self.store.exists())
+        expected = []
+        for c in channels:
+            expected.extend((getattr(c, field), bytes([value])) for field, value in zip(r.FIELDS, (1, 0, 0, 3)))
+            expected.extend([(c.address, bytes(3 * c.leds_const)), (c.commit, b"\1")])
+        self.assertEqual(self.usb.writes, expected)
+        for level in (None, 0):
+            self.usb.calls.clear()
+            r.write_live_frame(self.usb, (1, 2, 3), channels, level)
+            expected = []
+            for c in channels:
+                expected.append(("write", c.address, b"\x01\x03\x02" * c.leds_const))
+                if level is not None:
+                    expected.append(("write", c.brightness, b"\0"))
+                expected.append(("write", c.commit, b"\1"))
+            self.assertEqual(self.usb.calls, expected)
+
+    def test_channel_counts(self):
+        for bad in ({0: 1}, {5: 1}, {True: 1}, {1: True}, {1: 0}, {1: 129}, {2: 129},
+                    {3: 2}, {4: 2}, [(1, 2), (1, 3)], 1, [(1,)]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                r.validate_channel_led_counts(bad)
+        counts = r.validate_channel_led_counts([(2, 128), (1, 64)])
+        self.assertEqual(list(counts.items()), [(1, 64), (2, 128)])
+        r.write_live_frame(self.usb, (1, 2, 3), r.DEFAULT_CHANNELS[:2], led_counts=counts)
+        writes = dict(self.usb.writes)
+        self.assertEqual(writes[0xE300], bytes([1, 3, 2]) * 64)
+        self.assertEqual(writes[0xE480], bytes([1, 3, 2]) * 128)
+
+    def test_encode_wire_pixels_swaps_and_pads_black(self):
+        pixels = [(i, 100 + i, 200 + i) for i in range(26)]
+        data = r.encode_wire_pixels(pixels, 64)
+        self.assertEqual(len(data), 192)
+        self.assertEqual(data[:6], bytes([0, 200, 100, 1, 201, 101]))
+        self.assertEqual(data[:78], b"".join(bytes((p[0], p[2], p[1])) for p in pixels))
+        self.assertEqual(data[78:], bytes(114))
+        self.assertEqual(r.encode_wire_pixels([(1, 2, 3)], 1), bytes([1, 3, 2]))
+        for bad_pixels, bad_wire in (([], 4), ([(0, 0, 0)] * 5, 4), ([(0, 0, 0)], 0),
+                                     ([(0, 0, 0)], True), ([(0, 0, 0)], 2.0)):
+            with self.subTest(pixels=len(bad_pixels), wire=bad_wire), self.assertRaises(ValueError):
+                r.encode_wire_pixels(bad_pixels, bad_wire)
+
+    def test_write_channel_pixels(self):
+        channel = r.DEFAULT_CHANNELS[0]
+        pixels = [(9, 8, 7)] * 26
+        r.write_channel_pixels(self.usb, channel, pixels, 64)
+        self.assertEqual(self.usb.writes, [(0xE300, bytes([9, 7, 8]) * 26 + bytes(114)), (channel.commit, b"\1")])
+        self.usb.calls.clear()
+        r.write_channel_pixels(self.usb, channel, pixels, brightness=3)
+        self.assertEqual(self.usb.writes, [(0xE300, bytes([9, 7, 8]) * 26 + bytes(3 * 102)),
+                                           (channel.brightness, b"\3"), (channel.commit, b"\1")])
+        self.usb.calls.clear()
+        for bad in (dict(wire_count=0), dict(wire_count=129), dict(wire_count=25), dict(brightness=9)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                r.write_channel_pixels(self.usb, channel, pixels, **bad)
+        self.assertEqual(self.usb.calls, [])
+
+    def test_write_live_channel_frames(self):
+        channels = r.DEFAULT_CHANNELS[:2]
+        gradient = [(i * 10, 0, 255 - i * 10) for i in range(26)]
+        r.write_live_channel_frames(self.usb, {1: gradient, 2: (1, 2, 3)}, channels, 2,
+                                    led_counts={1: 64})
+        expected = [
+            (0xE300, r.encode_wire_pixels(gradient, 64)), (channels[0].brightness, b"\2"),
+            (channels[0].commit, b"\1"),
+            (0xE480, bytes([1, 3, 2]) * 128), (channels[1].brightness, b"\2"), (channels[1].commit, b"\1"),
+        ]
+        self.assertEqual(self.usb.writes, expected)
+        self.assertEqual(len(dict(self.usb.writes)[0xE300]), 192)
+        self.assertEqual(len(dict(self.usb.writes)[0xE480]), 384)
+        self.usb.calls.clear()
+        r.write_live_channel_frames(self.usb, {2: (4, 5, 6)}, channels)
+        self.assertEqual(self.usb.writes, [(0xE480, bytes([4, 6, 5]) * 128), (channels[1].commit, b"\1")])
+        compat, direct = FakeUsb(), FakeUsb()
+        r.write_live_frame(compat, (1, 2, 3), channels, 1, led_counts={1: 64})
+        r.write_live_channel_frames(direct, {1: (1, 2, 3), 2: (1, 2, 3)}, channels, 1, led_counts={1: 64})
+        self.assertEqual(compat.calls, direct.calls)
+        with self.assertRaises(ValueError):
+            r.write_live_channel_frames(self.usb, {1: gradient}, channels, 9)
+
+    def test_probe_restore(self):
+        seen = []
+
+        def check(index):
+            seen.append(index)
+            latest = dict(self.usb.writes)
+            for i, c in enumerate(r.DEFAULT_CHANNELS, 1):
+                pixel = b"\0\xff\xdd" if i == index else bytes(3)
+                self.assertEqual(latest[c.address], pixel * c.leds_const)
+                self.assertEqual(latest[c.brightness], b"\0" if i == index else b"\x08")
+
+        for fail in (False, True):
+            seen.clear()
+            wait = Mock(side_effect=RuntimeError if fail else None)
+            if fail:
+                with self.assertRaises(RuntimeError):
+                    r.probe_channels(self.controller, sleep=wait, on_channel=check)
+            else:
+                self.assertEqual(r.probe_channels(self.controller, sleep=wait, on_channel=check),
+                                 (1, 2, 3, 4))
+            self.assertEqual(seen, [1] if fail else [1, 2, 3, 4])
+            wait.assert_called_with(2.)
+            latest = dict(self.usb.writes)
+            for c in r.DEFAULT_CHANNELS:
+                self.assertEqual(latest[c.address], bytes([c.address & 255]) * (3 * c.leds_const))
+                for field in r.FIELDS:
+                    addr = getattr(c, field)
+                    self.assertEqual(latest[addr], bytes([addr & 255]))
+
     def test_wire(self):
         self.assertEqual(ct.sizeof(r.WinUsbSetupPacket), 8)
         for rgb, wire in (("ff0000", "ff0000"), ("00ff00", "0000ff"),
