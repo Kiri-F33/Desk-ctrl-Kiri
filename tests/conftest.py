@@ -9,8 +9,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 @pytest.fixture(autouse=True)
 def _appdata_isolado(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nenhum teste grava no %APPDATA% real."""
+    """Nenhum teste lê nem grava no %APPDATA% ou no %LOCALAPPDATA% reais."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    # os módulos de RGB guardam o rgb_config.json e o snapshot aqui
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
     src_dir = str(Path(__file__).resolve().parent.parent / "src")
     existing = os.environ.get("PYTHONPATH", "")
     parts = [

@@ -183,12 +183,14 @@ def test_ajustes_novos_sao_gravados_e_reiniciam_o_modo_vivo(partes) -> None:
     service, _, motor = partes
     novo = RgbLiveConfig(active_channels=(1, 2), telemetry_port=5400, ambilight_zone="right")
     service._execute(MenuAction("rgb_apply_config", novo))
-    assert motor.config_store.load() == novo and motor.ligados() == []  # parado: só grava
+    assert motor.config_store.load() == novo  # parado: só grava (e avisa a zona ao motor)
+    assert motor.ligados() == [("zona", "right")]
     assert service.state.ambilight_zone == "right"
     service._execute(MenuAction("rgb_mode", "telemetry"))
     motor.feito.clear()
     service._execute(MenuAction("rgb_apply_config", replace(novo, telemetry_port=5500)))
-    assert motor.ligados() == [("ligar", "telemetry", 0)]  # o motor só lê o arquivo ao ligar
+    # o motor só lê o arquivo ao ligar; a zona vai junto, senão a do painel venceria a gravada
+    assert motor.ligados() == [("zona", "right"), ("ligar", "telemetry", 0)]
     with pytest.raises(ValueError):
         service._execute(MenuAction("rgb_apply_config", {"porta": 1}))
 
@@ -200,6 +202,19 @@ def test_falha_do_modo_vivo_vira_aviso_no_painel(partes) -> None:
     service._execute(MenuAction("rgb_mode", "ambilight"))
     motor.on_error(OSError("Captura de tela indisponível"))
     assert avisos == ["Captura de tela indisponível"]
+    # o painel deixa de mostrar o modo como ligado, e "Ligar" tenta de novo
+    assert service.state.rgb_off and service.state.rgb_mode == "ambilight"
+    motor.feito.clear()
+    service._execute(MenuAction("rgb_on"))
+    assert motor.ligados() == [("ligar", "ambilight", 0)] and not service.state.rgb_off
+
+
+def test_zona_das_configuracoes_vence_a_escolhida_antes_no_painel(partes) -> None:
+    service, _, motor = partes
+    service._execute(MenuAction("rgb_ambilight_zone", "left"))
+    service._execute(MenuAction("rgb_apply_config", RgbLiveConfig(ambilight_zone="right")))
+    assert motor.feito[-1] == ("zona", "right")
+    assert service.state.ambilight_zone == "right"
 
 
 def test_cores_em_rajada_viram_um_envio_so_com_a_ultima(partes) -> None:
