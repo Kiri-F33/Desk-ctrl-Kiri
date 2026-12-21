@@ -712,7 +712,8 @@ class HubSettingsWindow(QWidget):
             control.valueChanged.connect(changed)
         elif opt.kind == SHORTCUT:
             control = ShortcutEdit()
-            control.keySequenceChanged.connect(changed)
+            control.changed.connect(changed)
+            control.rejected.connect(self._show_error)
         elif opt.kind == COLOR:
             control = ColorEdit(opt.default)
             control.changed.connect(changed)
@@ -743,6 +744,9 @@ class HubSettingsWindow(QWidget):
 
     def _altsnap_follow(self, master: str) -> None:
         control = self.altsnap_options[master]
+        if isinstance(control, Switch):
+            control.toggled.connect(self._sync_altsnap_rows)
+            return
         control.currentIndexChanged.connect(self._sync_altsnap_rows)
         if control.isEditable():
             control.editTextChanged.connect(self._sync_altsnap_rows)

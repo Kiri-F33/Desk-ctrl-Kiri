@@ -550,6 +550,7 @@ DEPENDS: dict[str, tuple[str, ...]] = {
     "Zones.UseZones": tuple(
         o.id for o in ZONES if o.key not in ("UseZones", "FancyZone")
     ),
+    OLD_MASTER: OLD_WINDOWS[1:],
 }  # fmt: skip
 
 # título do grupo, explicação, opções
