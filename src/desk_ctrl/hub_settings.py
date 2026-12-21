@@ -169,7 +169,10 @@ class HubSettingsWindow(QWidget):
         self._latest_version = latest_version
         self._load_lights, self._apply_lights = load_lights, apply_lights
         self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
-        self._close_warned = False  # já avisou que fechar descarta o que não foi gravado
+        self._save_problem = ""  # por que o config.json ou as opções de monitor não gravaram
+        self._altsnap_save_problem = ""  # idem para o AltSnap.ini
+        self._discard = False  # fechar sem avisar (as opções acabaram de ser redefinidas)
+        self._close_warned = ""  # o problema de que já se avisou: fechar de novo descarta
         self._altsnap_loaded = False  # só é preparado e lido ao abrir a página Janelas
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
@@ -744,8 +747,11 @@ class HubSettingsWindow(QWidget):
             for opt in pending:
                 altsnap.write_option(opt.section, opt.key, self._altsnap_value(opt))
                 del self._altsnap_pending[opt.id]  # o que falhar fica para a próxima tentativa
+            self._altsnap_save_problem = ""
             altsnap.reload()
         except OSError as exc:
+            if self._altsnap_pending:
+                self._altsnap_save_problem = str(exc)
             self._show_error(str(exc))
             return
         self._show_error(self._problem())
@@ -896,6 +902,10 @@ class HubSettingsWindow(QWidget):
     # -- gravação --
 
     def _show_error(self, message: str) -> None:
+        if message and message == self._close_warned:
+            message = f"{message} Feche de novo para descartar."
+        else:  # resolvido, ou o problema agora é outro: fechar volta a avisar
+            self._close_warned = ""
         self.error_label.setText(message)
         self.error_label.setVisible(bool(message))
 
@@ -983,12 +993,14 @@ class HubSettingsWindow(QWidget):
             disable_on_lock=self.on_lock.isChecked(),
         )
 
+    def _unsaved(self) -> str:
+        """Por que há mudança que ainda não foi gravada e se perderia ao fechar."""
+        return self._save_problem or self._altsnap_save_problem or self.lights.problem
+
     def _problem(self) -> str:
-        """O que ainda não vale por estar incompleto (o resto já foi gravado)."""
-        if self._altsnap_problem:
-            return self._altsnap_problem
-        if self.lights.problem:
-            return self.lights.problem
+        """O que não foi gravado, ou ainda não vale por estar incompleto."""
+        if problem := self._unsaved() or self._altsnap_problem:
+            return problem
         for row in self.hotkey_list.rows:
             if problem := row.problem():
                 return problem
@@ -1012,8 +1024,10 @@ class HubSettingsWindow(QWidget):
             if settings_changed:
                 self._save_display(settings)
         except OSError as exc:
-            self._show_error(f"Não foi possível gravar as configurações: {exc}")
+            self._save_problem = f"Não foi possível gravar as configurações: {exc}"
+            self._show_error(self._save_problem)
             return
+        self._save_problem = ""
         self._show_error(self._problem())
         self._config, self._base = config, settings
         if config_changed or settings_changed:
@@ -1034,7 +1048,9 @@ class HubSettingsWindow(QWidget):
         except OSError as exc:
             self._show_error(f"Não foi possível redefinir: {exc}")
             return
+        self._save_problem = ""  # senão fechar gravaria as opções antigas por cima
         self.saved.emit(None, DisplaySettings())
+        self._discard = True
         self.close()
 
     def report_text(self) -> str:
@@ -1060,16 +1076,21 @@ class HubSettingsWindow(QWidget):
         except OSError as exc:
             self._show_error(f"Não foi possível salvar o relatório: {exc}")
 
-    def closeEvent(self, event) -> None:
-        if self._apply_timer.isActive():  # mudou e fechou em seguida
+    def save_pending(self) -> str:
+        """Grava já o que estiver na espera; devolve o motivo do que não deu, ou vazio."""
+        if self._apply_timer.isActive() or self._save_problem:  # na espera, ou falhou antes
             self.apply_now()
         self._flush_altsnap()
         self.lights.flush()
-        lost = self.lights.problem or ("" if not self._altsnap_pending else self.error_label.text())
-        if lost and not self._close_warned:
+        return self._unsaved()
+
+    def closeEvent(self, event) -> None:
+        warned = self._close_warned
+        lost = self.save_pending()
+        if lost and lost != warned and not self._discard:
             # Algo não pôde ser gravado: a janela fica aberta uma vez, com o motivo à vista.
-            self._close_warned = True
-            self._show_error(f"{lost} Feche de novo para descartar.")
+            self._close_warned = lost
+            self._show_error(lost)
             event.ignore()
             return
         super().closeEvent(event)
@@ -1139,7 +1160,9 @@ class HubSettingsOpener:
 
     def _rebuild(self, window: HubSettingsWindow) -> None:
         page, place, active = window.nav.currentRow(), window.geometry(), window.isActiveWindow()
-        window.close()  # grava o que estiver na espera
+        if window.save_pending():  # algo não gravou: a janela fica como está, sem perder nada
+            return
+        window.close()
         new = self.open(activate=active)
         new.nav.setCurrentRow(page)
         new.setGeometry(place)
