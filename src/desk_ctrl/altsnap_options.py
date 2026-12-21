@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 SWITCH, CHOICE, NUMBER, TEXT, KEYS = "switch", "choice", "number", "text", "keys"
+SHORTCUT = "shortcut"  # tecla + 256 Alt + 512 Ctrl + 1024 Shift + 2048 Win, num número só
+LIST = "list"  # texto longo, num campo da largura da página
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class Option:
     choices: tuple[tuple[str, str], ...] = ()  # valor no arquivo -> texto na tela
     low: int = 0
     high: int = 1
+    unit: str = ""  # escrita dentro do campo de número
 
     @property
     def id(self) -> str:
@@ -39,9 +42,10 @@ def choice(section: str, key: str, title: str, hint: str, default: str, *choices
 
 
 def number(
-    section: str, key: str, title: str, hint: str, default: int, low: int, high: int
-) -> Option:
-    return Option(section, key, title, hint, NUMBER, str(default), (), low, high)
+    section: str, key: str, title: str, hint: str, default: int, low: int, high: int,
+    unit: str = "",
+) -> Option:  # fmt: skip
+    return Option(section, key, title, hint, NUMBER, str(default), (), low, high, unit)
 
 
 def text(section: str, key: str, title: str, hint: str = "", default: str = "") -> Option:
@@ -197,10 +201,6 @@ MAIN: tuple[Option, ...] = (
 # -- o resto, por assunto --
 
 GENERAL = (
-    text("General", "Language", "Idioma do AltSnap", "Auto segue o Windows; ou pt-BR, en-US…",
-         "Auto"),
-    text("General", "Theme", "Tema dos ícones do AltSnap", "Nome de uma pasta em Themes, como "
-         "erasmion. Vazio usa os padrão; só vale depois de reabrir o AltSnap."),
     choice("General", "SmartAero", "Ajustar o encaixe às janelas vizinhas", "", "1",
            ("0", "Desativado"),
            ("1", "Ajusta ao tamanho das janelas já encaixadas"),
@@ -217,23 +217,23 @@ GENERAL = (
            ("2", "Um clique simples restaura a janela"),
            ("3", "As duas coisas")),
     number("General", "AeroHoffset", "Onde as janelas encaixadas se encontram, na horizontal",
-           "Em % da largura do monitor. 33 deixa a da esquerda com um terço.", 50, 0, 100),
+           "Da largura do monitor. 33 deixa a da esquerda com um terço.", 50, 0, 100, unit=" %"),
     number("General", "AeroVoffset", "Onde as janelas encaixadas se encontram, na vertical",
-           "Em % da altura do monitor.", 50, 0, 100),
+           "Da altura do monitor.", 50, 0, 100, unit=" %"),
     switch("General", "InactiveScroll", "Rolar a janela sob o mouse sem dar foco",
            "Só para o Windows 8 ou anterior. Não use no Windows 10 ou 11."),
     switch("General", "MDI", "Agir nas janelas internas de um programa (MDI)", "", "1"),
     number("General", "CenterFraction", "Tamanho da região do meio ao redimensionar",
-           "Em % da janela.", 24, 0, 100),
+           "Da janela.", 24, 0, 100, unit=" %"),
     number("General", "SidesFraction", "Tamanho das regiões dos lados ao redimensionar",
-           "Em % da janela.", 24, 0, 100),
+           "Da janela.", 24, 0, 100, unit=" %"),
     number("General", "MoveTrans", "Transparência da janela enquanto é movida",
            "De 1 (quase invisível) a 254. 0 ou 255 desliga.", 255, 0, 255),
 )  # fmt: skip
 
 ALTERNATE = (
     keys("Input", "ModKey", "Tecla da segunda ação", "Com ela pressionada, cada botão faz a "
-         "ação desta lista. " + HEX, "", *KEY_PRESETS),
+         "ação desta lista. " + HEX, "", ("", "Nenhuma"), *KEY_PRESETS),
     *mouse("B"),
 )
 
@@ -295,40 +295,44 @@ WHEEL_SPLIT = (
 )  # fmt: skip
 
 KEYBOARD = (
-    keys("Input", "Shiftkeys", "Tecla que gruda e inverte ações", HEX, "A0 A1", *KEY_PRESETS),
+    keys("Input", "Shiftkeys", "Tecla que gruda e inverte ações", "", "A0 A1", *KEY_PRESETS),
     text("Input", "Killkeys", "Teclas que cancelam o AltSnap", "Padrão: Tab (09) e Delete (2E). "
-         "As letras de A a Z já cancelam sempre. " + HEX, "09 2E"),
+         "As letras de A a Z já cancelam sempre.", "09 2E"),
     text("Input", "EndSendKey", "Tecla enviada ao terminar um movimento", "Evita abrir o menu da "
          "janela ou o Iniciar. FF é o recomendado; 00 não envia nada.", "FF"),
     text("Input", "Hotclicks", "Botões do mouse que ativam sem tecla", "Meio 04, lateral 4 = 05, "
-         "lateral 5 = 06. Não use o esquerdo nem o direito. " + HEX),
+         "lateral 5 = 06. Não use o esquerdo nem o direito."),
     text("Input", "XXButtons", "Teclas que valem como botões extras do mouse", "Para mouses cujo "
-         "driver manda teclas (F13 a F24). Viram os botões 6 em diante. " + HEX),
+         "driver manda teclas (F13 a F24). Viram os botões 6 em diante."),
     switch("Input", "KeyCombo", "Exigir duas teclas ao mesmo tempo",
            "Precisa de pelo menos duas teclas em Tecla para segurar."),
     switch("Input", "LongClickMove", "Mover com um clique longo, sem tecla"),
-    number("Advanced", "LongClickMoveDelay", "Tempo do clique longo", "Em milissegundos. 0 usa o "
-           "tempo do duplo clique do Windows.", 0, 0, 10000),
+    number("Advanced", "LongClickMoveDelay", "Tempo do clique longo", "0 usa o "
+           "tempo do duplo clique do Windows.", 0, 0, 10000, unit=" ms"),
     choice("Input", "ScrollLockState", "Desativar conforme o Scroll Lock", "", "0",
            ("0", "Não"),
            ("1", "Desativa com o Scroll Lock apagado"),
            ("3", "Desativa com o Scroll Lock aceso")),
     text("Input", "HScrollKey", "Tecla que vira a rolagem em horizontal",
-         "Só vale com a rolagem de janela sem foco. " + HEX, "10"),
+         "Só vale com a rolagem de janela sem foco.", "10"),
     text("Input", "MenuAccelMap", "Teclas de atalho da lista de janelas",
-         "0 a 9 vão de 30 a 39; A a Z, de 41 a 5A. " + HEX),
+         "0 a 9 vão de 30 a 39; A a Z, de 41 a 5A."),
     switch("Input", "UniKeyHoldMenu", "Menu de caracteres especiais ao segurar uma tecla"),
     number("Advanced", "MaxKeysNum", "Máximo de teclas apertadas para o clique valer",
            "0 é sem limite.", 0, 0, 255),
 )  # fmt: skip
 
-_SHORTCUT = "Código da tecla (decimal) + 256 Alt + 512 Ctrl + 1024 Shift + 2048 Win. 0 desliga."
+
+def shortcut(key: str, title: str) -> Option:
+    return Option("KBShortcuts", key, title, "", SHORTCUT, "0", (), 0, 4095)
+
+
 SHORTCUTS = (
     switch("KBShortcuts", "UsePtWindow", "Atalhos agem na janela sob o mouse",
            "Desligado, agem na janela em uso."),
-    number("KBShortcuts", "Menu", "Atalho do menu de ações", _SHORTCUT, 0, 0, 4095),
-    number("KBShortcuts", "Lower", "Atalho de mandar para trás", _SHORTCUT, 0, 0, 4095),
-    number("KBShortcuts", "Kill", "Atalho de encerrar o programa à força", _SHORTCUT, 0, 0, 4095),
+    shortcut("Menu", "Atalho do menu de ações"),
+    shortcut("Lower", "Atalho de mandar para trás"),
+    shortcut("Kill", "Atalho de encerrar o programa à força"),
 )
 
 SNAPPING = (
@@ -337,18 +341,18 @@ SNAPPING = (
            ("1", "Só em janelas maximizadas ou encaixadas"),
            ("2", "Sempre ao mover"),
            ("3", "Também ao redimensionar")),
-    number("Advanced", "DragOutThresholdPx", "Tamanho desse arrasto", "Em pixels.", 20, 0, 1000),
-    number("Advanced", "SnapThreshold", "Distância em que a janela gruda", "Em pixels.", 20, 0,
-           1000),
+    number("Advanced", "DragOutThresholdPx", "Tamanho desse arrasto", "", 20, 0, 1000, unit=" px"),
+    number("Advanced", "SnapThreshold", "Distância em que a janela gruda", "", 20, 0,
+           1000, unit=" px"),
     number("Advanced", "AeroThreshold", "Distância da borda em que o encaixe começa",
-           "Em pixels.", 5, 0, 1000),
+           "", 5, 0, 1000, unit=" px"),
     number("Advanced", "SnapGap", "Espaço entre duas janelas grudadas",
-           "Em pixels; negativo sobrepõe.", 0, -128, 127),
+           "Negativo sobrepõe.", 0, -128, 127, unit=" px"),
     number("Advanced", "AeroMaxSpeed", "Velocidade acima da qual não encaixa", "Em pixels por "
            "intervalo. Baixe se a janela encaixa ao passar rápido entre monitores.", 65535, 0,
            65535),
     number("Advanced", "AeroSpeedTau", "Intervalo dessa medida de velocidade",
-           "Em milissegundos.", 64, 1, 65535),
+           "", 64, 1, 65535, unit=" ms"),
     switch("Advanced", "ShiftSnaps", "Shift gruda uma janela na outra", "", "1"),
     switch("Advanced", "AutoRemaximize", "Maximizar de novo ao mudar de monitor"),
     number("Advanced", "MinAlpha", "Transparência mínima da ação Transparência",
@@ -384,6 +388,10 @@ BEHAVIOR = (
 )
 
 LOOK = (
+    text("General", "Language", "Idioma do AltSnap", "Auto segue o Windows; ou pt-BR, en-US…",
+         "Auto"),
+    text("General", "Theme", "Tema dos ícones do AltSnap", "Nome de uma pasta em Themes, como "
+         "erasmion. Vazio usa os de fábrica; só vale depois de reabrir o AltSnap."),
     switch("Advanced", "TopmostIndicator", "Marca nas janelas sempre no topo", "", "1"),
     text("Input", "PinColor", "Cor e letra dessa marca",
          "RR GG BB em hexadecimal, mais o código da letra (54 é T).", "FF FF 00 54"),
@@ -395,7 +403,7 @@ LOOK = (
            ("4", "Setas em cruz ao mover"),
            ("3", "Sempre o cursor normal"),
            ("0", "Não mexer no cursor")),
-    number("Advanced", "MenuZoom", "Tamanho da lista de janelas", "Em %.", 100, 10, 1000),
+    number("Advanced", "MenuZoom", "Tamanho da lista de janelas", "", 100, 10, 1000, unit=" %"),
     number("Advanced", "MaxMenuWidth", "Largura máxima da lista de janelas",
            "Em caracteres; 0 é sem limite.", 80, 0, 255),
     switch("Advanced", "NumberMenuItems", "Números em vez de letras na lista de janelas"),
@@ -424,7 +432,7 @@ ZONES = (
            ("0", "A que está sob o cursor"),
            ("1", "A de centro mais próximo do cursor")),
     number("Zones", "InterZone", "Faixa entre zonas que une as duas",
-           "Em pixels. 0 não deixa ocupar mais de uma zona.", 32, -128, 127),
+           "0 não deixa ocupar mais de uma zona.", 32, -128, 127, unit=" px"),
     switch("Zones", "ShowZonesPrevw", "Mostrar o layout ao arrastar", "", "1"),
     number("Zones", "ZonesPrevwOpacity", "Opacidade dessa prévia", "De 0 a 255.", 128, 0, 255),
     number("Zones", "ShowZonesOnChange", "Tempo de exibição ao trocar de layout",
@@ -452,12 +460,16 @@ ZONES = (
     ),
 )  # fmt: skip
 
-_LIST = "Separados por vírgula, sem espaço depois dela. Formato: programa.exe ou título|classe."
+
+def entries(section: str, key: str, title: str, hint: str = "", default: str = "") -> Option:
+    return Option(section, key, title, hint, LIST, default)
+
+
 EXCEPTIONS = (
-    text("Blacklist", "Processes", "Programas em que o AltSnap não age", _LIST,
+    entries("Blacklist", "Processes", "Programas em que o AltSnap não age", "",
          "StartMenuExperienceHost.exe,SearchApp.exe,mstsc.exe,msrdc.exe,osk.exe,Virtual PC.exe,"
          "LeagueClient.exe,LeagueClientUx.exe,LeagueClientUxRender.exe"),
-    text("Blacklist", "Windows", "Janelas em que o AltSnap não age", _LIST,
+    entries("Blacklist", "Windows", "Janelas em que o AltSnap não age", "",
          "Program Manager|Progman,*|MultitaskingViewFrame,Volume Control|Tray Volume,"
          "*|TaskSwitcherWnd,*|TaskSwitcherOverlayWnd,|WorkerW,|Shell_TrayWnd,|BaseBar,|#32768,"
          "*|XamlExplorerHostIslandWindow,|MozillaDropShadowWindowClass,"
@@ -465,29 +477,29 @@ EXCEPTIONS = (
          "*|Windows.UI.Core.CoreWindow,|NativeHWNDHost,*|Xaml_WindowedPopupClass,"
          "|Shell_SecondaryTrayWnd,"
          "*|SimpleWindowSwitcher_{BEA057BB-66C7-4758-A610-FAE6013E9F98},yui.exe:Yui|YuiWnd"),
-    text("Blacklist", "Scroll", "Janelas que ignoram as ações da roda", _LIST),
-    text("Blacklist", "IScroll", "Janelas sem a rolagem sem foco", _LIST,
+    entries("Blacklist", "Scroll", "Janelas que ignoram as ações da roda"),
+    entries("Blacklist", "IScroll", "Janelas sem a rolagem sem foco", "",
          "*|ApplicationFrameWindow"),
-    text("Blacklist", "MDIs", "Janelas em que não entra nas janelas internas", _LIST,
+    entries("Blacklist", "MDIs", "Janelas em que não entra nas janelas internas", "",
          "*|PPTFrameClass,*|MMCMainFrame,*|classFoxitReader"),
-    text("Blacklist", "Pause", "Programas que nunca são pausados nem encerrados", _LIST,
+    entries("Blacklist", "Pause", "Programas que nunca são pausados nem encerrados", "",
          "taskmgr.exe,explorer.exe,dwm.exe,Virtual PC.exe,AltSnap.exe"),
-    text("Blacklist", "Snaplist", "Janelas sem título em que as outras grudam",
-         "*|* vale para todas as janelas sem borda. " + _LIST,
+    entries("Blacklist", "Snaplist", "Janelas sem título em que as outras grudam",
+         "*|* vale para todas as janelas sem borda.",
          "*|BaseWindow_RootWnd,*|SkinWnd,*|ChatSkinWnd,*|SpotifyMainWindow,*|USurface_*,"
          "*|Winamp*,*|M4W_MainWindow,*|SunAwtDialog"),
-    text("Blacklist", "MMBLower", "Janelas sem ação na barra de título", _LIST,
+    entries("Blacklist", "MMBLower", "Janelas sem ação na barra de título", "",
          "*|CASCADIA_HOSTING_WINDOW_CLASS,*|MozillaDialogClass"),
-    text("Blacklist", "AResize", "Janelas sempre redimensionáveis",
-         "Só vale com Redimensionar também janelas sem borda desligado. " + _LIST,
+    entries("Blacklist", "AResize", "Janelas sempre redimensionáveis",
+         "Só vale com Redimensionar também janelas sem borda desligado.",
          "*|SunAwtDialog"),
-    text("Blacklist", "NResize", "Janelas nunca redimensionáveis",
-         "Só vale com Redimensionar também janelas sem borda desligado. " + _LIST),
-    text("Blacklist", "SSizeMove", "Janelas que não recebem o aviso de início e fim",
-         "Mantenha o padrão, a não ser que saiba o que está fazendo. " + _LIST, "*|iTunes"),
-    text("Blacklist", "NCHittest", "Janelas em que a barra de título é perguntada à janela mãe",
-         "Padrão: os apps da Microsoft Store. " + _LIST, "*|ApplicationFrameWindow"),
-    text("Blacklist", "Bottommost", "Janelas que ficam atrás das mandadas para trás", _LIST,
+    entries("Blacklist", "NResize", "Janelas nunca redimensionáveis",
+         "Só vale com Redimensionar também janelas sem borda desligado."),
+    entries("Blacklist", "SSizeMove", "Janelas que não recebem o aviso de início e fim",
+         "Mantenha o padrão, a não ser que saiba o que está fazendo.", "*|iTunes"),
+    entries("Blacklist", "NCHittest", "Janelas em que a barra de título é perguntada à janela mãe",
+         "Padrão: os apps da Microsoft Store.", "*|ApplicationFrameWindow"),
+    entries("Blacklist", "Bottommost", "Janelas que ficam atrás das mandadas para trás", "",
          "*|RainmeterMeterWindow"),
 )  # fmt: skip
 
@@ -505,12 +517,13 @@ PERFORMANCE = (
            ("4", "Automático: 1 em 60 Hz, 3 nos outros"),
            ("0", "Só os passos em pixels abaixo")),
     number("Performance", "RefreshRate", "Intervalo mínimo entre duas atualizações",
-           "Em milissegundos; 0 é o mais ágil.", 0, 0, 255),
+           "0 é o mais ágil.", 0, 0, 255, unit=" ms"),
     number("Performance", "MoveRate", "Pixels de espera antes de mover", "1 é imediato; de 1 a 5 "
-           "é o recomendado.", 2, 1, 255),
-    number("Performance", "ResizeRate", "Pixels de espera antes de redimensionar", "", 4, 1, 255),
+           "é o recomendado.", 2, 1, 255, unit=" px"),
+    number("Performance", "ResizeRate", "Pixels de espera antes de redimensionar", "", 4, 1, 255,
+           unit=" px"),
     number("Performance", "PinRate", "Intervalo de atualização da marca de sempre no topo",
-           "Em milissegundos.", 32, 1, 255),
+           "", 32, 1, 255, unit=" ms"),
 )  # fmt: skip
 
 # título do grupo, explicação, opções
@@ -521,13 +534,14 @@ GROUPS: tuple[tuple[str, str, tuple[Option, ...]], ...] = (
     ("Ações na barra de título", "", TITLEBAR),
     ("Segunda ação na barra de título", "Com a tecla da segunda ação.", TITLEBAR_ALTERNATE),
     ("Durante um movimento", "Outro botão apertado com a janela já em movimento.", WHILE_MOVING),
-    ("Teclas", "", KEYBOARD),
-    ("Atalhos de teclado", "", SHORTCUTS),
+    ("Teclas", HEX, KEYBOARD),
+    ("Atalhos de teclado", "Clique no campo e aperte as teclas.", SHORTCUTS),
     ("Distâncias e passos", "", SNAPPING),
     ("Comportamento", "", BEHAVIOR),
     ("Aparência e menus", "", LOOK),
     ("Zonas", "", ZONES),
-    ("Exceções", "Programas e janelas tratados de outro jeito.", EXCEPTIONS),
+    ("Exceções", "Programas e janelas tratados de outro jeito. Separe por vírgula, sem espaço "
+     "depois dela. Formato: programa.exe ou título|classe.", EXCEPTIONS),
     ("Desempenho", "", PERFORMANCE),
 )
 

@@ -58,7 +58,11 @@ class LightsPage(Page):
             self.port,
         )
         self.telemetry_reverse = Switch(config.telemetry_reverse)
-        self.card("Inverter o sentido da fita", "", self.telemetry_reverse)
+        self.card(
+            "Inverter o sentido da fita",
+            "Ligue se a barra de rotação enche do lado errado.",
+            self.telemetry_reverse,
+        )
 
         self.section("Canais")
         self.channels: dict[int, Switch] = {}
@@ -76,18 +80,26 @@ class LightsPage(Page):
             self.leds[number].setVisible(limit > 1)  # canal de uma cor só: nada a contar
             hint = f"Quantos LEDs o canal recebe (até {limit}) e se os modos vivos o usam."
             self.card(f"Canal {number}", hint if limit > 1 else "Uma cor só.", row)
-        self.strip = spin(1, DEFAULT_CHANNELS[0].leds_const, config.physical_count(1), " LEDs")
-        self.card(
-            "LEDs da fita no canal 1",
-            "Quantos existem de verdade na fita. O Ambilight e a Corrida desenham só neles.",
-            self.strip,
-        )
+            self.leds[number].setAccessibleName(f"LEDs do canal {number}")
+            self.channels[number].setAccessibleName(f"Canal {number}")
+            if number == 1:  # logo abaixo do canal de que depende
+                self.strip = spin(1, limit, config.physical_count(1), " LEDs")
+                self.card(
+                    "LEDs da fita no canal 1",
+                    "Quantos existem de verdade na fita. O Ambilight e a Corrida desenham só "
+                    "neles.",
+                    self.strip,
+                )
 
         for control in self._controls():
             for part in (control, *control.findChildren(QLineEdit)):
                 part.setProperty(LIVE, True)  # não vai para o config.json
         for switch in (self.ambilight_reverse, self.telemetry_reverse, *self.channels.values()):
             switch.toggled.connect(self._touch)
+        for number, switch in self.channels.items():  # canal desligado: nada a contar
+            for box in (self.leds[number], *((self.strip,) if number == 1 else ())):
+                switch.toggled.connect(box.setEnabled)
+                box.setEnabled(switch.isChecked())
         for box in (self.port, self.strip, *self.leds.values()):
             box.valueChanged.connect(self._touch)
         self.zone.currentIndexChanged.connect(self._touch)

@@ -59,7 +59,7 @@ from desk_ctrl.display_settings import (
     feature_label,
 )
 from desk_ctrl.monitors_ddcci import MonitorInfo
-from desk_ctrl.win_events import parse_keys
+from desk_ctrl.win_events import keys_text, parse_keys
 
 OVERLAY_CHOICES = (
     ("safe", "Mostrar, menos em tela cheia"),
@@ -107,6 +107,40 @@ def spin(low: int, high: int, value: int, suffix: str = "") -> QSpinBox:
     box.setValue(value)
     box.setMinimumSize(96, CONTROL_HEIGHT)
     return box
+
+
+class ShortcutEdit(QKeySequenceEdit):
+    """Um atalho gravado como número: a tecla, mais 256 Alt, 512 Ctrl, 1024 Shift e 2048 Win."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setMaximumSequenceLength(1)
+        self.setClearButtonEnabled(True)
+        self.setMinimumSize(220, CONTROL_HEIGHT)
+        self._kept = 0  # o número do arquivo, quando não há como escrevê-lo em teclas
+        self._line = self.findChild(QLineEdit)
+        self.set_value(0)
+        self.keySequenceChanged.connect(self._typed)
+
+    def _typed(self, *_args) -> None:
+        self._kept = 0
+        bad = not self.keySequence().isEmpty() and not self.value()
+        self.setToolTip("Junte Alt, Ctrl, Shift ou Win a uma tecla comum." if bad else "")
+
+    def value(self) -> int:
+        """0 = sem atalho (vazio, ou uma combinação que não serve)."""
+        portable = QKeySequence.SequenceFormat.PortableText
+        if self.keySequence().isEmpty():
+            return self._kept
+        mods, vk = parse_keys(self.keySequence().toString(portable)) or (0, 0)
+        return mods << 8 | vk
+
+    def set_value(self, number: int) -> None:
+        text = keys_text(number >> 8, number & 0xFF) if number else ""
+        portable = QKeySequence.SequenceFormat.PortableText
+        self.setKeySequence(QKeySequence.fromString(text or "", portable))
+        self._kept = number if text is None else 0
+        self._line.setPlaceholderText("Nenhum" if text is not None else f"Código {number}")
 
 
 class IntervalPicker(QWidget):
@@ -178,10 +212,18 @@ class Switch(QCheckBox):
         self.setChecked(checked)
         self.setAccessibleName(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ring = False  # contorno de foco: só para quem chegou pelo teclado
         self._place = 1.0 if checked else 0.0  # botão: 0 à esquerda, 1 à direita
         self._move = QVariantAnimation(self)
         self._move.valueChanged.connect(self._moved)
         self.toggled.connect(self._slide)
+
+    def focusInEvent(self, event) -> None:
+        reasons = Qt.FocusReason
+        self._ring = event.reason() in (
+            reasons.TabFocusReason, reasons.BacktabFocusReason, reasons.ShortcutFocusReason,
+        )  # fmt: skip
+        super().focusInEvent(event)
 
     def _moved(self, place: float) -> None:
         self._place = place
@@ -247,16 +289,21 @@ class Switch(QCheckBox):
         painter.setBrush(knob)
         left = track.left() + 4 + self._knob() * (track.width() - h)
         painter.drawEllipse(QRectF(left, track.top() + 4, h - 8, h - 8))
-        if self.hasFocus() and self.window().property("keyboardFocus"):
+        if self.hasFocus() and self._ring:
             painter.setPen(text)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
 
 
 class Card(QFrame):
-    """Um cartão por opção: título e explicação à esquerda, controle à direita."""
+    """Um cartão por opção: título e explicação à esquerda, controle à direita.
 
-    def __init__(self, title: str, hint: str = "", control: QWidget | None = None) -> None:
+    Com `below`, o controle vai embaixo do texto e ocupa a largura toda.
+    """
+
+    def __init__(
+        self, title: str, hint: str = "", control: QWidget | None = None, below: bool = False
+    ) -> None:
         super().__init__()
         self.setObjectName("card")
         self._layout = QVBoxLayout(self)
@@ -281,15 +328,20 @@ class Card(QFrame):
         if control is not None:
             if not control.accessibleName():
                 control.setAccessibleName(title)
-            row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+            if not below:
+                row.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
         self._layout.addLayout(row)
+        if control is not None and below:
+            self._layout.addWidget(control)
 
 
 class Row(Card):
     """Uma opção dentro de um `Expander`: sem fundo próprio, separada por uma linha."""
 
-    def __init__(self, title: str, hint: str = "", control: QWidget | None = None) -> None:
-        super().__init__(title, hint, control)
+    def __init__(
+        self, title: str, hint: str = "", control: QWidget | None = None, below: bool = False
+    ) -> None:
+        super().__init__(title, hint, control, below)
         self.setObjectName("row")
 
 
@@ -405,8 +457,10 @@ class Expander(QFrame):
             self.arrow.toggle()
         super().mouseReleaseEvent(event)
 
-    def add(self, title: str, hint: str = "", control: QWidget | None = None) -> Row:
-        row = Row(title, hint, control)
+    def add(
+        self, title: str, hint: str = "", control: QWidget | None = None, below: bool = False
+    ) -> Row:
+        row = Row(title, hint, control, below)
         self._rows.addWidget(row)
         return row
 

@@ -231,3 +231,86 @@ def test_a_bolinha_do_interruptor_acompanha_o_valor_lido_do_arquivo(qapp, chamad
             window._altsnap_show(opt, value)
             control = window.altsnap_options[opt.id]
             assert control._knob() == float(control.isChecked()) == float(value)
+
+
+def test_opcoes_que_dependem_de_outra_ficam_esmaecidas(qapp, chamadas) -> None:
+    window = _window()
+    linhas, opcoes = window._altsnap_rows, window.altsnap_options
+    assert not linhas["Input.LMBB"].isEnabled()  # sem a tecla da segunda ação
+    assert not linhas["Input.LMBT"].isEnabled() and not linhas["Zones.GridNx"].isEnabled()
+    assert linhas["Input.ModKey"].isEnabled() and linhas["Zones.FancyZone"].isEnabled()
+
+    opcoes["Input.ModKey"].setCurrentIndex(opcoes["Input.ModKey"].findData("5B 5C"))
+    opcoes["Zones.UseZones"].setCurrentIndex(1)
+    assert linhas["Input.LMBB"].isEnabled() and linhas["Zones.GridNx"].isEnabled()
+    opcoes["Input.ModKey"].setCurrentIndex(opcoes["Input.ModKey"].findText("Nenhuma"))
+    window._flush_altsnap()
+    assert not linhas["Input.LMBB"].isEnabled()
+    assert altsnap.current(next(o for o in altsnap.OPTIONS if o.id == "Input.ModKey")) == ""
+
+
+def test_valor_lido_do_arquivo_libera_as_opcoes_dependentes(qapp, chamadas) -> None:
+    altsnap.install(_zip())
+    altsnap.write_option("Input", "TTBActions", "2")
+    altsnap.write_option("Input", "ModKey", "14")  # código digitado, fora da lista
+    window = _window()
+    assert window._altsnap_rows["Input.LMBT"].isEnabled()
+    assert window._altsnap_rows["Input.LMBB"].isEnabled()
+
+
+@pytest.mark.parametrize("numero", [0, 0x100 | 0x4D, 0xA00 | 0x70, 0xF00 | 0x26, 0x200 | 0x31])
+def test_atalho_volta_o_mesmo_numero(qapp, numero: int) -> None:
+    from desk_ctrl.settings_rows import ShortcutEdit
+
+    campo = ShortcutEdit()
+    campo.set_value(numero)
+    assert campo.value() == numero
+    assert campo.keySequence().isEmpty() == (numero == 0)
+
+
+def test_atalho_que_nao_se_escreve_em_teclas_nao_se_perde(qapp) -> None:
+    from PySide6.QtGui import QKeySequence
+
+    from desk_ctrl.settings_rows import ShortcutEdit
+
+    campo = ShortcutEdit()
+    campo.set_value(0x1FF)
+    assert campo.value() == 0x1FF and campo.keySequence().isEmpty()
+    campo.setKeySequence(QKeySequence("Ctrl+Alt+K"))
+    assert campo.value() == 0x300 | 0x4B
+    campo.clear()
+    assert campo.value() == 0
+
+
+def test_atalho_escolhido_vai_para_o_arquivo(qapp, chamadas) -> None:
+    from PySide6.QtGui import QKeySequence
+
+    window = _window()
+    window.altsnap_options["KBShortcuts.Menu"].setKeySequence(QKeySequence("Alt+M"))
+    window._flush_altsnap()
+    assert altsnap.read_option("KBShortcuts", "Menu") == str(256 + 0x4D)
+
+
+def test_listas_longas_ocupam_a_largura_e_aparecem_inteiras_na_dica(qapp, chamadas) -> None:
+    window = _window()
+    window.resize(1100, 760)
+    window.altsnap_groups["Exceções"].arrow.setChecked(True)
+    QApplication.processEvents()
+    campo = window.altsnap_options["Blacklist.Processes"]
+    assert campo.width() > 600
+    assert "LeagueClientUxRender.exe" in campo.toolTip()
+
+
+def test_contorno_de_foco_so_pelo_teclado(qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFocusEvent
+
+    from desk_ctrl.settings_rows import Switch
+
+    chave = Switch(True)
+    for motivo, contorno in (
+        (Qt.FocusReason.TabFocusReason, True),
+        (Qt.FocusReason.MouseFocusReason, False),
+    ):
+        chave.focusInEvent(QFocusEvent(QFocusEvent.Type.FocusIn, motivo))
+        assert chave._ring is contorno
