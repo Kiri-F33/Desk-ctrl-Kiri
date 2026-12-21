@@ -98,7 +98,7 @@ def widget_logical_rect(
 
 @functools.cache  # o widget consulta a barra a cada 500 ms: configurar a DLL uma vez só
 def _user32():
-    u = ctypes.WinDLL("user32", use_last_error=True)
+    u = ctypes.WinDLL("user32", use_last_error=True, winmode=0x800)
     u.FindWindowW.restype = wt.HWND
     u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
     u.FindWindowExW.restype = wt.HWND
@@ -131,7 +131,7 @@ def _user32():
 
 @functools.cache
 def _shcore():
-    s = ctypes.WinDLL("shcore")
+    s = ctypes.WinDLL("shcore", winmode=0x800)
     s.GetDpiForMonitor.argtypes = [
         wt.HANDLE,
         ctypes.c_int,

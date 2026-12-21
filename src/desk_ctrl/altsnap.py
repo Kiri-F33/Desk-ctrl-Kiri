@@ -160,7 +160,7 @@ def ensure_installed(folder: Path | None = None) -> Path:
 
 
 def _user32():
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True, winmode=0x800)
     user32.FindWindowW.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p)
     user32.FindWindowW.restype = ctypes.c_void_p
     user32.PostMessageW.argtypes = (
@@ -180,7 +180,7 @@ def _window() -> int | None:
 def _window_exe(window: int) -> Path | None:
     """O executável dono da janela; None se o Windows não deixar ver."""
     user32 = _user32()
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     kernel32.OpenProcess.restype = ctypes.c_void_p
     kernel32.QueryFullProcessImageNameW.argtypes = (
         ctypes.c_void_p, ctypes.c_uint, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint)
@@ -286,7 +286,7 @@ class Manager:
 
 
 def read_option(section: str, key: str, default: str = "", path: Path | None = None) -> str:
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     buffer = ctypes.create_unicode_buffer(32768)  # as listas de zonas são longas
     kernel32.GetPrivateProfileStringW(
         section, key, default, buffer, len(buffer), str(path or ini_path())
@@ -297,7 +297,7 @@ def read_option(section: str, key: str, default: str = "", path: Path | None = N
 def write_option(section: str, key: str, value: str, path: Path | None = None) -> None:
     """Grava pelo Windows, que mantém os comentários e a codificação do arquivo."""
     path = path or ini_path()
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     if not kernel32.WritePrivateProfileStringW(section, key, value, str(path)):
         raise AltSnapError(f"Não foi possível gravar em {path.name}: {ctypes.FormatError()}")
     kernel32.WritePrivateProfileStringW(None, None, None, str(path))  # descarrega o cache

@@ -21,7 +21,8 @@ def paint_title_bar(window: QWidget, background: QColor, text: QColor) -> None:
         (TEXT_COLOR, _colorref(text)),
     ):
         number = ct.c_int(value)
-        ct.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ct.byref(number), 4)
+        dwm = ct.WinDLL("dwmapi", winmode=0x800)
+        dwm.DwmSetWindowAttribute(hwnd, attribute, ct.byref(number), 4)
 
 
 def _colorref(color: QColor) -> int:

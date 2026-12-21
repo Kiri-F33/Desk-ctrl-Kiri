@@ -30,7 +30,7 @@ def is_apple(device_path: str) -> bool:
 
 class StudioDisplays:
     def __init__(self) -> None:
-        hid = ct.WinDLL("hid", use_last_error=True)
+        hid = ct.WinDLL("hid", use_last_error=True, winmode=0x800)
         self._get = bind(hid.HidD_GetFeature, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
         self._set = bind(hid.HidD_SetFeature, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
 

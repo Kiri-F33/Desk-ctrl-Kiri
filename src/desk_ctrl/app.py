@@ -350,7 +350,7 @@ class DeskCtrlService:
 
 def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> None:
     try:
-        shell = ct.WinDLL("shell32")
+        shell = ct.WinDLL("shell32", winmode=0x800)
         set_id = bind(shell.SetCurrentProcessExplicitAppUserModelID, w.LONG, w.LPCWSTR)
         set_id(app_id)
     except (AttributeError, OSError):

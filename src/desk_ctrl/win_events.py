@@ -60,7 +60,7 @@ def parse_keys(text: str) -> tuple[int, int] | None:
     elif int(_K.Key_F1) <= code <= int(_K.Key_F24):
         vk = 0x70 + code - int(_K.Key_F1)
     elif 0x21 <= code <= 0xFF:
-        scan = ct.WinDLL("user32").VkKeyScanW
+        scan = ct.WinDLL("user32", winmode=0x800).VkKeyScanW
         scan.argtypes, scan.restype = [wt.WCHAR], ct.c_short
         found = scan(chr(code).lower())
         if found == -1:
@@ -84,21 +84,21 @@ class SystemWindow(QWidget):
 
     def __init__(self) -> None:
         super().__init__(None, Qt.WindowType.Tool)
-        self._user32 = ct.WinDLL("user32", use_last_error=True)
+        self._user32 = ct.WinDLL("user32", use_last_error=True, winmode=0x800)
         self._user32.RegisterHotKey.argtypes = [wt.HWND, ct.c_int, wt.UINT, wt.UINT]
         self._user32.UnregisterHotKey.argtypes = [wt.HWND, ct.c_int]
         self._registered: list[int] = []
         self._session = False
 
     def start(self) -> None:
-        wts = ct.WinDLL("wtsapi32")
+        wts = ct.WinDLL("wtsapi32", winmode=0x800)
         wts.WTSRegisterSessionNotification.argtypes = [wt.HWND, wt.DWORD]
         self._session = bool(wts.WTSRegisterSessionNotification(int(self.winId()), 0))
 
     def stop(self) -> None:
         self.set_hotkeys(())
         if self._session:
-            wts = ct.WinDLL("wtsapi32")
+            wts = ct.WinDLL("wtsapi32", winmode=0x800)
             wts.WTSUnRegisterSessionNotification.argtypes = [wt.HWND]
             wts.WTSUnRegisterSessionNotification(int(self.winId()))
             self._session = False
@@ -148,7 +148,7 @@ class SoundMeter:
     """Volume que está saindo agora na saída de som padrão (API de áudio do Windows)."""
 
     def __init__(self) -> None:
-        self._ole = ct.OleDLL("ole32")
+        self._ole = ct.OleDLL("ole32", winmode=0x800)
 
     @staticmethod
     def _call(pointer, index: int, *args) -> None:
@@ -187,11 +187,11 @@ class SystemQueries:
     """Perguntas rápidas ao Windows (sem tocar nos monitores)."""
 
     def __init__(self) -> None:
-        self._user32 = u = ct.WinDLL("user32")
+        self._user32 = u = ct.WinDLL("user32", winmode=0x800)
         self._sound = SoundMeter()
         self._asked = self._silent_since = float("-inf")
-        self._kernel32 = k = ct.WinDLL("kernel32")
-        self._power = ct.WinDLL("powrprof")
+        self._kernel32 = k = ct.WinDLL("kernel32", winmode=0x800)
+        self._power = ct.WinDLL("powrprof", winmode=0x800)
         k.GetTickCount.restype = wt.DWORD
         k.OpenProcess.argtypes, k.OpenProcess.restype = [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE
         k.CloseHandle.argtypes = [wt.HANDLE]
@@ -273,7 +273,7 @@ class TrayWheel(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(250)
         self._timer.timeout.connect(self.check)
-        self._user32 = u = ct.WinDLL("user32", use_last_error=True)
+        self._user32 = u = ct.WinDLL("user32", use_last_error=True, winmode=0x800)
         result = ct.c_ssize_t
         self._proc_type = ct.WINFUNCTYPE(result, ct.c_int, wt.WPARAM, wt.LPARAM)
         u.SetWindowsHookExW.argtypes = [ct.c_int, self._proc_type, wt.HINSTANCE, wt.DWORD]
@@ -294,7 +294,7 @@ class TrayWheel(QObject):
         if not self._hover():
             self._unhook()
         elif self._hook is None:
-            module = ct.WinDLL("kernel32").GetModuleHandleW
+            module = ct.WinDLL("kernel32", winmode=0x800).GetModuleHandleW
             module.restype, module.argtypes = wt.HMODULE, [wt.LPCWSTR]
             self._hook = self._user32.SetWindowsHookExW(WH_MOUSE_LL, self._proc, module(None), 0)
 

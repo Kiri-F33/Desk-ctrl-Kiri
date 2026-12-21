@@ -59,9 +59,9 @@ class WinUsbTransport:
         if ct.sizeof(WinUsbSetupPacket) != 8:
             raise OSError("WINUSB_SETUP_PACKET must be 8 bytes.")
 
-        setup = ct.WinDLL("setupapi", use_last_error=True)
-        kernel = ct.WinDLL("kernel32", use_last_error=True)
-        usb = ct.WinDLL("winusb", use_last_error=True)
+        setup = ct.WinDLL("setupapi", use_last_error=True, winmode=0x800)
+        kernel = ct.WinDLL("kernel32", use_last_error=True, winmode=0x800)
+        usb = ct.WinDLL("winusb", use_last_error=True, winmode=0x800)
         self._get_devices = bind(
             setup.SetupDiGetClassDevsW, wt.HANDLE,
             ct.POINTER(Guid), wt.LPCWSTR, wt.HWND, wt.DWORD,

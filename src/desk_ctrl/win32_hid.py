@@ -58,7 +58,7 @@ class HidCollection:
 
 @lru_cache
 def setup_api():
-    s = ct.WinDLL("setupapi", use_last_error=True)
+    s = ct.WinDLL("setupapi", use_last_error=True, winmode=0x800)
     bind(s.SetupDiGetClassDevsW, w.HANDLE, ct.POINTER(Guid), w.LPCWSTR, w.HWND, w.DWORD)
     bind(s.SetupDiDestroyDeviceInfoList, w.BOOL, w.HANDLE)
     return s
@@ -66,7 +66,7 @@ def setup_api():
 
 @lru_cache
 def _hid_api():
-    h = ct.WinDLL("hid", use_last_error=True)
+    h = ct.WinDLL("hid", use_last_error=True, winmode=0x800)
     bind(h.HidD_GetHidGuid, None, ct.POINTER(Guid))
     bind(h.HidD_GetAttributes, ct.c_ubyte, w.HANDLE, ct.POINTER(HIDD_ATTRIBUTES))
     bind(h.HidD_GetPreparsedData, ct.c_ubyte, w.HANDLE, ct.POINTER(ct.c_void_p))
@@ -80,7 +80,7 @@ def _hid_api():
 
 @lru_cache
 def _kernel():
-    k = ct.WinDLL("kernel32", use_last_error=True)
+    k = ct.WinDLL("kernel32", use_last_error=True, winmode=0x800)
     bind(k.CreateFileW, w.HANDLE, w.LPCWSTR, w.DWORD, w.DWORD, ct.c_void_p,
          w.DWORD, w.DWORD, w.HANDLE)
     bind(k.CreateEventW, w.HANDLE, ct.c_void_p, w.BOOL, w.BOOL, w.LPCWSTR)
@@ -166,7 +166,7 @@ def _collection(path, vid, pid, hid):
 
 @lru_cache
 def _cfgmgr():
-    c = ct.WinDLL("cfgmgr32")
+    c = ct.WinDLL("cfgmgr32", winmode=0x800)
     guid, size = ct.POINTER(Guid), ct.POINTER(w.ULONG)
     bind(c.CM_Get_Device_Interface_List_SizeW, w.DWORD, size, guid, w.LPCWSTR, w.ULONG)
     bind(c.CM_Get_Device_Interface_ListW, w.DWORD, guid, w.LPCWSTR, ct.c_void_p, w.ULONG, w.ULONG)
