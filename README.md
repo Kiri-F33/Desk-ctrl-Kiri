@@ -39,6 +39,7 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 
 **Gabinete**
 - Cor, efeito e brilho das luzes.
+- Modos vivos, só no controlador Maxsun MS-ARGB (em teste): **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. Com o modo desligado, nada fica rodando.
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
@@ -70,8 +71,14 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 | Attack Shark X11 | Receptor 2,4 GHz `1D57:FA60`. Aceita mais de um ao mesmo tempo; o app separa pela porta USB. |
 | Aula F75 | Receptor 2,4 GHz `3554:FA09` |
 | Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F`. O teclado não avisa que está carregando: o app deduz pela subida da bateria, em alguns minutos. |
-| Luzes Maxsun MS-ARGB | USB `0CF2:7750` |
+| Luzes Maxsun MS-ARGB | USB `0CF2:7750`. Os modos vivos vieram do projeto original e ainda não foram testados neste fork. |
 | Luzes ASUS AURA (em teste) | USB `0B05:19AF`, testado numa TUF GAMING B650M-E WIFI |
+
+### Modos vivos das luzes
+
+- **Temperatura da placa de vídeo**: só placas AMD, pelo driver. **Do processador**: precisa do [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) ou do HWiNFO64 aberto. Sem sensor, o modo não aparece na lista.
+- **Corrida**: no Forza Horizon 4, 5 ou 6, ligue o *Data Out* com o IP `127.0.0.1` e a porta de **Configurações → Luzes** (5300 de fábrica). O app só escuta no próprio PC.
+- **Canais e LEDs**: em **Configurações → Luzes**, diga quais canais usar e quantos LEDs cada um tem. Para descobrir quais canais estão ligados, veja `--probe-rgb-channels` em *Rodar pelo código*.
 
 ### Luzes da ASUS
 
@@ -108,6 +115,18 @@ Diagnóstico, só de leitura:
 ```powershell
 .\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --list-monitors
 .\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --probe-batteries
+```
+
+Luzes Maxsun MS-ARGB. O primeiro comando acende cada canal por 2 segundos, para ver quais estão ligados; os outros gravam os mesmos ajustes de **Configurações → Luzes**:
+
+```powershell
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --probe-rgb-channels
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --set-rgb-channels 1,2
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --set-rgb-leds 1:64,2:128
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --set-rgb-strip 1:26
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --set-ambilight-reverse on
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --set-telemetry-reverse off
+.\.venv\Scripts\python.exe src\desk_ctrl\__main__.py --set-telemetry-port 5300
 ```
 
 ## Contribuir

@@ -69,6 +69,8 @@ from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.motion_blocks import BLOCKS, choices_for, clean_motions, default_for
 from desk_ctrl.motion_demo import MotionDemo
+from desk_ctrl.rgb_live import RgbConfigStore, RgbLiveConfig
+from desk_ctrl.settings_lights import LightsPage
 from desk_ctrl.settings_rows import (
     CONTROL_HEIGHT,
     KIND_LABELS,
@@ -160,9 +162,12 @@ class HubSettingsWindow(QWidget):
         save_display: Callable[[DisplaySettings], None] = save_display_settings,
         reload: Callable[[], Config | None] | None = None,
         latest_version: Callable[[], str | None] = lambda: None,
+        load_lights: Callable[[], RgbLiveConfig] = lambda: RgbConfigStore().load(),
+        apply_lights: Callable[[RgbLiveConfig], None] = lambda c: RgbConfigStore().save(c),
     ) -> None:
         super().__init__()
         self._latest_version = latest_version
+        self._load_lights, self._apply_lights = load_lights, apply_lights
         self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
@@ -197,6 +202,7 @@ class HubSettingsWindow(QWidget):
             ("Brilho automático", "\ue706", self._automatic_page()),
             ("Baterias", "\ue83f", self._battery_page()),
             ("Atalhos e mouse", "\ue765", self._hotkeys_page()),
+            ("Luzes", "\ue82f", self._lights_page()),
             ("Janelas", "\ue7c4", self._windows_page()),
             ("Avançado", "\ue90f", self._advanced_page()),
         ):
@@ -633,6 +639,15 @@ class HubSettingsWindow(QWidget):
         self._load_altsnap()
         return page
 
+    def _lights_page(self) -> Page:
+        self.lights = LightsPage(
+            self._load_lights(), self._apply_lights, lambda text: self._show_lights_error(text)
+        )
+        return self.lights
+
+    def _show_lights_error(self, text: str) -> None:
+        self._show_error(text or self._problem())
+
     def _altsnap_control(self, opt: altsnap.Option) -> QWidget:
         """O controle de uma opção do `AltSnap.ini`; mudou, vai para o arquivo dele."""
 
@@ -1041,6 +1056,7 @@ class HubSettingsWindow(QWidget):
         if self._apply_timer.isActive():  # mudou e fechou em seguida
             self.apply_now()
         self._flush_altsnap()
+        self.lights.flush()
         super().closeEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -1104,6 +1120,7 @@ class HubSettingsOpener:
             window.set_features(state.features)
         if state.capabilities is not capabilities:
             window.set_capabilities(state.capabilities)
+        window.lights.set_zone(state.ambilight_zone)
 
     def _rebuild(self, window: HubSettingsWindow) -> None:
         page, place, active = window.nav.currentRow(), window.geometry(), window.isActiveWindow()
