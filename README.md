@@ -131,6 +131,8 @@ Luzes Maxsun MS-ARGB. O primeiro comando acende cada canal por 2 segundos, para 
 
 ## Contribuir
 
+O que os aparelhos já mapeados aceitam, e o que se espera de um aparelho novo, está em [docs/perifericos.md](docs/perifericos.md). Os próximos passos do projeto original estão no [ROADMAP.md](ROADMAP.md).
+
 Para pedir suporte a um aparelho, abra uma issue com o modelo, o VID/PID (aparece no Gerenciador de Dispositivos) e o que acontece hoje. Cada marca usa comandos próprios, então é preciso alguém com o aparelho para testar.
 
 ## Licença e créditos
