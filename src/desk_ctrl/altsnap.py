@@ -35,6 +35,11 @@ MARKER_NAME = "desk-ctrl-versao.txt"  # qual versão o Desk-ctrl descompactou al
 
 EXE_NAME, INI_NAME = "AltSnap.exe", "AltSnap.ini"
 REQUIRED = (EXE_NAME, "hooks.dll", INI_NAME, "License.txt")
+# O que o Desk-ctrl executa, como está dentro do zip oficial (SHA-256 de cada arquivo).
+BINARY_SHA256 = {
+    EXE_NAME: "dba17fbfc2633aac31f5faedb992f4f24ddee3092bb4c803d2b8db83d58255b9",
+    "hooks.dll": "fa2ff5c2f76267ab6a1d80e432649da023b94e2183fe2f8c27f254f1b0637ed7",
+}
 WINDOW_CLASS = "AltSnap"  # a janela escondida que recebe os comandos
 WM_CLOSE = 0x0010
 WM_OPENCONFIG = 0x0400 + 6  # WM_USER+6, de hooks.h
@@ -64,6 +69,18 @@ def ini_path(folder: Path | None = None) -> Path:
 def installed(folder: Path | None = None) -> bool:
     folder = folder or install_dir()
     return all((folder / name).is_file() for name in REQUIRED)
+
+
+def intact(folder: Path | None = None) -> bool:
+    """O executável e a DLL na pasta ainda são os do pacote oficial?"""
+    folder = folder or install_dir()
+    try:
+        return all(
+            hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest
+            for name, digest in BINARY_SHA256.items()
+        )
+    except OSError:
+        return False
 
 
 # -- instalar o pacote que vem com o app --
@@ -119,6 +136,8 @@ def install(data: bytes, folder: Path | None = None) -> Path:
                 target.write_bytes(archive.read(info))
         if not installed(staging):
             raise AltSnapError("O arquivo do AltSnap veio incompleto.")
+        if not intact(staging):
+            raise AltSnapError("O executável do AltSnap não é o oficial; nada foi instalado.")
         old_ini = ini_path(folder)
         if old_ini.is_file():
             shutil.copy2(old_ini, ini_path(staging))  # as escolhas do usuário ficam
@@ -148,10 +167,14 @@ def _swap(staging: Path, folder: Path) -> None:
 
 
 def up_to_date(folder: Path | None = None) -> bool:
-    """Está instalado, e na versão que vem com este Desk-ctrl?"""
+    """Está instalado, na versão que vem com este Desk-ctrl e com os executáveis originais?"""
     folder = folder or install_dir()
     try:
-        return installed(folder) and (folder / MARKER_NAME).read_text(encoding="utf-8") == VERSION
+        return (
+            installed(folder)
+            and (folder / MARKER_NAME).read_text(encoding="utf-8") == VERSION
+            and intact(folder)  # trocado ou estragado: é instalado de novo, a partir do zip
+        )
     except OSError:
         return False
 
@@ -236,6 +259,11 @@ def managed(folder: Path | None = None) -> bool:
 
 def _run(*flags: str, folder: Path | None = None) -> None:
     exe = exe_path(folder)
+    if not intact(exe.parent):  # nunca executa um arquivo que não seja o do pacote oficial
+        raise AltSnapError(
+            "O AltSnap instalado foi alterado e não será aberto. "
+            "Desligue e ligue a opção para instalar de novo."
+        )
     try:
         subprocess.Popen([str(exe), *flags], cwd=str(exe.parent), creationflags=_NO_WINDOW)
     except OSError as error:
