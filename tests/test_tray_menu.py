@@ -13,6 +13,7 @@ if src not in sys.path:
     sys.path.insert(0, src)
 
 from desk_ctrl.app import DeskCtrlService, main
+from desk_ctrl.battery import Device
 from desk_ctrl.battery_common import BatteryManager, BatteryReading, format_battery_label
 from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.rgb_ms_argb import RGB_PRESETS, RgbController, WinUsbTransport
@@ -336,6 +337,11 @@ class TrayTests(unittest.TestCase):
             batteries.mchose_reader.read_battery.return_value = None
             batteries.xenta_monitor.probe.return_value = []
             batteries.bt_reader.list_connected.return_value = []
+            controle = BatteryReading("dualsense_1", "DualSense", 70, "battery", True, "dualsense")
+            batteries.controller_reader.list_connected.return_value = [controle]
+            teclado = Device("ak820", "AK820 Max", 55, via="dongle")
+            ak820 = patch("desk_ctrl.battery_unified.read_ak820", return_value=[teclado])
+            self.enterContext(ak820)
             for expected in (reading, None):
                 with self.subTest(aula=expected):
                     batteries.aula_reader.read_battery.return_value = expected
@@ -348,4 +354,10 @@ class TrayTests(unittest.TestCase):
                         "aula": {"key": "aula_f75", "name": "Aula F75", "percent": 84,
                                  "state": "battery", "connected": True, "source": "aula", "low_at": 20} if expected else None,
                         "bluetooth": [],
+                        "dualsense": [{"key": "dualsense_1", "name": "DualSense", "percent": 70,
+                                       "state": "battery", "connected": True,
+                                       "source": "dualsense", "low_at": 20}],
+                        "ak820": [{"id": "ak820", "name": "AK820 Max", "level": 55,
+                                   "charging": False, "via": "dongle", "connected": True,
+                                   "kind": ""}],
                     })

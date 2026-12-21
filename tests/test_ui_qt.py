@@ -915,8 +915,10 @@ with redirect_stdout(output):
             aula_reader=Mock(**{"read_battery.return_value": None}),
             xenta_monitor=Mock(**{"probe.return_value": []}),
             bt_reader=Mock(**{"list_connected.return_value": []}),
+            controller_reader=Mock(**{"list_connected.return_value": []}),
         )
-        assert main(["--probe-batteries"]) == 0
+        with patch("desk_ctrl.battery_unified.read_ak820", return_value=[]):
+            assert main(["--probe-batteries"]) == 0
     with patch("desk_ctrl.app.RgbController") as rgb:
         rgb.return_value.probe.return_value = {}
         assert main(["--probe-rgb"]) == 0

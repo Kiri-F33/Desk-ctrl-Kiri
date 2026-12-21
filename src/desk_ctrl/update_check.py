@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +29,7 @@ STATE_NAME = "atualizacao.json"
 CHECK_EVERY_S = 24 * 3600
 TIMEOUT_S = 10
 _TAG_PREFIX = f"{RELEASES_URL}/tag/"
+_ALLOWED_PREFIX = "https://github.com/"
 _VERSION = re.compile(r"v?(\d+(?:\.\d+){1,3})")
 
 
@@ -54,7 +57,20 @@ def version_from_url(url: object) -> str | None:
     return ".".join(map(str, version)) if version else None
 
 
-def fetch_latest(opener: Callable = urllib.request.urlopen) -> str | None:
+class _OnlyGitHub(urllib.request.HTTPRedirectHandler):
+    """Só segue redirecionamento para o próprio GitHub, por HTTPS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith(_ALLOWED_PREFIX):
+            raise urllib.error.HTTPError(newurl, code, "redirecionamento recusado", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(request: urllib.request.Request, timeout: float):
+    return urllib.request.build_opener(_OnlyGitHub).open(request, timeout=timeout)
+
+
+def fetch_latest(opener: Callable = _open) -> str | None:
     """A última versão publicada, ou None (sem internet, nada publicado, resposta estranha)."""
     request = urllib.request.Request(
         LATEST_RELEASE_URL, method="HEAD", headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"}
@@ -80,6 +96,7 @@ class UpdateCheck:
         self._path = path or app_dir() / STATE_NAME
         self._fetch, self._clock, self._current = fetch, clock, current
         self._lock = threading.Lock()
+        self._checking = False  # uma consulta por vez, mesmo com dois pedidos ao mesmo tempo
         self._state = self._load()
 
     def _load(self) -> dict:
@@ -92,7 +109,9 @@ class UpdateCheck:
     def _save(self) -> None:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(self._state), encoding="utf-8")
+            temp = self._path.with_name(f"{self._path.name}.tmp")
+            temp.write_text(json.dumps(self._state), encoding="utf-8")
+            os.replace(temp, self._path)  # troca de uma vez: o arquivo nunca fica pela metade
         except OSError:
             pass  # sem gravar, a próxima abertura consulta de novo
 
@@ -104,7 +123,10 @@ class UpdateCheck:
 
     def due(self) -> bool:
         with self._lock:
-            checked = self._state.get("checked_at")
+            return self._due()
+
+    def _due(self) -> bool:
+        checked = self._state.get("checked_at")
         if not isinstance(checked, int | float) or isinstance(checked, bool):
             return True
         # Relógio do PC atrasado depois da consulta: não espera para sempre.
@@ -112,13 +134,20 @@ class UpdateCheck:
 
     def check(self) -> str | None:
         """Consulta se já passou um dia da última vez. Devolve a versão nova, se houver."""
-        if self.due():
-            latest = self._fetch()
-            with self._lock:
-                self._state["checked_at"] = self._clock()  # falhou: tenta de novo só amanhã
-                if latest is not None:
-                    self._state["latest"] = latest
-                self._save()
+        with self._lock:
+            start = not self._checking and self._due()
+            self._checking = self._checking or start
+        if start:
+            try:
+                latest = self._fetch()
+                with self._lock:
+                    self._state["checked_at"] = self._clock()  # falhou: de novo só amanhã
+                    if latest is not None:
+                        self._state["latest"] = latest
+                    self._save()
+            finally:
+                with self._lock:
+                    self._checking = False
         return self.available()
 
     def should_notify(self) -> str | None:
