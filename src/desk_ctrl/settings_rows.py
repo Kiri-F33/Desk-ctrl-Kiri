@@ -187,7 +187,15 @@ class Switch(QCheckBox):
         self._place = place
         self.update()
 
+    def _knob(self) -> float:
+        """Onde desenhar o botão. Parado, vale o estado: `toggled` pode ter sido bloqueado."""
+        if self._move.state() == QVariantAnimation.State.Running:
+            return self._place
+        return float(self.isChecked())
+
     def _slide(self, on: bool) -> None:
+        if self._move.state() != QVariantAnimation.State.Running:
+            self._place = float(not on)
         self._move.stop()
         style = motion.style("switches")
         if not style or not self.isVisible():
@@ -237,7 +245,7 @@ class Switch(QCheckBox):
             knob = text
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(knob)
-        left = track.left() + 4 + self._place * (track.width() - h)
+        left = track.left() + 4 + self._knob() * (track.width() - h)
         painter.drawEllipse(QRectF(left, track.top() + 4, h - 8, h - 8))
         if self.hasFocus() and self.window().property("keyboardFocus"):
             painter.setPen(text)
