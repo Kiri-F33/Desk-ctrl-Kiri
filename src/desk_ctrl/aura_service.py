@@ -7,10 +7,12 @@ próprio Windows pede a confirmação de administrador.
 from __future__ import annotations
 
 import ctypes as ct
+import os
 import time
 import winreg
 from contextlib import suppress
 from ctypes import wintypes as w
+from pathlib import Path
 
 from desk_ctrl.identity import APP_NAME
 
@@ -61,11 +63,17 @@ def is_paused() -> bool:
     return _state() == STOPPED
 
 
+def _powershell() -> str:
+    """O do Windows, pelo caminho inteiro: é ele que recebe a permissão de administrador."""
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return str(Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
+
+
 def _as_admin(command: str) -> None:
     shell = ct.WinDLL("shell32", winmode=0x800)
     shell.ShellExecuteW.restype = ct.c_ssize_t
     arguments = f'-NoProfile -WindowStyle Hidden -Command "{command}"'
-    if shell.ShellExecuteW(None, "runas", "powershell.exe", arguments, None, 0) <= 32:
+    if shell.ShellExecuteW(None, "runas", _powershell(), arguments, None, 0) <= 32:
         raise OSError("O Windows não recebeu a permissão para mudar o serviço da ASUS")
 
 

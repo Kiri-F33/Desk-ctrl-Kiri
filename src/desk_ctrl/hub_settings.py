@@ -169,6 +169,7 @@ class HubSettingsWindow(QWidget):
         self._latest_version = latest_version
         self._load_lights, self._apply_lights = load_lights, apply_lights
         self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
+        self._altsnap_loaded = False  # só é preparado e lido ao abrir a página Janelas
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -310,6 +311,8 @@ class HubSettingsWindow(QWidget):
         self._clicks.watch(*self.findChildren(QPushButton))
 
     def _show_page(self, index: int) -> None:
+        if index == self.pages.get("Janelas") and not self._altsnap_loaded:
+            self._load_altsnap()
         motion.swap(
             self.stack,
             motion.style("pages"),
@@ -636,7 +639,6 @@ class HubSettingsWindow(QWidget):
                 more,
             )
         )
-        self._load_altsnap()
         return page
 
     def _lights_page(self) -> Page:
@@ -715,12 +717,14 @@ class HubSettingsWindow(QWidget):
 
     def _load_altsnap(self) -> None:
         """Deixa o AltSnap pronto e traz as opções do `AltSnap.ini` para a tela."""
+        self._altsnap_loaded = True
         try:
             altsnap.ensure_installed()
         except OSError as exc:
             self._altsnap_problem = str(exc)
             for card in self._altsnap_cards:
                 card.setEnabled(False)
+            self._show_error(self._altsnap_problem)  # sem isso a página fica travada sem explicação
             return
         for opt in altsnap.OPTIONS:
             self._altsnap_show(opt, altsnap.current(opt))
@@ -732,12 +736,13 @@ class HubSettingsWindow(QWidget):
     def _flush_altsnap(self) -> None:
         """Grava o que mudou e manda o AltSnap reler uma vez só."""
         self._altsnap_timer.stop()
-        pending, self._altsnap_pending = list(self._altsnap_pending.values()), {}
+        pending = list(self._altsnap_pending.values())
         if not pending:
             return
         try:
             for opt in pending:
                 altsnap.write_option(opt.section, opt.key, self._altsnap_value(opt))
+                del self._altsnap_pending[opt.id]  # o que falhar fica para a próxima tentativa
             altsnap.reload()
         except OSError as exc:
             self._show_error(str(exc))
