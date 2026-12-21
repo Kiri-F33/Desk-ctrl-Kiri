@@ -228,6 +228,23 @@ class ProviderTests(unittest.TestCase):
         again.open()
         again.close()
 
+    def test_flood_does_not_trap_the_reader(self):
+        provider = self.open_provider()
+        calls = []
+
+        class Endless:
+            def recv(self, size):
+                calls.append(size)
+                return packet(rpm=3000.)
+
+            def close(self):
+                pass
+
+        provider._sock, real = Endless(), provider._sock
+        self.addCleanup(real.close)
+        self.assertIsNotNone(provider.read())
+        self.assertEqual(len(calls), tel.MAX_DRAIN_DATAGRAMS)
+
     def test_busy_port_has_friendly_error_and_does_not_leak(self):
         first = self.open_provider()
         second = tel.UdpTelemetryProvider(port=first.port)

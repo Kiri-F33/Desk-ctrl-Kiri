@@ -68,6 +68,8 @@ def parse_forza_packet(data: bytes) -> TelemetrySample | None:
     )
 
 
+MAX_DRAIN_DATAGRAMS = 256  # por leitura; o Forza manda no máximo ~60 por segundo
+
 # Extensible registry: future protocols (e.g. "f1_2019") plug in here.
 TELEMETRY_PROTOCOLS = {"forza": parse_forza_packet}
 
@@ -103,7 +105,8 @@ class UdpTelemetryProvider:
         if timeout_s > 0 and not select.select([sock], [], [], timeout_s)[0]:
             return None
         latest = None
-        while True:
+        # Limite: uma rajada sem fim de pacotes não pode prender quem chama (nem impedir a parada).
+        for _ in range(MAX_DRAIN_DATAGRAMS):
             try:
                 data = sock.recv(2048)
             except BlockingIOError:
