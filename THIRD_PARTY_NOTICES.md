@@ -77,11 +77,21 @@ O AltSnap, de Raymond Gillibert (RamonUnch), é distribuído sob a GNU GPL v3 e 
 parte. O Desk-ctrl traz o pacote oficial dele, sem alterações (`vendor/AltSnap1.68bin_x64.zip`, com
 a licença em `License.txt`), confere o SHA-256 e o descompacta em `%APPDATA%\Desk-ctrl\AltSnap`. O
 Desk-ctrl só abre o programa e grava no `AltSnap.ini`; não usa o código dele.
-Código-fonte: <https://github.com/RamonUnch/AltSnap>
+
+O texto completo da licença está em [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt) e vai junto no
+instalador, na pasta `licenses`.
+
+Código-fonte da versão incluída (1.68, etiqueta `1.68`, commit
+`20307468b832b40998e1e65e96ab6eb28293ee62`):
+<https://github.com/RamonUnch/AltSnap/archive/refs/tags/1.68.zip>.
+Projeto: <https://github.com/RamonUnch/AltSnap>
 
 ## No instalador
 
 - **Qt 6 e PySide6** (The Qt Company): GNU LGPL v3. As bibliotecas ficam em arquivos separados, na
-  pasta `_internal`, e podem ser trocadas. Código-fonte: <https://download.qt.io/official_releases/>.
+  pasta `_internal`, e podem ser trocadas. O texto completo está em
+  [`licenses/LGPL-3.0.txt`](licenses/LGPL-3.0.txt), que complementa a
+  [`licenses/GPL-3.0.txt`](licenses/GPL-3.0.txt); os dois vão na pasta `licenses` do programa
+  instalado. Código-fonte: <https://download.qt.io/official_releases/>.
 - **Python** (Python Software Foundation): PSF License. <https://docs.python.org/3/license.html>
 - **PyInstaller**: GNU GPL v2, com exceção que permite distribuir o programa gerado.

@@ -60,3 +60,16 @@ def test_o_pedido_de_administrador_usa_o_powershell_do_windows(monkeypatch):
     caminho = Path(aura_service._powershell())
     assert caminho.is_absolute()  # um powershell.exe da pasta atual ou do PATH nunca é elevado
     assert caminho.parts[-4:] == ("System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+def test_os_textos_das_licencas_de_terceiros_vao_no_instalador():
+    gpl = (ROOT / "licenses" / "GPL-3.0.txt").read_text(encoding="utf-8")
+    lgpl = (ROOT / "licenses" / "LGPL-3.0.txt").read_text(encoding="utf-8")
+    assert "GNU GENERAL PUBLIC LICENSE" in gpl[:80] and "Version 3, 29 June 2007" in gpl[:120]
+    assert "GNU LESSER GENERAL PUBLIC LICENSE" in lgpl[:80] and "Version 3" in lgpl[:120]
+    assert "END OF TERMS AND CONDITIONS" in gpl
+    installer = (ROOT / "tools" / "instalador.iss").read_text(encoding="utf-8")
+    assert r'Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"' in installer
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for trecho in ("licenses/GPL-3.0.txt", "licenses/LGPL-3.0.txt", "refs/tags/1.68.zip"):
+        assert trecho in notices
