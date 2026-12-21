@@ -337,6 +337,17 @@ class DeskCtrlService:
         active = getattr(self.rgb, "active", self.rgb)
         return self._live_given or isinstance(active, RgbController)
 
+    def _stop_live(self):
+        """Para o motor dos modos vivos; o fechamento do app pode pedir o mesmo em outra thread."""
+        with self._live_lock:
+            self.rgb_live.stop()
+
+    def _detect_sensors(self):
+        gpu, cpu = self.rgb_live.detect_temp_availability()
+        sensors = {"temp_gpu": gpu, "temp_cpu": cpu}  # sem sensor, o modo nem aparece
+        live = tuple(m for m in LIVE_RGB_MODES if sensors.get(m[0], True))
+        self._update(gpu_temp_available=gpu, cpu_temp_available=cpu, rgb_modes=RGB_MODES + live)
+
     def _live_failed(self, error):
         log.warning("Modo vivo de RGB parou: %s", error)
         with self._lock:  # o painel não pode continuar mostrando o modo como ligado
@@ -347,12 +358,21 @@ class DeskCtrlService:
     def _rgb_action(self, action):
         kind = action.kind
         if kind == "rgb_check":  # só reler quem controla as luzes
-            return
+            if action.value != "sensors":
+                return
+            # Pedido pelo botão Atualizar: o controlador ou um sensor pode ter aparecido depois.
+            if not self.state.rgb_available:
+                kind = "capture_rgb_snapshot"
+            else:
+                if self._live_capable() and not isinstance(
+                        getattr(self.rgb, "active", None), AuraController):
+                    self._detect_sensors()
+                return
         if kind == "rgb_take_over":
             self.rgb.take_over()
             return
         if kind == "capture_rgb_snapshot":
-            self.rgb_live.stop()
+            self._stop_live()
             self._update(gpu_temp_available=False, cpu_temp_available=False)
             try:
                 checker = getattr(self.rgb, "is_available", None)
@@ -360,18 +380,15 @@ class DeskCtrlService:
                     self._update(rgb_available=False)
                     return
                 self.rgb.capture_snapshot_if_needed()
-            except OSError:
+            except OSError as error:
+                log.info("Luzes do gabinete indisponíveis: %s", error)
                 self._update(rgb_available=False)
                 return
             self._update(rgb_available=True)
             if isinstance(getattr(self.rgb, "active", None), AuraController):
                 self._resume_aura(self.rgb.active)
             elif self._live_capable():
-                gpu, cpu = self.rgb_live.detect_temp_availability()
-                sensors = {"temp_gpu": gpu, "temp_cpu": cpu}  # sem sensor, o modo nem aparece
-                live = tuple(m for m in LIVE_RGB_MODES if sensors.get(m[0], True))
-                self._update(gpu_temp_available=gpu, cpu_temp_available=cpu,
-                             rgb_modes=RGB_MODES + live)
+                self._detect_sensors()
             return
         state = self.state
         if kind == "rgb_ambilight_zone":
@@ -394,13 +411,13 @@ class DeskCtrlService:
             if not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS:
                 self._set_rgb_mode(state.rgb_mode, state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_off":
-            self.rgb_live.stop()
+            self._stop_live()
             self.rgb.turn_off()
             self._update(rgb_off=True, last_rgb_label="Desligado")
         elif kind == "rgb_on":
             self._set_rgb_mode(state.rgb_mode or "static", state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_restore":
-            self.rgb_live.stop()
+            self._stop_live()
             if not self.rgb.restore_default(brightness=state.rgb_brightness):
                 raise OSError("Padrão RGB indisponível")
             self._update(rgb_mode="default", rgb_off=False, last_rgb_label=dict(state.rgb_modes)["default"])
@@ -452,7 +469,7 @@ class DeskCtrlService:
                     and all(type(c) is int and 0 <= c <= 255 for c in color)):
                 raise ValueError(f"Cor RGB inválida: {color}")
             label = next((name for name, rgb in RGB_PRESETS if rgb == color), "Cor própria")
-        self.rgb_live.stop()
+        self._stop_live()
         applied = self.rgb.set_mode(mode, color, brightness)
         if mode == "default" and not applied:
             raise OSError("Padrão RGB indisponível")

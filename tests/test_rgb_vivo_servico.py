@@ -298,3 +298,38 @@ def test_valor_invalido_na_linha_de_comando_nao_grava_nada(arquivo, capsys, argv
     with pytest.raises(SystemExit):
         app.main(argv)
     assert not arquivo.exists()
+
+
+
+def test_parar_o_motor_espera_o_fechamento_do_app(partes) -> None:
+    service, _, motor = partes
+    dentro = []
+    motor.stop = lambda timeout=2.0: dentro.append(service._live_lock.locked())
+    for acao in ("rgb_off", "rgb_restore", "capture_rgb_snapshot"):
+        service._execute(MenuAction(acao))
+    service._execute(MenuAction("rgb_mode", "static"))
+    assert dentro == [True] * 4  # nunca ao mesmo tempo que o `stop()` do serviço
+
+
+def test_atualizar_procura_de_novo_os_sensores_sem_parar_o_modo_vivo(partes) -> None:
+    service, _, motor = partes
+    service._execute(MenuAction("rgb_mode", "ambilight"))
+    motor.feito.clear()
+    assert "temp_cpu" not in dict(service.state.rgb_modes)
+    motor.sensors = True, True  # o HWiNFO foi aberto depois do Desk-ctrl
+    service._execute(MenuAction("rgb_check"))  # abrir o painel não custa uma leitura de sensor
+    assert "temp_cpu" not in dict(service.state.rgb_modes)
+    service._execute(MenuAction("rgb_check", "sensors"))
+    assert "temp_cpu" in dict(service.state.rgb_modes) and service.state.cpu_temp_available
+    assert motor.feito == []
+
+
+def test_atualizar_tenta_de_novo_o_controlador_que_nao_respondia(partes, caplog) -> None:
+    service, luzes, _ = partes
+    luzes.is_available = lambda: (_ for _ in ()).throw(OSError("USB ocupado"))
+    with caplog.at_level("INFO", logger="desk_ctrl.app"):
+        service._execute(MenuAction("capture_rgb_snapshot"))
+    assert not service.state.rgb_available and "USB ocupado" in caplog.text  # e fica no log
+    luzes.is_available = lambda: True  # ligado depois
+    service._execute(MenuAction("rgb_check", "sensors"))
+    assert service.state.rgb_available

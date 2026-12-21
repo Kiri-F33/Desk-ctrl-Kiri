@@ -175,3 +175,37 @@ def test_barra_de_zona_so_aparece_no_ambilight(qapp) -> None:
     assert not flyout._zone_bar.isVisible()
     flyout.close()
     flyout.deleteLater()
+
+
+
+def test_zona_antiga_do_painel_nao_desfaz_a_que_acabou_de_ser_aplicada(qapp) -> None:
+    page, aplicados, _ = _page()
+    page.zone.setCurrentIndex(page.zone.findData("right"))
+    page.flush()
+    assert aplicados[-1].ambilight_zone == "right"
+    page.set_zone("full")  # o serviço ainda não processou: o estado diz a zona de antes
+    assert page.zone.currentData() == "right"
+    page.set_zone("right")  # agora chegou
+    page.set_zone("left")  # e uma troca de verdade pelo painel volta a aparecer
+    assert page.zone.currentData() == "left"
+
+
+def test_gravar_o_resto_nao_apaga_o_erro_da_pagina_luzes(janela) -> None:
+    window, _ = janela
+    for box in window.lights.channels.values():
+        box.setChecked(False)
+    window.lights.flush()
+    window.apply_now()  # o prazo das outras páginas vence logo depois
+    assert "canal" in window.error_label.text()
+    window.lights.channels[1].setChecked(True)
+    window.lights.flush()
+    assert window.error_label.text() == "" and window.lights.problem == ""
+
+
+def test_fechar_com_ajuste_invalido_avisa_uma_vez_antes_de_descartar(janela) -> None:
+    window, store = janela
+    for box in window.lights.channels.values():
+        box.setChecked(False)
+    assert not window.close() and window.isVisible()
+    assert "Feche de novo" in window.error_label.text()
+    assert window.close() and not store.path.exists()
