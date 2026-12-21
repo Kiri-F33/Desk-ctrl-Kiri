@@ -85,8 +85,8 @@ class FullBackend(Win32DdcCiBackend):
 
     def __init__(self):
         super().__init__()
-        dx = ct.WinDLL("dxva2", use_last_error=True)
-        user = ct.WinDLL("user32", use_last_error=True)
+        dx = ct.WinDLL("dxva2", use_last_error=True, winmode=0x800)
+        user = ct.WinDLL("user32", use_last_error=True, winmode=0x800)
         self.caps_len = bind(dx.GetCapabilitiesStringLength, w.BOOL, w.HANDLE, P(U32))
         self.caps = bind(
             dx.CapabilitiesRequestAndCapabilitiesReply, w.BOOL, w.HANDLE, ct.c_char_p, U32

@@ -30,7 +30,7 @@ def opacity_for(percent: int) -> float:
 
 def screen_areas() -> dict[str, Area]:
     r"""Onde fica cada tela: `\\.\DISPLAY1` -> área, do jeito que o Windows mede."""
-    user = ct.WinDLL("user32", use_last_error=True)
+    user = ct.WinDLL("user32", use_last_error=True, winmode=0x800)
     found: dict[str, Area] = {}
 
     @EnumProc
@@ -46,7 +46,7 @@ def screen_areas() -> dict[str, Area]:
 
 
 def place_film(hwnd: int, area: Area) -> None:
-    user = ct.WinDLL("user32", use_last_error=True)
+    user = ct.WinDLL("user32", use_last_error=True, winmode=0x800)
     user.SetWindowDisplayAffinity(w.HWND(hwnd), WDA_EXCLUDEFROMCAPTURE)
     user.SetWindowPos(w.HWND(hwnd), w.HWND(HWND_TOPMOST), *area, SWP_NOACTIVATE)
 

@@ -112,8 +112,8 @@ EnumProc = ct.WINFUNCTYPE(w.BOOL, w.HMONITOR, w.HDC, P(w.RECT), w.LPARAM)
 
 class Win32DdcCiBackend:
     def __init__(self):
-        user = ct.WinDLL("user32", use_last_error=True)
-        dx = ct.WinDLL("dxva2", use_last_error=True)
+        user = ct.WinDLL("user32", use_last_error=True, winmode=0x800)
+        dx = ct.WinDLL("dxva2", use_last_error=True, winmode=0x800)
         self.sizes = bind(user.GetDisplayConfigBufferSizes, w.LONG, U32, P(U32), P(U32))
         self.query = bind(user.QueryDisplayConfig, w.LONG, U32, P(U32), P(DISPLAYCONFIG_PATH_INFO),
                           P(U32), P(DISPLAYCONFIG_MODE_INFO), P(U32))

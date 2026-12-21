@@ -31,7 +31,7 @@ class _Status(ct.Structure):
 
 def _state() -> int | None:
     """Estado do serviço, ou None se ele não existe neste PC."""
-    api = ct.WinDLL("advapi32", use_last_error=True)
+    api = ct.WinDLL("advapi32", use_last_error=True, winmode=0x800)
     api.OpenSCManagerW.restype = api.OpenServiceW.restype = w.HANDLE
     api.OpenSCManagerW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.DWORD]
     api.OpenServiceW.argtypes = [w.HANDLE, w.LPCWSTR, w.DWORD]
@@ -62,7 +62,7 @@ def is_paused() -> bool:
 
 
 def _as_admin(command: str) -> None:
-    shell = ct.WinDLL("shell32")
+    shell = ct.WinDLL("shell32", winmode=0x800)
     shell.ShellExecuteW.restype = ct.c_ssize_t
     arguments = f'-NoProfile -WindowStyle Hidden -Command "{command}"'
     if shell.ShellExecuteW(None, "runas", "powershell.exe", arguments, None, 0) <= 32:

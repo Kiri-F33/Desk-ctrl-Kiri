@@ -67,7 +67,7 @@ class Wmi:
     """Uma conexão com um espaço de nomes do WMI. Usar sempre na mesma thread."""
 
     def __init__(self, namespace: str) -> None:
-        ole, aut = ct.WinDLL("ole32"), ct.WinDLL("oleaut32")
+        ole, aut = ct.WinDLL("ole32", winmode=0x800), ct.WinDLL("oleaut32", winmode=0x800)
         self._new = bind(aut.SysAllocString, ct.c_void_p, w.LPCWSTR)
         self._free = bind(aut.SysFreeString, None, ct.c_void_p)
         self._clear = bind(aut.VariantClear, HRESULT, ct.POINTER(Variant))
