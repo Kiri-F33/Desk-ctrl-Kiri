@@ -50,3 +50,13 @@ def test_instalador_usa_os_nomes_do_app():
 def test_ponto_de_entrada_abre_a_bandeja_sem_argumentos():
     text = (ROOT / "Desk-ctrl.pyw").read_text(encoding="utf-8")
     assert 'main(sys.argv[1:] or ["--tray"])' in text
+
+
+
+def test_o_pedido_de_administrador_usa_o_powershell_do_windows(monkeypatch):
+    from desk_ctrl import aura_service
+
+    monkeypatch.setenv("SystemRoot", r"C:\Windows")
+    caminho = Path(aura_service._powershell())
+    assert caminho.is_absolute()  # um powershell.exe da pasta atual ou do PATH nunca é elevado
+    assert caminho.parts[-4:] == ("System32", "WindowsPowerShell", "v1.0", "powershell.exe")

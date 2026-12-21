@@ -122,7 +122,7 @@ begin
   end;
   if RegQueryDWordValue(HKCU, ChaveApp, 'LuzesDaAsusPausadas', Marca) and (Marca = 1) then
     if SuppressibleMsgBox(CustomMessage('DevolverLuzes'), mbConfirmation, MB_YESNO, IDNO) = IDYES then
-      if ShellExec('runas', 'powershell.exe', '-NoProfile -WindowStyle Hidden -Command "Set-Service LightingService -StartupType Automatic; Start-Service LightingService"', '', SW_HIDE, ewWaitUntilTerminated, Codigo) then
+      if ShellExec('runas', ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -WindowStyle Hidden -Command "Set-Service LightingService -StartupType Automatic; Start-Service LightingService"', '', SW_HIDE, ewWaitUntilTerminated, Codigo) then
         RegDeleteKeyIncludingSubkeys(HKCU, ChaveApp);
   if SuppressibleMsgBox(CustomMessage('ApagarDados'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
   begin

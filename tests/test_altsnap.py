@@ -282,3 +282,49 @@ def test_gerente_prepara_o_altsnap_antes_de_abrir(falso, tmp_path: Path) -> None
     manager = altsnap.Manager(folder)
     manager.sync(True)
     assert altsnap.up_to_date(folder) and falso["comandos"] == [("-h",)]
+
+
+
+def test_troca_que_falha_devolve_a_pasta_antiga_com_as_escolhas(
+    tmp_path: Path, monkeypatch
+) -> None:
+    folder = tmp_path / "AltSnap"
+    altsnap.install(_zip(), folder)
+    altsnap.write_option("Input", "LMB", "Resize", altsnap.ini_path(folder))
+    real, feitas = Path.replace, []
+
+    def troca(self, target):
+        feitas.append(self.name)
+        if len(feitas) == 2:  # a pasta nova não entra no lugar
+            raise PermissionError("em uso")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", troca)
+    with pytest.raises(altsnap.AltSnapError, match="em uso"):
+        altsnap.install(_zip(), folder)
+    monkeypatch.undo()
+    assert altsnap.installed(folder)
+    assert altsnap.read_option("Input", "LMB", "", altsnap.ini_path(folder)) == "Resize"
+    assert [p.name for p in tmp_path.iterdir()] == ["AltSnap"]  # nada de sobra
+
+
+def test_altsnap_que_nao_fecha_nao_e_atualizado(tmp_path: Path, monkeypatch) -> None:
+    folder = tmp_path / "AltSnap"
+    altsnap.install(_zip(), folder)
+    altsnap.write_option("Input", "LMB", "Resize", altsnap.ini_path(folder))
+    (folder / altsnap.MARKER_NAME).write_text("1.00", encoding="utf-8")
+    relogio = iter(range(0, 1000, 2))
+    monkeypatch.setattr(altsnap, "stop", lambda folder=None: True)
+    monkeypatch.setattr(altsnap, "running", lambda: True)  # aberto como administrador, por exemplo
+    monkeypatch.setattr(altsnap.time, "monotonic", lambda: next(relogio))
+    monkeypatch.setattr(altsnap, "install", lambda *a, **k: pytest.fail("trocou com ele aberto"))
+    with pytest.raises(altsnap.AltSnapError, match="não fechou"):
+        altsnap.ensure_installed(folder)
+    assert altsnap.read_option("Input", "LMB", "", altsnap.ini_path(folder)) == "Resize"
+
+
+def test_erro_ao_gravar_diz_o_motivo_de_verdade(tmp_path: Path) -> None:
+    with pytest.raises(altsnap.AltSnapError) as erro:
+        altsnap.write_option("Input", "LMB", "Move", tmp_path / "nao-existe" / "AltSnap.ini")
+    sucesso = altsnap.ctypes.FormatError(0).strip()  # "A operação foi concluída com êxito"
+    assert sucesso not in str(erro.value)
