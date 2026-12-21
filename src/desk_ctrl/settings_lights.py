@@ -1,0 +1,154 @@
+"""Página Luzes das Configurações: ajustes dos modos vivos de RGB (Maxsun MS-ARGB)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
+
+from desk_ctrl.rgb_live import AMBILIGHT_ZONES, RgbLiveConfig
+from desk_ctrl.rgb_ms_argb import DEFAULT_CHANNELS
+from desk_ctrl.settings_rows import LIVE, Page, Switch, combo, spin
+
+APPLY_DELAY_MS = 350  # junta as mudanças: girar um número não regrava a cada passo
+PORT_MIN, PORT_MAX = 1024, 65535
+CHANNELS = tuple(range(1, len(DEFAULT_CHANNELS) + 1))
+
+
+class LightsPage(Page):
+    """Mostra um `RgbLiveConfig` e entrega outro, já validado, a cada mudança."""
+
+    def __init__(
+        self,
+        config: RgbLiveConfig,
+        apply: Callable[[RgbLiveConfig], None],
+        show_error: Callable[[str], None] = lambda text: None,
+    ) -> None:
+        super().__init__(
+            "Luzes",
+            "Ajustes dos modos vivos do gabinete (Ambilight, Música, Temperatura e Corrida), "
+            "para o controlador Maxsun MS-ARGB. Os modos são escolhidos no painel, em Gabinete. "
+            "Em teste: feito sem o aparelho para conferir.",
+        )
+        self._applied = config
+        self._apply, self._show_error = apply, show_error
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(APPLY_DELAY_MS)
+        self._timer.timeout.connect(self.flush)
+
+        self.section("Ambilight")
+        self.zone = combo(AMBILIGHT_ZONES, config.ambilight_zone)
+        self.card("Parte da tela", "As luzes acompanham a cor desta parte.", self.zone)
+        self.ambilight_reverse = Switch(config.ambilight_reverse)
+        self.card(
+            "Inverter o sentido da fita",
+            "Ligue se a esquerda da tela aparece na direita da fita.",
+            self.ambilight_reverse,
+        )
+
+        self.section("Corrida")
+        self.port = spin(PORT_MIN, PORT_MAX, config.telemetry_port)
+        self.card(
+            "Porta da telemetria",
+            "No Forza, ligue o Data Out com o IP 127.0.0.1 e esta porta.",
+            self.port,
+        )
+        self.telemetry_reverse = Switch(config.telemetry_reverse)
+        self.card("Inverter o sentido da fita", "", self.telemetry_reverse)
+
+        self.section("Canais")
+        self.channels: dict[int, Switch] = {}
+        self.leds: dict[int, object] = {}
+        for number in CHANNELS:
+            limit = DEFAULT_CHANNELS[number - 1].leds_const
+            self.channels[number] = Switch(number in config.active_channels)
+            self.leds[number] = spin(1, limit, config.wire_count(number), " LEDs")
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.setSpacing(12)
+            line.addWidget(self.leds[number])
+            line.addWidget(self.channels[number])
+            self.leds[number].setVisible(limit > 1)  # canal de uma cor só: nada a contar
+            hint = f"Quantos LEDs o canal recebe (até {limit}) e se os modos vivos o usam."
+            self.card(f"Canal {number}", hint if limit > 1 else "Uma cor só.", row)
+        self.strip = spin(1, DEFAULT_CHANNELS[0].leds_const, config.physical_count(1), " LEDs")
+        self.card(
+            "LEDs da fita no canal 1",
+            "Quantos existem de verdade na fita. O Ambilight e a Corrida desenham só neles.",
+            self.strip,
+        )
+
+        for control in self._controls():
+            for part in (control, *control.findChildren(QLineEdit)):
+                part.setProperty(LIVE, True)  # não vai para o config.json
+        for switch in (self.ambilight_reverse, self.telemetry_reverse, *self.channels.values()):
+            switch.toggled.connect(self._touch)
+        for box in (self.port, self.strip, *self.leds.values()):
+            box.valueChanged.connect(self._touch)
+        self.zone.currentIndexChanged.connect(self._touch)
+
+    def _controls(self) -> tuple[QWidget, ...]:
+        return (
+            self.zone, self.ambilight_reverse, self.port, self.telemetry_reverse, self.strip,
+            *self.channels.values(), *self.leds.values(),
+        )  # fmt: skip
+
+    def _touch(self, *_args) -> None:
+        self._timer.start()
+
+    def set_zone(self, zone: str) -> None:
+        """A zona também muda pelo painel: a página acompanha sem regravar."""
+        if self._timer.isActive() or zone == self.zone.currentData():
+            return
+        with QSignalBlocker(self.zone):
+            self.zone.setCurrentIndex(max(0, self.zone.findData(zone)))
+        self._applied = RgbLiveConfig(
+            self._applied.active_channels, self._applied.channel_led_counts, zone,
+            self._applied.channel_physical_leds, self._applied.ambilight_reverse,
+            self._applied.telemetry_reverse, self._applied.telemetry_port,
+        )  # fmt: skip
+
+    def current(self) -> RgbLiveConfig:
+        """O que está na tela; `ValueError` com o motivo se não for uma combinação válida."""
+        active = tuple(n for n in CHANNELS if self.channels[n].isChecked())
+        if not active:
+            raise ValueError("Deixe ao menos um canal ligado.")
+        counts = {
+            n: self.leds[n].value()
+            for n in CHANNELS
+            if self.leds[n].value() != DEFAULT_CHANNELS[n - 1].leds_const
+        }
+        wire = counts.get(1, DEFAULT_CHANNELS[0].leds_const)
+        if self.strip.value() > wire:
+            raise ValueError(f"A fita do canal 1 não pode ter mais LEDs que o canal ({wire}).")
+        physical = {1: self.strip.value()} if self.strip.value() != wire else {}
+        return RgbLiveConfig(
+            active, counts, self.zone.currentData(), physical,
+            self.ambilight_reverse.isChecked(), self.telemetry_reverse.isChecked(),
+            self.port.value(),
+        )  # fmt: skip
+
+    def flush(self) -> None:
+        """Aplica o que mudou; chamado pelo prazo e ao fechar a janela."""
+        waiting = self._timer.isActive()
+        self._timer.stop()
+        try:
+            config = self.current()
+        except ValueError as error:
+            self._show_error(str(error))
+            return
+        if config == self._applied:
+            if not waiting:
+                return
+            self._show_error("")
+            return
+        try:
+            self._apply(config)
+        except OSError as error:
+            self._show_error(str(error))
+            return
+        self._applied = config
+        self._show_error("")

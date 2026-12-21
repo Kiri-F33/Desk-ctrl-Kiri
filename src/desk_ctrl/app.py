@@ -1,4 +1,4 @@
-"""Run the tray or a read-only diagnostic."""
+"""Run the tray, diagnostics or RGB configuration."""
 
 import logging
 import argparse
@@ -15,7 +15,12 @@ from time import monotonic
 from .battery_common import BatteryManager
 from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
 from .rgb_aura import AuraController, AutoRgb
-from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_PRESETS, RgbController
+from .rgb_live import (
+    AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, RgbConfigStore, RgbLiveConfig, RgbLiveEngine,
+)
+from .rgb_ms_argb import (
+    RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS, RgbController, probe_channels, selected_channels,
+)
 from .tray import AppState, MenuAction
 from .identity import APP_NAME
 from .win32_common import bind
@@ -44,12 +49,23 @@ def _covers(later, action, device):
 
 
 class DeskCtrlService:
-    def __init__(self, manager=None, rgb=None, batteries=None):
+    def __init__(self, manager=None, rgb=None, batteries=None, rgb_live=None):
         self.manager = manager or MonitorManager()
         self.rgb = rgb or AutoRgb()
+        # Modos vivos (Ambilight, Música, temperatura, Corrida): o app manda cada quadro.
+        self.rgb_live = RgbLiveEngine(self.rgb) if rgb_live is None else rgb_live
+        self._live_given = rgb_live is not None  # nos testes, o motor vem de fora
+        self._live_lock = threading.Lock()
+        self.on_state_changed = lambda: None
         self.batteries = BatteryManager() if batteries is None else batteries
         self._state = AppState(can_restore_rgb=self.rgb.can_restore_default(),
                                finding_monitors=True, finding_batteries=True)
+        zone = self.rgb_live.config_store.load().ambilight_zone
+        if isinstance(zone, str) and zone in AMBILIGHT_ZONE_KEYS:
+            self._state = replace(self._state, ambilight_zone=zone)
+        self._pending_rgb_color = None  # só a última cor pedida chega às luzes
+        self._rgb_color_queued = None
+        self._rgb_color_in_flight = False
         self._lock = threading.Lock()
         self._queue = queue.Queue()
         self._closing = threading.Event()
@@ -96,6 +112,16 @@ class DeskCtrlService:
         with self._lock:
             if self._closing.is_set():
                 return
+            if action.kind == "rgb_color":
+                self._pending_rgb_color = action.value
+                self._state = replace(self._state, applying_rgb_color=True)
+                if self._rgb_color_queued is not None:
+                    return
+                action = self._rgb_color_queued = MenuAction("rgb_color")
+            elif action.kind in ("rgb_off", "rgb_mode", "rgb_restore", "rgb_on"):
+                # Invalidate the marker too. A later color must follow this command.
+                self._pending_rgb_color = self._rgb_color_queued = None
+                self._sync_rgb_pending()
             if action == CHECK_CONNECTIONS:
                 if self._checking_connections or self._battery_refresh_active:
                     return
@@ -109,12 +135,23 @@ class DeskCtrlService:
                 self._state = replace(self._state, applying_brightness=True)
             self._queue.put(action)
 
+    def _sync_rgb_pending(self):
+        # Caller holds _lock. USB work always runs outside it.
+        busy = self._rgb_color_in_flight or self._rgb_color_queued is not None
+        self._state = replace(self._state, applying_rgb_color=busy)
+
     def stop(self):
         with self._lock:
             self._closing.set()
             self._battery_refresh_active = 0
             self._brightness_actions_pending = 0
-            self._state = replace(self._state, applying_brightness=False)
+            self._pending_rgb_color = self._rgb_color_queued = None
+            self._state = replace(self._state, applying_brightness=False, applying_rgb_color=False)
+        with self._live_lock:
+            try:
+                self.rgb_live.stop()
+            except TimeoutError:  # o USB não soltou a tempo: fechar o app não pode travar nisso
+                log.warning("O modo vivo de RGB não parou a tempo", exc_info=True)
         self.batteries.stop()
         self._queue.put(None)
         if self.worker.is_alive():
@@ -174,12 +211,7 @@ class DeskCtrlService:
                             self._battery_refresh_active -= 1
             return
         if kind.startswith("rgb_") or kind == "capture_rgb_snapshot":
-            try:
-                self._rgb_action(action)
-            finally:
-                self._update(has_rgb_snapshot=self.rgb.has_default_snapshot(),
-                             can_restore_rgb=self.rgb.can_restore_default(),
-                             rgb_blocked=self._rgb_blocked())
+            self._execute_rgb(action)
             return
 
         done = False
@@ -276,6 +308,39 @@ class DeskCtrlService:
         aura = getattr(self.rgb, "active", None)
         return isinstance(aura, AuraController) and aura.is_blocked()
 
+    def _execute_rgb(self, action):
+        queued_color = action.kind == "rgb_color" and action.value is None
+        if queued_color:
+            with self._lock:
+                if action is not self._rgb_color_queued:
+                    return
+                color = self._pending_rgb_color
+                self._pending_rgb_color = self._rgb_color_queued = None
+                if color is None:
+                    self._sync_rgb_pending()
+                    return
+                self._rgb_color_in_flight = True
+                action = MenuAction("rgb_color", color)
+        try:
+            self._rgb_action(action)
+        finally:
+            if queued_color:
+                with self._lock:
+                    self._rgb_color_in_flight = False
+                    self._sync_rgb_pending()
+            self._update(has_rgb_snapshot=self.rgb.has_default_snapshot(),
+                         can_restore_rgb=self.rgb.can_restore_default(),
+                         rgb_blocked=self._rgb_blocked())
+
+    def _live_capable(self):
+        """Os modos vivos escrevem direto no USB do MS-ARGB; o AURA não tem esse caminho."""
+        active = getattr(self.rgb, "active", self.rgb)
+        return self._live_given or isinstance(active, RgbController)
+
+    def _live_failed(self, error):
+        log.warning("Modo vivo de RGB parou: %s", error)
+        self.report_error(error)
+
     def _rgb_action(self, action):
         kind = action.kind
         if kind == "rgb_check":  # só reler quem controla as luzes
@@ -284,6 +349,8 @@ class DeskCtrlService:
             self.rgb.take_over()
             return
         if kind == "capture_rgb_snapshot":
+            self.rgb_live.stop()
+            self._update(gpu_temp_available=False, cpu_temp_available=False)
             try:
                 checker = getattr(self.rgb, "is_available", None)
                 if callable(checker) and not checker():
@@ -296,14 +363,39 @@ class DeskCtrlService:
             self._update(rgb_available=True)
             if isinstance(getattr(self.rgb, "active", None), AuraController):
                 self._resume_aura(self.rgb.active)
+            elif self._live_capable():
+                gpu, cpu = self.rgb_live.detect_temp_availability()
+                sensors = {"temp_gpu": gpu, "temp_cpu": cpu}  # sem sensor, o modo nem aparece
+                live = tuple(m for m in LIVE_RGB_MODES if sensors.get(m[0], True))
+                self._update(gpu_temp_available=gpu, cpu_temp_available=cpu,
+                             rgb_modes=RGB_MODES + live)
             return
         state = self.state
-        if kind == "rgb_off":
+        if kind == "rgb_ambilight_zone":
+            zone = action.value
+            if not isinstance(zone, str) or zone not in AMBILIGHT_ZONE_KEYS:
+                raise ValueError("Zona do Ambilight inválida")
+            store = self.rgb_live.config_store
+            store.save(replace(store.load(), ambilight_zone=zone))
+            self.rgb_live.set_ambilight_zone(zone)
+            self._update(ambilight_zone=zone)
+        elif kind == "rgb_apply_config":
+            config = action.value
+            if not isinstance(config, RgbLiveConfig):
+                raise ValueError("Configuração RGB inválida")
+            self.rgb_live.config_store.save(config)
+            self._update(ambilight_zone=config.ambilight_zone)
+            # A running live mode only reads the file when its thread starts.
+            if not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS:
+                self._set_rgb_mode(state.rgb_mode, state.rgb_color, state.rgb_brightness)
+        elif kind == "rgb_off":
+            self.rgb_live.stop()
             self.rgb.turn_off()
             self._update(rgb_off=True, last_rgb_label="Desligado")
         elif kind == "rgb_on":
             self._set_rgb_mode(state.rgb_mode or "static", state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_restore":
+            self.rgb_live.stop()
             if not self.rgb.restore_default(brightness=state.rgb_brightness):
                 raise OSError("Padrão RGB indisponível")
             self._update(rgb_mode="default", rgb_off=False, last_rgb_label=dict(state.rgb_modes)["default"])
@@ -312,7 +404,9 @@ class DeskCtrlService:
             if type(level) is not int or level not in dict(RGB_BRIGHTNESS_LEVELS).values():
                 raise ValueError(f"Brilho RGB inválido: {level}")
             self._update(rgb_brightness=level)
-            if not state.rgb_off and state.rgb_mode:
+            if not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS:
+                self.rgb_live.set_brightness(level)
+            elif not state.rgb_off and state.rgb_mode:
                 self._set_rgb_mode(state.rgb_mode, state.rgb_color, level)
         elif kind == "rgb_mode":
             self._set_rgb_mode(action.value, state.rgb_color, state.rgb_brightness)
@@ -335,13 +429,25 @@ class DeskCtrlService:
                          rgb_brightness=choice.brightness, rgb_off=choice.off)
 
     def _set_rgb_mode(self, mode, color, brightness):
+        if mode in LIVE_RGB_MODE_KEYS:
+            state = self.state
+            if not state.rgb_available or mode not in dict(state.rgb_modes):
+                raise OSError("Modo RGB indisponível")
+            with self._live_lock:
+                if self._closing.is_set():
+                    return
+                self.rgb_live.start(mode, brightness=brightness, on_error=self._live_failed)
+                self._update(rgb_mode=mode, rgb_off=False, last_rgb_label=dict(LIVE_RGB_MODES)[mode])
+            return
         label = dict(self.state.rgb_modes).get(mode)
         if label is None:
             raise ValueError(f"Modo RGB inválido: {mode}")
         if mode in self.state.rgb_color_modes:
-            if len(color) != 3 or not all(type(c) is int and 0 <= c <= 255 for c in color):
+            if not (isinstance(color, tuple) and len(color) == 3
+                    and all(type(c) is int and 0 <= c <= 255 for c in color)):
                 raise ValueError(f"Cor RGB inválida: {color}")
             label = next((name for name, rgb in RGB_PRESETS if rgb == color), "Cor própria")
+        self.rgb_live.stop()
         applied = self.rgb.set_mode(mode, color, brightness)
         if mode == "default" and not applied:
             raise OSError("Padrão RGB indisponível")
@@ -357,11 +463,35 @@ def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> None:
         pass
 
 
+def _parse_channel_counts(parser, text, example):
+    counts = {}
+    for pair in text.split(","):
+        if not re.fullmatch(r"[1-4]:[1-9][0-9]{0,2}", pair):
+            parser.error(f"Informe canal:LEDs separados por vírgula, ex. {example}")
+        ch, count = map(int, pair.split(":"))
+        if ch in counts:
+            parser.error(f"Canal repetido: {ch}")
+        counts[ch] = count
+    return counts
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=f"{APP_NAME} — bandeja do Windows")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--list-monitors", action="store_true", help="listar monitores e brilho DDC/CI")
     group.add_argument("--probe-rgb", action="store_true", help="ler registradores MS-ARGB")
+    group.add_argument("--probe-rgb-channels", action="store_true", help="acender cada canal por 2 s")
+    group.add_argument("--set-rgb-leds", metavar="1:64,2:128",
+                       help="salvar quantidade de LEDs por canal nos modos vivos")
+    group.add_argument("--set-rgb-channels", metavar="1,2", help="salvar canais ativos dos modos vivos")
+    group.add_argument("--set-rgb-strip", metavar="1:26", help="salvar LEDs físicos ativos por canal")
+    group.add_argument("--set-rgb-reverse", choices=("on", "off"),
+                       help="inverter sentido da fita LED nos modos vivos")
+    group.add_argument("--set-ambilight-reverse", choices=("on", "off"),
+                       help="inverter sentido da fita no Ambilight")
+    group.add_argument("--set-telemetry-reverse", choices=("on", "off"),
+                       help="inverter sentido da fita no modo Corrida")
+    group.add_argument("--set-telemetry-port", metavar="5300", help="salvar porta UDP do modo Corrida")
     group.add_argument("--probe-batteries", action="store_true", help="consultar baterias dos periféricos")
     args = parser.parse_args(argv)
     try:
@@ -372,6 +502,62 @@ def main(argv=None):
                 print(f"{m.device_name} {m.friendly_name}{primary}: {m.brightness}%")
             if not monitors:
                 print("Nenhum monitor DDC/CI detectado")
+        elif args.probe_rgb_channels:
+            probe_channels(RgbController(), on_channel=lambda n: print(f"Canal {n} ativo", flush=True))
+            print("Salve os canais que acenderam com --set-rgb-channels 1,2 (exemplo)")
+        elif args.set_rgb_channels is not None:
+            try:
+                channels = [int(n) for n in args.set_rgb_channels.split(",")]
+                selected_channels(channels)
+            except ValueError:
+                parser.error("Informe canais de 1 a 4 separados por vírgula")
+            store = RgbConfigStore()
+            config = replace(store.load(), active_channels=channels)
+            store.save(config)
+            print("Canais salvos:", ",".join(map(str, config.active_channels)))
+        elif args.set_rgb_leds is not None:
+            counts = _parse_channel_counts(parser, args.set_rgb_leds, "1:64,2:128")
+            store = RgbConfigStore()
+            try:
+                config = replace(store.load(), channel_led_counts=counts)
+            except ValueError as error:
+                parser.error(str(error))
+            store.save(config)
+            print("LEDs salvos:", ",".join(f"{ch}:{n}" for ch, n in config.channel_led_counts.items()))
+        elif args.set_rgb_strip is not None:
+            counts = _parse_channel_counts(parser, args.set_rgb_strip, "1:26")
+            store = RgbConfigStore()
+            try:
+                config = replace(store.load(), channel_physical_leds=counts)
+            except ValueError as error:
+                parser.error(str(error))
+            store.save(config)
+            print("LEDs físicos salvos:", ",".join(f"{ch}:{n}" for ch, n in config.channel_physical_leds.items()))
+        elif args.set_rgb_reverse is not None:
+            store = RgbConfigStore()
+            reverse = args.set_rgb_reverse == "on"
+            store.save(replace(store.load(), ambilight_reverse=reverse, telemetry_reverse=reverse))
+            print("Fita invertida:", "sim" if reverse else "não")
+        elif args.set_ambilight_reverse is not None:
+            store = RgbConfigStore()
+            reverse = args.set_ambilight_reverse == "on"
+            store.save(replace(store.load(), ambilight_reverse=reverse))
+            print("Fita invertida no Ambilight:", "sim" if reverse else "não")
+        elif args.set_telemetry_reverse is not None:
+            store = RgbConfigStore()
+            reverse = args.set_telemetry_reverse == "on"
+            store.save(replace(store.load(), telemetry_reverse=reverse))
+            print("Fita invertida no modo Corrida:", "sim" if reverse else "não")
+        elif args.set_telemetry_port is not None:
+            if not re.fullmatch(r"[0-9]{4,5}", args.set_telemetry_port):
+                parser.error("Informe a porta UDP entre 1024 e 65535")
+            store = RgbConfigStore()
+            try:
+                config = replace(store.load(), telemetry_port=int(args.set_telemetry_port))
+            except ValueError as error:
+                parser.error(str(error))
+            store.save(config)
+            print("Porta UDP salva:", config.telemetry_port)
         elif args.probe_rgb:
             print(json.dumps(RgbController().probe(), indent=2))
         elif args.probe_batteries:
