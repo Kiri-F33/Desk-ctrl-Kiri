@@ -27,11 +27,10 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QTranslator,
-    QUrl,
     Signal,
     Slot,
 )
-from PySide6.QtGui import QAction, QCursor, QDesktopServices
+from PySide6.QtGui import QAction, QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QKeySequenceEdit
 
@@ -68,7 +67,7 @@ from desk_ctrl.display_settings import (
 )
 from desk_ctrl.glass import panel_glass
 from desk_ctrl.hub_settings import HubSettingsOpener
-from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME, RELEASES_URL
+from desk_ctrl.identity import APP_NAME, APP_USER_MODEL_ID, INSTANCE_SERVER_NAME
 from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.overlay import LevelOverlay
 from desk_ctrl.single_instance import SingleInstance
@@ -88,6 +87,7 @@ from desk_ctrl.ui_qt import (
     notify_existing_instance,
 )
 from desk_ctrl.update_check import UpdateCheck
+from desk_ctrl.updater import Updater
 from desk_ctrl.win_events import SystemWindow, TrayWheel, cursor_over
 
 log = logging.getLogger(__name__)
@@ -144,6 +144,7 @@ class UnifiedApp(QObject):
         super().__init__()
         self.windows = windows  # None: o app nunca abre o AltSnap (testes)
         self.updates = updates  # None: o app nunca consulta a internet (testes)
+        self.updater = Updater(lambda: self.updates)
         self.app = app
         self.service = service
         self._config_provider = config_provider
@@ -219,7 +220,7 @@ class UnifiedApp(QObject):
             detect=lambda device: service.submit(MenuAction("detect_capabilities", None, device)),
             devices=self._known_devices,
             reload=config_reload,
-            latest_version=self._known_update,
+            updater=self.updater,
             load_lights=lambda: service.rgb_live.config_store.load(),
             apply_lights=self._apply_lights,
         )
@@ -308,11 +309,10 @@ class UnifiedApp(QObject):
         self.pause_action.setCheckable(True)
         self.pause_action.toggled.connect(self.automation.set_schedule_paused)
         self.pause_action.toggled.connect(self.automation.set_idle_paused)
-        self.update_action = QAction("Baixar a versão nova", menu)
+        self.update_action = QAction(menu)
         self.update_action.setVisible(False)
-        self.update_action.triggered.connect(
-            lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL))
-        )
+        self.update_action.triggered.connect(self.updater.act)
+        self.updater.changed.connect(self._sync_update_action)
         menu.insertActions(
             quit_action, [self.update_action, self.screens_off_action, self.pause_action]
         )
@@ -353,15 +353,20 @@ class UnifiedApp(QObject):
     @Slot()
     def _show_update(self, notify: bool = True) -> None:
         version = self._known_update()
-        self.update_action.setVisible(version is not None)
+        self._sync_update_action()
         if version is None:
             return
-        self.update_action.setText(f"Baixar a versão {version}")
         if notify and self.updates is not None and self.updates.should_notify():
             self.controller.show_message(
                 f"{APP_NAME} {version} disponível",
-                "Clique com o botão direito no widget e escolha Baixar a versão nova.",
+                f"Clique com o botão direito no widget e escolha {self.updater.button()}.",
             )
+
+    @Slot()
+    def _sync_update_action(self) -> None:
+        self.update_action.setVisible(self._known_update() is not None)
+        self.update_action.setText(self.updater.button())
+        self.update_action.setEnabled(not self.updater.busy)
 
     # -- tema --
 

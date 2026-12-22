@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtWidgets import QApplication, QPushButton
 from test_unificado import Harness, wait_for
 
+from desk_ctrl import app_setup
 from desk_ctrl.config import Config, from_dict
 from desk_ctrl.display_settings import DisplaySettings
 from desk_ctrl.hub_settings import HubSettingsWindow
 from desk_ctrl.update_check import STATE_NAME, UpdateCheck
+from desk_ctrl.updater import Updater
 
 
 @pytest.fixture(scope="module")
@@ -19,7 +22,9 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def _window(config: Config | None = None, latest: str | None = None) -> HubSettingsWindow:
+def _window(
+    config: Config | None = None, latest: str | None = None, installed: bool = False
+) -> HubSettingsWindow:
     return HubSettingsWindow(
         config or Config(),
         DisplaySettings(),
@@ -27,7 +32,9 @@ def _window(config: Config | None = None, latest: str | None = None) -> HubSetti
         save=lambda *_: None,
         save_display=lambda *_: None,
         apply_autostart=lambda *_: None,
-        latest_version=lambda: latest,
+        updater=Updater(
+            lambda: SimpleNamespace(available=lambda: latest), installed=lambda: installed
+        ),
     )
 
 
@@ -37,16 +44,26 @@ def test_a_consulta_vem_ligada_e_aceita_so_sim_ou_nao():
     assert from_dict({"check_updates": "não"}).check_updates is True
 
 
-def test_configuracoes_sem_versao_nova_so_levam_a_pagina(qapp):
+def test_configuracoes_sem_versao_nova_deixam_procurar(qapp):
     window = _window()
-    assert window.about_card.hint.text() == "Veja se há uma versão nova na página."
-    assert window.about_card.findChild(QPushButton).text() == "Abrir no GitHub"
+    assert window.about_card.hint.text() == "Veja se já saiu uma versão nova."
+    assert window.about_card.findChild(QPushButton).text() == "Procurar atualização"
+
+
+def test_desinstalar_pelas_configuracoes(qapp, monkeypatch):
+    assert not _window().uninstall_button.isEnabled()  # rodando pelo código
+    abertos = []
+    monkeypatch.setattr(app_setup, "uninstaller", lambda: "unins000.exe")
+    monkeypatch.setattr(app_setup, "uninstall", lambda: abertos.append(1))
+    _window().uninstall_button.click()
+    assert abertos == [1]
 
 
 def test_configuracoes_mostram_a_versao_nova(qapp):
     window = _window(latest="0.2.0")
-    assert window.about_card.hint.text() == "A versão 0.2.0 está disponível."
-    assert window.about_card.findChild(QPushButton).text() == "Baixar a 0.2.0"
+    assert window.about_card.hint.text().startswith("A versão 0.2.0 está disponível.")
+    assert window.update_button.text() == "Baixar a 0.2.0"
+    assert _window(latest="0.2.0", installed=True).update_button.text() == "Atualizar para a 0.2.0"
 
 
 def test_o_interruptor_grava_a_escolha(qapp):
@@ -90,7 +107,7 @@ def test_versao_nova_aparece_no_menu_e_avisa_uma_vez(app, tmp_path):
     app.host.updates = _Updates(tmp_path, ["0.2.0"])
     app.host._check_update()
     assert wait_for(lambda: app.host.update_action.isVisible())
-    assert app.host.update_action.text() == "Baixar a versão 0.2.0"
+    assert app.host.update_action.text() == "Baixar a 0.2.0"
     assert [title for title, _ in app.avisos] == ["Desk-ctrl 0.2.0 disponível"]
     app.host._show_update()
     assert len(app.avisos) == 1

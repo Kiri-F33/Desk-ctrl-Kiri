@@ -64,12 +64,15 @@ Source: "..\licenses\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\{#Nome}"; Filename: "{app}\{#Nome}.exe"; AppUserModelID: "{#Nome}.Tray"; Comment: "Brilho, baterias e luzes"
 Name: "{userdesktop}\{#Nome}"; Filename: "{app}\{#Nome}.exe"; AppUserModelID: "{#Nome}.Tray"; Tasks: desktopicon
+Name: "{userprograms}\{cm:UninstallProgram,{#Nome}}"; Filename: "{uninstallexe}"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#Nome}"; ValueData: """{app}\{#Nome}.exe"""; Tasks: comwindows
 
 [Run]
 Filename: "{app}\{#Nome}.exe"; Description: "{cm:LaunchProgram,{#Nome}}"; Flags: nowait postinstall skipifsilent
+; Atualização pedida dentro do app: sem perguntas, e o app abre de novo no fim.
+Filename: "{app}\{#Nome}.exe"; Flags: nowait skipifnotsilent; Check: PedidaPeloApp
 
 [Code]
 const
@@ -90,6 +93,11 @@ function PrimeiraVez: Boolean;
 begin
   { Na atualização vale o que a pessoa já escolheu nas Configurações. }
   Result := not RegKeyExists(HKCU, ChaveDesinstalar);
+end;
+
+function PedidaPeloApp: Boolean;
+begin
+  Result := ExpandConstant('{param:ATUALIZAR|0}') = '1';
 end;
 
 function InitializeSetup: Boolean;

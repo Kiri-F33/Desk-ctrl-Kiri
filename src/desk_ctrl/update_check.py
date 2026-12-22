@@ -1,8 +1,8 @@
-"""Aviso de versão nova: pergunta ao GitHub, no máximo uma vez por dia, qual é a última versão.
+"""Aviso de versão nova: pergunta ao GitHub, uma vez por dia ou a pedido, qual é a última.
 
 A consulta segue o redirecionamento de `<Releases>/latest` e lê a versão no endereço final
-(`.../releases/tag/v0.1.6`); nada é baixado nem instalado. O resultado fica em `atualizacao.json`,
-para o aviso aparecer já na abertura seguinte, sem nova consulta.
+(`.../releases/tag/v0.1.6`); quem baixa e instala, só num clique, é o `app_setup.py`.
+O resultado fica em `atualizacao.json`, para o aviso aparecer já na abertura seguinte.
 
 Nada aqui levanta: sem internet, o app só fica sem saber.
 """
@@ -96,6 +96,7 @@ class UpdateCheck:
         self._path = path or app_dir() / STATE_NAME
         self._fetch, self._clock, self._current = fetch, clock, current
         self._lock = threading.Lock()
+        self.failed = False  # a última consulta não teve resposta
         self._checking = False  # uma consulta por vez, mesmo com dois pedidos ao mesmo tempo
         self._state = self._load()
 
@@ -132,15 +133,16 @@ class UpdateCheck:
         # Relógio do PC atrasado depois da consulta: não espera para sempre.
         return not 0 <= self._clock() - checked < CHECK_EVERY_S
 
-    def check(self) -> str | None:
-        """Consulta se já passou um dia da última vez. Devolve a versão nova, se houver."""
+    def check(self, force: bool = False) -> str | None:
+        """Consulta se já passou um dia (ou com `force`). Devolve a versão nova, se houver."""
         with self._lock:
-            start = not self._checking and self._due()
+            start = not self._checking and (force or self._due())
             self._checking = self._checking or start
         if start:
             try:
                 latest = self._fetch()
                 with self._lock:
+                    self.failed = latest is None
                     self._state["checked_at"] = self._clock()  # falhou: de novo só amanhã
                     if latest is not None:
                         self._state["latest"] = latest
