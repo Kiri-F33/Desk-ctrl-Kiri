@@ -18,7 +18,8 @@ from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
 from . import ajazz_light, openrgb
 from .rgb_aura import AuraController, AuraStream, AutoRgb
 from .rgb_live import (
-    AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, RgbConfigStore, RgbLiveConfig, RgbLiveEngine,
+    AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, LiveChoiceStore, RgbConfigStore,
+    RgbLiveConfig, RgbLiveEngine,
 )
 from .rgb_ms_argb import (
     RGB_BRIGHTNESS_LEVELS, RGB_MODES, RGB_PRESETS, RgbController, probe_channels, selected_channels,
@@ -66,6 +67,10 @@ class DeskCtrlService:
                                finding_monitors=True, finding_batteries=True)
         config = self.rgb_live.config_store.load()
         self._live_devices = config.use_openrgb, config.use_ajazz
+        # O modo vivo da última vez volta uma vez só, assim que este PC puder oferecê-lo.
+        self._live_choice = LiveChoiceStore(
+            self.rgb_live.config_store.path.with_name("rgb_vivo.json"))
+        self._live_to_resume = self._live_choice.load()
         zone = config.ambilight_zone
         self._keyboard_seen = False
         if isinstance(zone, str) and zone in AMBILIGHT_ZONE_KEYS:
@@ -388,6 +393,31 @@ class DeskCtrlService:
         sensors = {"temp_gpu": gpu, "temp_cpu": cpu}  # sem sensor, o modo nem aparece
         live = tuple(m for m in LIVE_RGB_MODES if sensors.get(m[0], True))
         self._update(gpu_temp_available=gpu, cpu_temp_available=cpu, rgb_modes=base + live)
+        self._resume_live()
+
+    def _resume_live(self):
+        """Religa o modo vivo que estava em uso quando o app fechou."""
+        if self._live_to_resume is None:
+            return
+        mode, brightness = self._live_to_resume
+        if mode not in dict(self.state.rgb_modes):
+            return  # o teclado, o sensor ou o OpenRGB ainda pode aparecer
+        self._live_to_resume = None
+        self._update(rgb_brightness=brightness)
+        try:
+            self._set_rgb_mode(mode, self.state.rgb_color, brightness)
+        except OSError as error:
+            self._live_failed(error)
+
+    def _remember_live(self, mode=None, brightness=0):
+        """Guarda o modo vivo em uso, ou esquece quando a escolha passa a ser outra."""
+        try:
+            if mode is None:
+                self._live_choice.clear()
+            else:
+                self._live_choice.save(mode, brightness)
+        except OSError as error:  # as luzes já mudaram; só a próxima abertura perde a escolha
+            log.warning("Não foi possível guardar o modo das luzes: %s", error)
 
     def _live_failed(self, error):
         log.warning("Modo vivo de RGB parou: %s", error)
@@ -429,6 +459,8 @@ class DeskCtrlService:
             self._detect_live()
             return
         state = self.state
+        if kind in ("rgb_off", "rgb_on", "rgb_restore", "rgb_brightness", "rgb_mode", "rgb_color"):
+            self._live_to_resume = None  # quem mexeu nas luzes agora vale mais que a última vez
         if kind == "rgb_ambilight_zone":
             zone = action.value
             if not isinstance(zone, str) or zone not in AMBILIGHT_ZONE_KEYS:
@@ -462,6 +494,7 @@ class DeskCtrlService:
             self._stop_live()
             self.rgb.turn_off()
             self._update(rgb_off=True, last_rgb_label="Desligado")
+            self._remember_live()
         elif kind == "rgb_on":
             self._set_rgb_mode(state.rgb_mode or "static", state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_restore":
@@ -469,6 +502,7 @@ class DeskCtrlService:
             if not self.rgb.restore_default(brightness=state.rgb_brightness):
                 raise OSError("Padrão RGB indisponível")
             self._update(rgb_mode="default", rgb_off=False, last_rgb_label=dict(state.rgb_modes)["default"])
+            self._remember_live()
         elif kind == "rgb_brightness":
             level = action.value
             if type(level) is not int or level not in dict(RGB_BRIGHTNESS_LEVELS).values():
@@ -476,6 +510,7 @@ class DeskCtrlService:
             self._update(rgb_brightness=level)
             if not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS:
                 self.rgb_live.set_brightness(level)
+                self._remember_live(state.rgb_mode, level)
             elif not state.rgb_off and state.rgb_mode:
                 self._set_rgb_mode(state.rgb_mode, state.rgb_color, level)
         elif kind == "rgb_mode":
@@ -508,6 +543,7 @@ class DeskCtrlService:
                     return
                 self.rgb_live.start(mode, brightness=brightness, on_error=self._live_failed)
                 self._update(rgb_mode=mode, rgb_off=False, last_rgb_label=dict(LIVE_RGB_MODES)[mode])
+            self._remember_live(mode, brightness)
             return
         label = dict(self.state.rgb_modes).get(mode)
         if label is None:
@@ -522,6 +558,7 @@ class DeskCtrlService:
         if mode == "default" and not applied:
             raise OSError("Padrão RGB indisponível")
         self._update(rgb_mode=mode, rgb_color=color, rgb_off=False, last_rgb_label=label)
+        self._remember_live()
 
 
 def set_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> None:
