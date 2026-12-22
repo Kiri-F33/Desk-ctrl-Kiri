@@ -483,7 +483,7 @@ def test_ids_sao_estaveis_entre_execucoes_e_nao_dependem_do_nome(make_app):
 
 MENU = [
     "Configurações",
-    "Baixar a versão nova",  # escondido enquanto esta é a última
+    "Procurar atualização",  # escondido enquanto esta é a última
     "Desligar as telas",
     "Pausar brilho automático",  # escondido enquanto não há horário nem inatividade ligados
     "",

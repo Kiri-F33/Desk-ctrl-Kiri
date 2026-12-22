@@ -252,6 +252,118 @@ def test_motor_que_nao_para_a_tempo_nao_trava_o_fechamento(partes) -> None:
     service.stop()  # não levanta
 
 
+def reabrir(tmp_path, luzes=None, **sensores):
+    """O app aberto de novo, com os mesmos arquivos da vez anterior."""
+    luzes, motor = luzes or Luzes(), Motor(tmp_path, **sensores)
+    service = DeskCtrlService(
+        SimpleNamespace(), luzes, SimpleNamespace(stop=lambda: None), rgb_live=motor
+    )
+    service._execute(MenuAction("capture_rgb_snapshot"))
+    return service, luzes, motor
+
+
+def test_o_modo_vivo_volta_sozinho_ao_abrir_o_app(partes, tmp_path) -> None:
+    antes, _, _ = partes
+    antes._execute(MenuAction("rgb_mode", "ambilight"))
+    antes._execute(MenuAction("rgb_brightness", 0x02))
+    antes.stop()  # fechar o app não é desligar o modo
+    service, luzes, motor = reabrir(tmp_path)
+    assert motor.ligados() == [("ligar", "ambilight", 0x02)] and luzes.feito == []
+    state = service.state
+    assert (state.rgb_mode, state.rgb_off, state.rgb_brightness) == ("ambilight", False, 0x02)
+    motor.feito.clear()
+    service._execute(MenuAction("rgb_check", "sensors"))
+    assert motor.ligados() == []  # só uma vez por abertura
+
+
+@pytest.mark.parametrize(
+    "acao",
+    [
+        MenuAction("rgb_off"),
+        MenuAction("rgb_restore"),
+        MenuAction("rgb_mode", "static"),
+        MenuAction("rgb_color", (1, 2, 3)),
+    ],
+    ids=lambda acao: acao.kind,
+)
+def test_quem_saiu_do_modo_vivo_nao_o_ve_voltar(partes, tmp_path, acao) -> None:
+    antes, _, _ = partes
+    antes._execute(MenuAction("rgb_mode", "music"))
+    antes._execute(acao)
+    _, luzes, motor = reabrir(tmp_path)
+    assert motor.ligados() == [] and luzes.feito == []
+
+
+def test_o_modo_vivo_espera_o_que_falta_aparecer(partes, tmp_path) -> None:
+    antes, _, _ = partes
+    antes._execute(MenuAction("rgb_mode", "temp_gpu"))
+    service, _, motor = reabrir(tmp_path, gpu=False)
+    assert motor.ligados() == []
+    motor.sensors = True, False  # o sensor apareceu depois
+    service._execute(MenuAction("rgb_check", "sensors"))
+    assert motor.ligados() == [("ligar", "temp_gpu", 0)]
+
+
+def test_mexer_nas_luzes_antes_cancela_a_volta_do_modo_vivo(partes, tmp_path) -> None:
+    antes, _, _ = partes
+    antes._execute(MenuAction("rgb_mode", "temp_gpu"))
+    service, _, motor = reabrir(tmp_path, gpu=False)
+    service._execute(MenuAction("rgb_mode", "static"))
+    motor.sensors = True, False
+    service._execute(MenuAction("rgb_check", "sensors"))
+    assert motor.ligados() == [] and service.state.rgb_mode == "static"
+
+
+def test_falha_do_motor_nao_esquece_o_modo_vivo(partes, tmp_path) -> None:
+    antes, _, antigo = partes
+    antes._execute(MenuAction("rgb_mode", "ambilight"))
+    antigo.on_error(OSError("Captura de tela indisponível"))
+    _, _, motor = reabrir(tmp_path)
+    assert motor.ligados() == [("ligar", "ambilight", 0)]
+
+
+def test_falha_ao_voltar_vira_aviso_e_as_luzes_continuam_disponiveis(
+    partes, tmp_path, monkeypatch
+) -> None:
+    partes[0]._execute(MenuAction("rgb_mode", "ambilight"))
+
+    def ocupado(self, *args, **kwargs):
+        raise OSError("USB ocupado")
+
+    monkeypatch.setattr(Motor, "start", ocupado)
+    service, _, _ = reabrir(tmp_path)
+    assert service.state.rgb_available and service.state.status_message == "USB ocupado"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "",
+        "[]",
+        '{"mode": "static", "brightness": 0}',
+        '{"mode": ["ambilight"], "brightness": 0}',
+        '{"mode": "ambilight", "brightness": 99}',
+        '{"mode": "ambilight", "brightness": true}',
+    ],
+)
+def test_escolha_gravada_estragada_e_ignorada(tmp_path, texto) -> None:
+    (tmp_path / "rgb_vivo.json").write_text(texto, encoding="utf-8")
+    service, _, motor = reabrir(tmp_path)
+    assert motor.ligados() == [] and service.state.rgb_available
+
+
+def test_disco_cheio_nao_impede_o_modo_vivo(partes, caplog) -> None:
+    service, _, motor = partes
+
+    def cheio(*args):
+        raise OSError("disco cheio")
+
+    service._live_choice.save = cheio
+    service._execute(MenuAction("rgb_mode", "ambilight"))
+    assert motor.ligados() == [("ligar", "ambilight", 0)]
+    assert service.state.rgb_mode == "ambilight" and "disco cheio" in caplog.text
+
+
 @pytest.fixture
 def arquivo(tmp_path, monkeypatch):
     path = tmp_path / "rgb_config.json"

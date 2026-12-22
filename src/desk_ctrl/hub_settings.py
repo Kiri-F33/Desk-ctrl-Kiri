@@ -11,7 +11,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, replace
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desk_ctrl import altsnap, altsnap_options, aura_service, autostart, motion
+from desk_ctrl import altsnap, altsnap_options, app_setup, aura_service, autostart, motion
 from desk_ctrl.altsnap_options import (
     COLOR,
     KEYS,
@@ -74,7 +74,7 @@ from desk_ctrl.display_settings import (
     settings_from_dict,
 )
 from desk_ctrl.error_log import LOG_NAME
-from desk_ctrl.identity import APP_NAME, APP_VERSION, RELEASES_URL
+from desk_ctrl.identity import APP_NAME, APP_VERSION
 from desk_ctrl.look import DARK as LOOK
 from desk_ctrl.monitor import DeviceStatus
 from desk_ctrl.monitors_ddcci import MonitorInfo
@@ -109,6 +109,7 @@ from desk_ctrl.settings_rows import (
 )
 from desk_ctrl.title_bar import paint_title_bar
 from desk_ctrl.translucenttb import settings_paths
+from desk_ctrl.updater import Updater
 from desk_ctrl.visual import VISUAL_LABELS
 
 THEME_CHOICES = (
@@ -175,12 +176,12 @@ class HubSettingsWindow(QWidget):
         save: Callable[[Config], None] = save_config,
         save_display: Callable[[DisplaySettings], None] = save_display_settings,
         reload: Callable[[], Config | None] | None = None,
-        latest_version: Callable[[], str | None] = lambda: None,
+        updater: Updater | None = None,
         load_lights: Callable[[], RgbLiveConfig] = lambda: RgbConfigStore().load(),
         apply_lights: Callable[[RgbLiveConfig], None] = lambda c: RgbConfigStore().save(c),
     ) -> None:
         super().__init__()
-        self._latest_version = latest_version
+        self._updater = updater or Updater()
         self._load_lights, self._apply_lights = load_lights, apply_lights
         self._altsnap_problem = ""  # por que o AltSnap não pôde ser preparado
         self._save_problem = ""  # por que o config.json ou as opções de monitor não gravaram
@@ -368,24 +369,45 @@ class HubSettingsWindow(QWidget):
         )
         card.setVisible(bool(settings_paths()))  # sem o TranslucentTB, não faria diferença
         page.section("Sobre")
-        newer = self._latest_version()
-        button = QPushButton(f"Baixar a {newer}" if newer else "Abrir no GitHub")
-        button.setMinimumHeight(CONTROL_HEIGHT)
-        button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(RELEASES_URL)))
+        self.update_button = QPushButton()
+        self.update_button.setMinimumSize(170, CONTROL_HEIGHT)
+        self.update_button.clicked.connect(self._updater.act)
         self.about_card = page.card(
-            f"{APP_NAME} {APP_VERSION}",
-            f"A versão {newer} está disponível."
-            if newer
-            else "Veja se há uma versão nova na página.",
-            button,
+            f"{APP_NAME} {APP_VERSION}", self._updater.hint(), self.update_button
         )
+        self._updater.changed.connect(self._show_update)
+        self._show_update()
         self.check_updates = Switch(self._config.check_updates)
         page.card(
             "Avisar quando sair uma versão nova",
             "Consulta o GitHub uma vez por dia. Nada é baixado sozinho.",
             self.check_updates,
         )
+        self.uninstall_button = QPushButton("Desinstalar")
+        self.uninstall_button.setMinimumSize(110, CONTROL_HEIGHT)
+        self.uninstall_button.clicked.connect(self._uninstall)
+        installed = app_setup.uninstaller() is not None
+        self.uninstall_button.setEnabled(installed)
+        self.uninstall_card = page.card(
+            f"Desinstalar o {APP_NAME}",
+            "Pede confirmação e pergunta se você quer guardar suas configurações."
+            if installed
+            else "Esta cópia roda direto da pasta: não há instalação para remover.",
+            self.uninstall_button,
+        )
         return page
+
+    @Slot()
+    def _show_update(self) -> None:
+        self.about_card.hint.setText(self._updater.hint())
+        self.update_button.setText(self._updater.button())
+        self.update_button.setEnabled(not self._updater.busy)
+
+    def _uninstall(self) -> None:
+        try:
+            app_setup.uninstall()
+        except OSError as error:
+            self.uninstall_card.hint.setText(f"Não abriu: {error}")
 
     def _motion_page(self) -> Page:
         page = Page("Animações")

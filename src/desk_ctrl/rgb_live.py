@@ -17,7 +17,7 @@ import time
 from uuid import UUID, uuid4
 
 from .rgb_ms_argb import (
-    DEFAULT_CHANNELS, prepare_live_stream, selected_channels,
+    DEFAULT_CHANNELS, RGB_BRIGHTNESS_LEVELS, prepare_live_stream, selected_channels,
     validate_channel_led_counts, validate_live_brightness, write_live_channel_frames, write_live_frame,
 )
 from .rgb_telemetry import UdpTelemetryProvider, render_telemetry_frames
@@ -125,13 +125,42 @@ class RgbConfigStore:
                 "ambilight_reverse": config.ambilight_reverse,
                 "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port,
                 "use_openrgb": config.use_openrgb, "use_ajazz": config.use_ajazz}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(f".{uuid4().hex}.tmp")
+        _write_json(self.path, data)
+
+
+class LiveChoiceStore:
+    """O modo vivo em uso, para voltar sozinho na próxima abertura; sem arquivo, nada volta."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def load(self):
+        """`(modo, brilho)` ou None."""
         try:
-            temp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(temp, self.path)
-        finally:
-            temp.unlink(missing_ok=True)
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            mode, brightness = data["mode"], data["brightness"]
+        except (ValueError, TypeError, KeyError, OSError):
+            return None
+        valid = (isinstance(mode, str) and mode in LIVE_RGB_MODE_KEYS
+                 and type(brightness) is int
+                 and brightness in dict(RGB_BRIGHTNESS_LEVELS).values())
+        return (mode, brightness) if valid else None
+
+    def save(self, mode, brightness):
+        _write_json(self.path, {"mode": mode, "brightness": brightness})
+
+    def clear(self):
+        self.path.unlink(missing_ok=True)
+
+
+def _write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        temp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def blend_rgb(current, target, alpha):

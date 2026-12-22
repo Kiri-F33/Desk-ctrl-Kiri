@@ -15,7 +15,7 @@ O instalador já traz tudo o que o programa usa: não é preciso ter Python nem 
 
 O instalador ainda não tem assinatura digital. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**.
 
-Para remover, use **Configurações do Windows → Aplicativos → Aplicativos instalados**. Suas configurações só são apagadas se você confirmar.
+Para remover, há três caminhos: **Desinstalar Desk-ctrl** no menu Iniciar, **Configurações do Windows → Aplicativos → Aplicativos instalados** ou, no próprio app, **Configurações → Geral → Desinstalar**. Suas configurações só são apagadas se você confirmar.
 
 ## Como usar
 
@@ -39,7 +39,7 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 
 **Gabinete**
 - Cor, efeito e brilho das luzes.
-- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max ligado pelo cabo e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. Com o modo desligado, nada fica rodando.
+- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max ligado pelo cabo e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. O modo em uso volta sozinho quando o app abre. Com o modo desligado, nada fica rodando.
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
@@ -50,7 +50,7 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 - Mova e redimensione qualquer janela segurando Alt e arrastando, sem mirar na borda, e encaixe nas bordas da tela. Quem faz isso é o [AltSnap](https://github.com/RamonUnch/AltSnap), que já vem com o Desk-ctrl: ligue em **Configurações → Janelas** e escolha a tecla e o que cada botão do mouse faz.
 
 **Versão nova**
-- O app consulta o GitHub uma vez por dia e avisa quando sai uma versão nova; nada é baixado sozinho. Para desligar: **Configurações → Geral → Avisar quando sair uma versão nova**.
+- O app consulta o GitHub uma vez por dia e avisa quando sai uma versão nova; nada é baixado sozinho. Para atualizar, clique em **Atualizar** no menu do widget ou em **Configurações → Geral**: ele baixa o instalador, confere com o publicado, atualiza e abre de novo. O Windows pode pedir a mesma confirmação da primeira instalação. Para desligar: **Configurações → Geral → Avisar quando sair uma versão nova**.
 
 ![Configurações](assets/preview-settings.png)
 
