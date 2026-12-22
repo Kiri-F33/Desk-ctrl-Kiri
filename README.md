@@ -39,7 +39,7 @@ Para remover, use **Configurações do Windows → Aplicativos → Aplicativos i
 
 **Gabinete**
 - Cor, efeito e brilho das luzes.
-- Modos vivos (em teste), no controlador Maxsun MS-ARGB e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. Com o modo desligado, nada fica rodando.
+- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max ligado pelo cabo e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. Com o modo desligado, nada fica rodando.
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
@@ -72,8 +72,9 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 | Aula F75 | Receptor 2,4 GHz `3554:FA09` |
 | Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F`. O teclado não avisa que está carregando: o app deduz pela subida da bateria, em alguns minutos. |
 | Luzes Maxsun MS-ARGB | USB `0CF2:7750`. Os modos vivos vieram do projeto original e ainda não foram testados neste fork. |
+| Luzes do Ajazz AK820 Max (em teste) | Só pelo cabo, USB `0C45:8009`, nos modos vivos. Não precisa do OpenRGB nem do programa da Ajazz. |
 | Luzes de outras marcas (em teste) | Pelo [OpenRGB](https://openrgb.org), nos aparelhos em que ele oferece o modo *Direct*. Veja [Teclado, mouse e outros aparelhos](#teclado-mouse-e-outros-aparelhos). Testado com o OpenRGB 1.1 e a luz de uma placa TUF GAMING B650M-E WIFI; ainda não com teclado, mouse ou fita. |
-| Luzes ASUS AURA (em teste) | USB `0B05:19AF`, testado numa TUF GAMING B650M-E WIFI |
+| Luzes ASUS AURA (em teste) | USB `0B05:19AF`, testado numa TUF GAMING B650M-E WIFI. Nos modos vivos, a luz da placa e as saídas ARGB ficam todas da cor geral da tela. |
 
 ### Modos vivos das luzes
 
@@ -83,7 +84,9 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 
 ### Teclado, mouse e outros aparelhos
 
-O Desk-ctrl não conhece o protocolo de cada marca: ele fala com o OpenRGB, que já conhece centenas de aparelhos.
+**Ajazz AK820 Max:** ligue o teclado pelo cabo USB; em alguns segundos os modos vivos aparecem no botão de modo, em **Gabinete**. O app manda as cores direto para ele, umas 20 vezes por segundo, com o mesmo comando do modo de música do programa da Ajazz. Nada é gravado no teclado: ao sair do modo, ele volta sozinho ao efeito de antes em alguns segundos. Pelo receptor não funciona, porque lá só existe o comando que grava as cores na memória. Para não usar: **Configurações → Luzes → Usar o teclado Ajazz AK820 Max**.
+
+**Outras marcas:** o Desk-ctrl não conhece o protocolo de cada uma. Ele fala com o OpenRGB, que já conhece centenas de aparelhos.
 
 1. Instale o [OpenRGB](https://openrgb.org) e abra. Confira se o seu aparelho aparece lá e tem o modo *Direct*.
 2. Na aba **SDK Server**, clique em **Start Server**. O OpenRGB precisa ficar aberto.
@@ -91,7 +94,7 @@ O Desk-ctrl não conhece o protocolo de cada marca: ele fala com o OpenRGB, que 
 
 No Ambilight, cada tecla segue a parte da tela em frente a ela; aparelhos de uma luz só seguem a cor geral. Ao sair do modo, cada aparelho volta a como estava. A conversa é só dentro do próprio PC (`127.0.0.1:6742`). Para não usar: **Configurações → Luzes → Usar os aparelhos do OpenRGB**.
 
-O OpenRGB 1.1 não conhece o Attack Shark X11. O Ajazz AK820 Max pelo receptor aparece nele como "Keychron Gaming Keyboard 1", porque os dois usam o mesmo código USB, mas não funciona: o receptor não aceita os comandos do Keychron.
+O OpenRGB 1.1 não conhece o Attack Shark X11. O Ajazz AK820 Max pelo receptor aparece nele como "Keychron Gaming Keyboard 1", porque os dois usam o mesmo código USB, mas não funciona: o receptor não aceita os comandos do Keychron. Para ele, use o cabo, como explicado acima.
 
 Só entram aparelhos com o modo *Direct*, porque os outros modos podem gravar cada cor na memória do aparelho, que se desgasta.
 

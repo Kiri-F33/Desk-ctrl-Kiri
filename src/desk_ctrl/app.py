@@ -13,9 +13,10 @@ import threading
 from time import monotonic
 
 from .battery_common import BatteryManager
+from .live_outputs import open_outputs
 from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
-from . import openrgb
-from .rgb_aura import AuraController, AutoRgb
+from . import ajazz_light, openrgb
+from .rgb_aura import AuraController, AuraStream, AutoRgb
 from .rgb_live import (
     AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, RgbConfigStore, RgbLiveConfig, RgbLiveEngine,
 )
@@ -55,7 +56,7 @@ class DeskCtrlService:
         self.manager = manager or MonitorManager()
         self.rgb = rgb or AutoRgb()
         # Modos vivos (Ambilight, Música, temperatura, Corrida): o app manda cada quadro.
-        self.rgb_live = (RgbLiveEngine(self.rgb, extra_factory=self._open_openrgb)
+        self.rgb_live = (RgbLiveEngine(self.rgb, extra_factory=self._open_outputs)
                          if rgb_live is None else rgb_live)
         self._live_given = rgb_live is not None  # nos testes, o motor vem de fora
         self._live_lock = threading.Lock()
@@ -64,7 +65,9 @@ class DeskCtrlService:
         self._state = AppState(can_restore_rgb=self.rgb.can_restore_default(),
                                finding_monitors=True, finding_batteries=True)
         config = self.rgb_live.config_store.load()
-        self._use_openrgb, zone = config.use_openrgb, config.ambilight_zone
+        self._live_devices = config.use_openrgb, config.use_ajazz
+        zone = config.ambilight_zone
+        self._keyboard_seen = False
         if isinstance(zone, str) and zone in AMBILIGHT_ZONE_KEYS:
             self._state = replace(self._state, ambilight_zone=zone)
         self._pending_rgb_color = None  # só a última cor pedida chega às luzes
@@ -191,6 +194,7 @@ class DeskCtrlService:
                     if not self._closing.is_set():
                         self.on_state_changed()
                 if action == CHECK_CONNECTIONS:
+                    self._check_keyboard()
                     self.batteries.check_connections()
                 elif silent:
                     self.batteries.poll()
@@ -337,18 +341,36 @@ class DeskCtrlService:
                          rgb_blocked=self._rgb_blocked())
 
     def _live_capable(self):
-        """Os modos vivos saem pelo USB do MS-ARGB, pelos aparelhos do OpenRGB ou pelos dois."""
-        return (self._live_given or isinstance(self._controller(), RgbController)
-                or (self._use_openrgb and openrgb.is_present()))
+        """Os modos vivos saem pelo gabinete (MS-ARGB ou AURA), pelo teclado Ajazz ou pelo OpenRGB."""
+        use_openrgb, use_ajazz = self._live_devices
+        return (self._live_given or isinstance(self._controller(), (RgbController, AuraController))
+                or (use_ajazz and ajazz_light.is_present())
+                or (use_openrgb and openrgb.is_present()))
 
     def _controller(self):
         return getattr(self.rgb, "active", self.rgb)
 
-    def _open_openrgb(self):
-        """O OpenRGB não sabe que efeito a placa ASUS tinha; quem devolve é o próprio app."""
-        aura = self._controller()
-        known = isinstance(aura, AuraController) and aura.store.load() is not None
-        return openrgb.open_stream(aura.resume if known else None)
+    def _open_outputs(self, config):
+        controller = self._controller()
+        case = AuraStream(controller) if isinstance(controller, AuraController) else None
+        others = openrgb.open_stream(skip_board=case is not None) if config.use_openrgb else None
+        # Com outra luz para acompanhar, o modo já conta com o teclado que ainda vai ser ligado.
+        wait = bool(case or others or getattr(controller, "streams_live", False))
+        keyboard = ajazz_light.open_stream(wait) if config.use_ajazz else None
+        return open_outputs(case, keyboard, others)
+
+    def _check_keyboard(self):
+        """Teclado posto ou tirado do cabo: os modos vivos aparecem sem precisar do Atualizar."""
+        if not self._live_devices[1] or not self.state.rgb_available:
+            return
+        present = ajazz_light.is_present()
+        if present == self._keyboard_seen:
+            return
+        self._keyboard_seen = present
+        state = self.state
+        running = not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS
+        if present or not running:  # em uso, o modo espera o teclado voltar
+            self._detect_live()
 
     def _stop_live(self):
         """Para o motor dos modos vivos; o fechamento do app pode pedir o mesmo em outra thread."""
@@ -425,8 +447,9 @@ class DeskCtrlService:
             self._update(ambilight_zone=config.ambilight_zone)
             # A running live mode only reads the file when its thread starts.
             running = not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS
-            if config.use_openrgb != self._use_openrgb:  # muda quem controla e o que é oferecido
-                self._use_openrgb = config.use_openrgb
+            devices = config.use_openrgb, config.use_ajazz
+            if devices != self._live_devices:  # muda quem controla e o que é oferecido
+                self._live_devices = devices
                 self._rgb_action(MenuAction("capture_rgb_snapshot"))
                 if running and not (self.state.rgb_available
                                     and state.rgb_mode in dict(self.state.rgb_modes)):

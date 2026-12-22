@@ -102,12 +102,12 @@ def test_sem_o_ms_argb_os_modos_vivos_nao_aparecem() -> None:
         service._execute(MenuAction("rgb_mode", "ambilight"))
 
 
-def test_com_o_aura_os_modos_vivos_nao_aparecem(tmp_path) -> None:
+def test_com_o_aura_os_modos_vivos_aparecem(tmp_path) -> None:
     aura = AuraController.__new__(AuraController)
     rgb = AutoRgb((Luzes(), aura))
     rgb.active = aura
     service = DeskCtrlService(SimpleNamespace(), rgb, SimpleNamespace())
-    assert not service._live_capable()
+    assert service._live_capable()
 
 
 def test_escolher_um_modo_vivo_liga_o_motor_com_o_brilho_atual(partes) -> None:

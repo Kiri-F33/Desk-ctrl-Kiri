@@ -74,6 +74,7 @@ def _hid_api():
     bind(h.HidP_GetCaps, ct.c_long, ct.c_void_p, ct.POINTER(HIDP_CAPS))
     bind(h.HidD_GetProductString, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
     bind(h.HidD_GetFeature, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
+    bind(h.HidD_SetFeature, ct.c_ubyte, w.HANDLE, ct.c_void_p, w.ULONG)
     bind(h.HidD_FlushQueue, ct.c_ubyte, w.HANDLE)
     return h
 
@@ -213,8 +214,12 @@ class Win32HidDevice:
         return self
 
     def __exit__(self, *exc):
-        close_handle(self.handle)
-        self.handle = None
+        self.close()
+
+    def close(self):
+        if self.handle is not None:
+            close_handle(self.handle)
+            self.handle = None
 
     def flush(self):
         if not _hid_api().HidD_FlushQueue(self.handle):
@@ -225,6 +230,12 @@ class Win32HidDevice:
         if not _hid_api().HidD_GetFeature(self.handle, buffer, length):
             raise format_win32_error("HidD_GetFeature")
         return buffer.raw
+
+    def set_feature(self, report: bytes) -> None:
+        """`report` começa pelo número do relatório."""
+        if not _hid_api().HidD_SetFeature(self.handle, ct.create_string_buffer(report, len(report)),
+                                          len(report)):
+            raise format_win32_error("HidD_SetFeature")
 
     def _transfer(self, operation, buffer, length, timeout_ms, stop_event=None):
         kernel = _kernel()

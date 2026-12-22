@@ -34,6 +34,14 @@ def _sem_openrgb(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _sem_ajazz(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nem com o teclado ligado neste PC."""
+    from desk_ctrl import ajazz_light
+
+    monkeypatch.setattr(ajazz_light, "find", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _sem_animacoes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Os testes cobram o resultado na hora; os de animação ligam de volta."""
     from desk_ctrl import motion

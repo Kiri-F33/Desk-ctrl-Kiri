@@ -30,7 +30,8 @@ class LightsPage(Page):
             "Luzes",
             "Ajustes dos modos vivos: Ambilight, Música, Temperatura e Corrida. Eles são "
             "escolhidos no painel, em Gabinete, e aparecem quando há um aparelho que os aceite: "
-            "o controlador Maxsun MS-ARGB ou os que o OpenRGB controla. Em teste.",
+            "o gabinete (Maxsun MS-ARGB ou ASUS AURA), o teclado Ajazz AK820 Max ou os que o "
+            "OpenRGB controla. Todos acendem juntos. Em teste.",
         )
         self._applied = config
         self._apply, self._show_error = apply, show_error
@@ -48,6 +49,13 @@ class LightsPage(Page):
             "Instale o OpenRGB (openrgb.org), abra e ligue o SDK Server nele. Depois clique em "
             "Atualizar no painel. Ao sair do modo, cada aparelho volta a como estava.",
             self.openrgb,
+        )
+        self.ajazz = Switch(config.use_ajazz)
+        self.card(
+            "Usar o teclado Ajazz AK820 Max",
+            "Só com o cabo USB: pelo receptor ele não aceita cores ao vivo. Não precisa do "
+            "OpenRGB. Ao sair do modo, o teclado volta ao efeito dele em alguns segundos.",
+            self.ajazz,
         )
 
         self.section("Ambilight")
@@ -105,7 +113,8 @@ class LightsPage(Page):
             for part in (control, *control.findChildren(QLineEdit)):
                 part.setProperty(LIVE, True)  # não vai para o config.json
         for switch in (
-            self.openrgb, self.ambilight_reverse, self.telemetry_reverse, *self.channels.values()
+            self.openrgb, self.ajazz, self.ambilight_reverse, self.telemetry_reverse,
+            *self.channels.values(),
         ):  # fmt: skip
             switch.toggled.connect(self._touch)
         for number, switch in self.channels.items():  # canal desligado: nada a contar
@@ -118,8 +127,8 @@ class LightsPage(Page):
 
     def _controls(self) -> tuple[QWidget, ...]:
         return (
-            self.openrgb, self.zone, self.ambilight_reverse, self.port, self.telemetry_reverse,
-            self.strip,
+            self.openrgb, self.ajazz, self.zone, self.ambilight_reverse, self.port,
+            self.telemetry_reverse, self.strip,
             *self.channels.values(), *self.leds.values(),
         )  # fmt: skip
 
@@ -154,7 +163,7 @@ class LightsPage(Page):
         return RgbLiveConfig(
             active, counts, self.zone.currentData(), physical,
             self.ambilight_reverse.isChecked(), self.telemetry_reverse.isChecked(),
-            self.port.value(), self.openrgb.isChecked(),
+            self.port.value(), self.openrgb.isChecked(), self.ajazz.isChecked(),
         )  # fmt: skip
 
     def flush(self) -> None:

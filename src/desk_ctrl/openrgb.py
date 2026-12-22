@@ -15,7 +15,7 @@ import select
 import socket
 import struct
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from desk_ctrl.rgb_live import RgbConfigStore
@@ -170,9 +170,11 @@ def open_socket() -> socket.socket:
 class OpenRgbStream:
     """Uma conexão com o servidor. `start` assume os aparelhos; `close` devolve como estavam."""
 
-    def __init__(self, sock: socket.socket, board: Callable[[], object] | None = None) -> None:
+    lost = "O OpenRGB parou de responder. Confira se ele ainda está aberto."
+
+    def __init__(self, sock: socket.socket, skip_board: bool = False) -> None:
         self._socket = sock
-        self._board = board  # quem reacende a placa ASUS no lugar do OpenRGB
+        self._skip_board = skip_board  # a placa ASUS já é do próprio app
         self._stale = False
         self._started = False
         self.originals: dict[tuple, Look] = {}
@@ -220,7 +222,9 @@ class OpenRgbStream:
         found = (
             parse_device(i, self._ask(DATA, i, version), self._protocol) for i in range(count)
         )
-        return tuple(d for d in found if d.usable)
+        return tuple(
+            d for d in found if d.usable and not (self._skip_board and d.is_asus_board)
+        )
 
     def _take(self, first: bool = False) -> None:
         for device in self.devices:
@@ -260,10 +264,10 @@ class OpenRgbStream:
         for device in self.devices:
             self._colors(device, frame_for(device.places, strip, solid))
 
-    def restore(self, originals: dict[tuple, Look], skip_board: bool = False) -> None:
+    def restore(self, originals: dict[tuple, Look]) -> None:
         for device in self.devices:
             look = originals.get(device.key)
-            if look is None or (skip_board and device.is_asus_board):
+            if look is None:
                 continue
             body = struct.pack("<i", look.mode_index) + look.mode.raw
             self._send(UPDATE_MODE, device.index, struct.pack("<I", len(body) + 4) + body)
@@ -271,10 +275,9 @@ class OpenRgbStream:
                 self._colors(device, look.colors)
 
     def close(self, restore: bool = True) -> None:
-        board = self._board if any(d.is_asus_board for d in self.devices) else None
         try:
             if self._started and restore:
-                self.restore(self.originals, skip_board=board is not None)
+                self.restore(self.originals)
             # Fechar com algo por ler derruba a conexão antes de o servidor aplicar o que mandamos.
             self._socket.shutdown(socket.SHUT_WR)
             deadline = time.monotonic() + FAREWELL_S
@@ -286,21 +289,16 @@ class OpenRgbStream:
             log.info("O OpenRGB não confirmou o encerramento: %s", error)
         finally:
             self._socket.close()
-        if self._started and restore and board is not None:
-            try:
-                board()
-            except OSError:
-                log.warning("As luzes da placa não voltaram", exc_info=True)
 
 
-def open_stream(board: Callable[[], object] | None = None) -> OpenRgbStream | None:
+def open_stream(skip_board: bool = False) -> OpenRgbStream | None:
     """Conecta sem mexer nas luzes; None sem o OpenRGB aberto ou sem aparelho que sirva."""
     try:
         sock = open_socket()
     except OSError:
         return None
     try:
-        stream = OpenRgbStream(sock, board)
+        stream = OpenRgbStream(sock, skip_board)
     except (OSError, struct.error) as error:
         sock.close()
         log.warning("O OpenRGB respondeu de um jeito inesperado: %s", error)

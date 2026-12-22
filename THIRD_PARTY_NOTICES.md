@@ -74,6 +74,13 @@ documentação do protocolo. O OpenRGB é um programa à parte: não vem com o D
 dele foi copiado.
 <https://gitlab.com/CalcProgrammer1/OpenRGB>
 
+## Ajazz AK820 Max
+
+As luzes do teclado (`src/desk_ctrl/ajazz_light.py`) foram escritas a partir do que estes projetos
+documentaram do protocolo e conferidas num teclado de verdade. Nenhum código deles foi copiado.
+<https://github.com/hcristosm/ak820-linux> (MIT), <https://github.com/Twyx22/ak820-center> (MIT) e
+<https://gist.github.com/TheJenos/9d5116a1dd6896388b4fb6f5fbf66ce7>
+
 ## AltSnap
 
 O AltSnap, de Raymond Gillibert (RamonUnch), é distribuído sob a GNU GPL v3 e é um programa à
