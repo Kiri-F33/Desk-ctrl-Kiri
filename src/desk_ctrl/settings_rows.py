@@ -94,7 +94,7 @@ ACTION_CHOICES = (
 )
 POWER_CHOICES = ((None, "Escolher"), (1, "Ligar"), (4, "Espera"), (5, "Desligar"))
 ICON_FONTS = ["Segoe Fluent Icons", "Segoe MDL2 Assets"]
-CONTROL_HEIGHT = 32
+CONTROL_HEIGHT = 30
 PAGE_WIDTH = 880  # largura máxima da coluna de opções
 ORDER_ROW_HEIGHT = 44
 LIVE_DELAY_MS = 120
@@ -522,8 +522,8 @@ class Card(QFrame):
         super().__init__()
         self.setObjectName("card")
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(20, 14, 20, 14)
-        self._layout.setSpacing(10)
+        self._layout.setContentsMargins(16, 9, 16, 9)
+        self._layout.setSpacing(8)
         row = QHBoxLayout()
         row.setSpacing(20)
         texts = QVBoxLayout()
@@ -684,7 +684,7 @@ class Expander(QFrame):
         if padded:
             holder = named(QFrame(), "row")
             inside = QVBoxLayout(holder)
-            inside.setContentsMargins(20, 10, 20, 14)
+            inside.setContentsMargins(16, 8, 16, 10)
             inside.addWidget(widget)
             self._rows.addWidget(holder)
         else:
@@ -757,12 +757,12 @@ class Page(QScrollArea):
         host = named(QWidget(), "pageHost")
         self.setWidget(host)
         self.body = QVBoxLayout(host)
-        self.body.setSpacing(8)
+        self.body.setSpacing(4)
         self._center()
         self.body.addWidget(named(QLabel(title), "pageTitle"))
         if hint:
             self.body.addWidget(note(hint))
-        self.body.addSpacing(8)
+        self.body.addSpacing(6)
         self._from = self._to = 0.0
         self._began = 0.0
         self._glide = QTimer(self)
@@ -772,7 +772,7 @@ class Page(QScrollArea):
     def _center(self) -> None:
         """Numa janela larga a coluna para de crescer: o controle fica perto do texto dele."""
         side = max(28, (self.width() - PAGE_WIDTH) // 2)
-        self.body.setContentsMargins(side, 22, side, 28)
+        self.body.setContentsMargins(side, 16, side, 24)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -808,7 +808,7 @@ class Page(QScrollArea):
         return card
 
     def section(self, title: str) -> None:
-        self.body.addSpacing(12)
+        self.body.addSpacing(10)
         label = named(QLabel(title), "sectionTitle")
         label.setIndent(0)  # com espaço no estilo, o Qt recua o texto e ele sai do alinhamento
         self.body.addWidget(label)

@@ -50,7 +50,6 @@ from desk_ctrl.altsnap_options import (
     SWITCH,
     TEXT,
 )
-from desk_ctrl.app_icon import app_icon
 from desk_ctrl.config import (
     ALIAS_MAX,
     THRESHOLD_MAX,
@@ -133,8 +132,8 @@ SPEED_CHOICES = (
 )
 APPLY_DELAY_MS = 350
 DARK = {  # a janela é sempre escura, seja qual for o tema do app
-    "side": "#161618", "page": LOOK.page, "card": LOOK.block, "selected": LOOK.hover,
-    "hover": LOOK.button, "line": LOOK.border, "hint": LOOK.secondary, "error": LOOK.low,
+    "page": LOOK.page, "card": LOOK.block, "selected": LOOK.button,
+    "line": LOOK.border, "hint": LOOK.secondary, "error": LOOK.low,
 }  # fmt: skip
 
 
@@ -242,25 +241,8 @@ class HubSettingsWindow(QWidget):
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        side = named(QWidget(), "side")
-        side.setFixedWidth(232)
-        left = QVBoxLayout(side)
-        left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(0)
-        brand = QHBoxLayout()
-        brand.setContentsMargins(20, 22, 20, 14)
-        brand.setSpacing(12)
-        mark = QLabel()
-        mark.setPixmap(app_icon().pixmap(QSize(36, 36), self.devicePixelRatioF()))
-        names = QVBoxLayout()
-        names.setSpacing(0)
-        names.addWidget(named(QLabel(APP_NAME), "brand"))
-        names.addWidget(named(QLabel(f"Versão {APP_VERSION}"), "cardHint"))
-        brand.addWidget(mark)
-        brand.addLayout(names, 1)
-        left.addLayout(brand)
-        left.addWidget(self.nav, 1)
-        root.addWidget(side)
+        self.nav.setFixedWidth(204)
+        root.addWidget(self.nav)
         root.addLayout(right, 1)
         DarkDress(self, follow_system=self._base.theme == "system")
         self._restyle()
@@ -278,16 +260,14 @@ class HubSettingsWindow(QWidget):
         self.setStyleSheet(
             f"QWidget#hubSettings, QWidget#pageHost {{ background: {c['page']}; }}"
             f"QScrollArea, QStackedWidget {{ background: {c['page']}; border: none; }}"
-            f"QWidget#side, QListWidget#nav {{ background: {c['side']}; border: none; }}"
-            "QListWidget#nav { padding: 6px 12px; font-size: 13px; outline: none; }"
-            "QListWidget#nav::item { height: 38px; padding-left: 10px; margin: 1px 0;"
-            f" border-radius: 8px; color: {c['hint']}; }}"
+            f"QListWidget#nav {{ background: {c['page']}; border: none; }}"
+            "QListWidget#nav { padding: 16px 8px; font-size: 13px; outline: none; }"
+            "QListWidget#nav::item { height: 34px; padding-left: 8px; margin: 1px 0;"
+            f" border-radius: 6px; color: {c['hint']}; }}"
             f"QListWidget#nav::item:hover {{ background: {c['card']}; color: {text.name()}; }}"
             f"QListWidget#nav::item:selected {{ background: {c['selected']};"
             f" color: {text.name()}; }}"
-            "QLabel#brand { font-size: 16px; font-weight: 600; }"
-            f"QFrame#card {{ background: {c['card']}; border: 1px solid {c['line']};"
-            " border-radius: 10px; }"
+            f"QFrame#card {{ background: {c['card']}; border: none; border-radius: 6px; }}"
             f"QFrame#row {{ background: transparent; border: none;"
             f" border-top: 1px solid {c['line']}; }}"
             "QFrame#expandHeader { background: transparent; border: none; }"
@@ -300,10 +280,10 @@ class HubSettingsWindow(QWidget):
             f" color: {text.name()}; }}"
             f"QListWidget#orderList::item:hover, QListWidget#orderList::item:selected"
             f" {{ background: {c['selected']}; }}"
-            "QLabel#pageTitle { font-size: 28px; font-weight: 600; }"
+            "QLabel#pageTitle { font-size: 22px; font-weight: 600; }"
             "QLabel#sectionTitle { font-size: 13px; font-weight: 600; padding: 4px 0;"
             f" color: {accent}; }}"
-            "QLabel#cardTitle { font-size: 14px; }"
+            "QLabel#cardTitle { font-size: 13px; }"
             "QFrame#expandHeader QLabel#cardTitle { font-weight: 600; }"
             f"QLabel#cardTitle:disabled {{ color: {faded}; }}"
             "QLabel#monitorTitle { font-size: 15px; font-weight: 600; }"
