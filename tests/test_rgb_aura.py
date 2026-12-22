@@ -1,5 +1,6 @@
 """ASUS AURA: pacotes, zonas, última escolha e ligação com o serviço. Sem hardware."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -8,10 +9,12 @@ from desk_ctrl.app import DeskCtrlService
 from desk_ctrl.rgb_aura import (
     AURA_MODES,
     AuraController,
+    AuraStream,
     AutoRgb,
     ChoiceStore,
     RgbChoice,
     Zone,
+    direct_packets,
     effect_packets,
     zones_from,
 )
@@ -28,13 +31,16 @@ ZONES = (Zone(0, 0, 1), Zone(1, 1, 1), Zone(2, 2, 1), Zone(3, 3, 1))
 
 class Device:
     def __init__(self, replies=True):
-        self.sent, self.queue, self.replies = [], [], replies
+        self.sent, self.queue, self.replies, self.closed = [], [], replies, False
 
     def __enter__(self):
         return self
 
     def __exit__(self, *exc):
         return None
+
+    def close(self):
+        self.closed = True
 
     def flush(self):
         self.queue.clear()
@@ -136,7 +142,9 @@ def test_primeira_abertura_mostra_o_gabinete_sem_mudar_a_luz(aura):
     service = service_with(aura)
     service._execute(MenuAction("capture_rgb_snapshot"))
     state = service.state
-    assert state.rgb_available and state.rgb_modes == AURA_MODES and state.rgb_mode == ""
+    assert state.rgb_available and state.rgb_mode == ""
+    assert state.rgb_modes[: len(AURA_MODES)] == AURA_MODES
+    assert "ambilight" in dict(state.rgb_modes)
     assert aura.device.sent == []
     service._execute(MenuAction("rgb_brightness", 0x02))
     assert aura.device.sent == []  # ainda sem cor escolhida: só guarda o brilho
@@ -182,3 +190,45 @@ def test_sem_controlador_a_secao_some(aura):
     service = service_with(aura)
     service._execute(MenuAction("capture_rgb_snapshot"))
     assert not service.state.rgb_available
+
+
+def test_quadro_ao_vivo_pinta_a_placa_e_as_tres_saidas_inteiras():
+    packets = direct_packets(zones_from(CONFIG[4:]), (1, 2, 3))
+    assert packets[0][:8] == bytes([0xEC, 0x40, 0x84, 0, 1, 1, 2, 3])
+    for header in range(3):
+        parts = packets[1 + 6 * header : 7 + 6 * header]
+        assert [p[3] for p in parts] == [0, 20, 40, 60, 80, 100]
+        # só o último pacote de cada saída manda acender
+        assert [p[2] for p in parts] == [header] * 5 + [0x80 | header]
+        assert all(p[4] == 20 and p[5:] == bytes([1, 2, 3] * 20) for p in parts)
+    assert len(packets) == 19
+
+
+def live(aura, color, brightness=0):
+    stream = AuraStream(aura.rgb)
+    stream.start()
+    stream.show([(9, 9, 9)], color, brightness)
+    end = time.monotonic() + 5
+    while len(aura.device.writes(0x40)) < 19:
+        assert time.monotonic() < end
+        time.sleep(0.005)
+    stream.close()
+
+
+def test_gabinete_nos_modos_vivos_e_a_volta_a_ultima_escolha(aura):
+    aura.rgb.set_mode("chase", (0, 230, 255), 0)
+    before = len(aura.device.sent)
+    live(aura, (200, 100, 50), 0x02)
+    sent = aura.device.sent[before:]
+    direct = [p[2] for p in sent if p[1] == 0x35][:4]
+    assert [p[5] for p in sent if p[1] == 0x35][:4] == [0xFF] * 4 and direct == [0, 1, 2, 3]
+    assert tuple(aura.device.writes(0x40)[0][5:8]) == (100, 50, 25)
+    assert [p[5] for p in aura.device.writes(0x35)][-4:] == [7] * 4  # perseguição
+    assert aura.store.load().mode == "chase" and aura.device.closed
+    assert not aura.device.writes(0x3F)  # nada é gravado na placa
+
+
+def test_sem_escolha_anterior_o_gabinete_volta_ao_arco_iris(aura):
+    live(aura, (0, 0, 255))
+    assert [p[5] for p in aura.device.writes(0x35)][-4:] == [5] * 4
+    assert aura.store.load() is None  # quem não escolheu nada continua sem escolha

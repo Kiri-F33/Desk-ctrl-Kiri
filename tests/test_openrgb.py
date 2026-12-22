@@ -14,8 +14,9 @@ import pytest
 from desk_ctrl import openrgb
 from desk_ctrl import rgb_live as live
 from desk_ctrl.app import DeskCtrlService
+from desk_ctrl.live_outputs import open_outputs
 from desk_ctrl.openrgb import OpenRgbController
-from desk_ctrl.rgb_aura import AURA_MODES, AuraController, AutoRgb
+from desk_ctrl.rgb_aura import AURA_MODES, AuraController, AuraStream, AutoRgb
 from desk_ctrl.tray import MenuAction
 
 VERMELHO, AZUL, VERDE = (255, 0, 0), (0, 0, 255), (0, 200, 0)
@@ -269,13 +270,17 @@ def test_aparelho_ligado_no_meio_entra_e_o_original_nao_se_perde(abrir) -> None:
     assert (tecla.ativo, rato.ativo) == (1, 1)
 
 
+def _saidas(config):
+    return open_outputs(openrgb.open_stream() if config.use_openrgb else None)
+
+
 def _motor(controlador, config=None, **extra) -> tuple[live.RgbLiveEngine, list]:
     tela = Mock()
     tela.read.return_value = QUADRO
     loja = Mock(load=Mock(return_value=config or live.RgbLiveConfig()))
     motor = live.RgbLiveEngine(
         controlador, loja, screen_factory=lambda: tela, timer_factory=Mock,
-        lock_checker=lambda: False, extra_factory=openrgb.open_stream, **extra,
+        lock_checker=lambda: False, extra_factory=_saidas, **extra,
     )  # fmt: skip
     return motor, []
 
@@ -334,7 +339,7 @@ def test_com_o_ms_argb_a_queda_do_openrgb_nao_para_o_gabinete() -> None:
     gabinete = MagicMock()
     relogio = iter(n / 10 for n in range(10_000))
     motor, erros = _motor(gabinete, clock=lambda: next(relogio))
-    motor.extra_factory = lambda: extra
+    motor.extra_factory = lambda _config: extra
     voltas = iter(range(20))
     motor._wait = lambda _s: motor._stop_event.set() if next(voltas) == 10 else None
     motor._run("ambilight", erros.append)
@@ -394,36 +399,38 @@ def _aura(escolha=None) -> AuraController:
     return aura
 
 
-def test_com_o_aura_o_openrgb_traz_os_modos_vivos_ao_atualizar(abrir, monkeypatch) -> None:
-    service = _servico(AutoRgb((_aura(),)))
+def test_openrgb_aberto_depois_traz_os_modos_vivos_ao_atualizar(abrir, monkeypatch) -> None:
+    controlador = MagicMock(modes=AURA_MODES, color_modes=frozenset(), dims_every_mode=False)
+    controlador.resume.return_value = None
+    service = _servico(controlador)
+    service._controller = lambda: OpenRgbController()
+    base = OpenRgbController.modes
     service._execute(MenuAction("capture_rgb_snapshot"))
-    assert service.state.rgb_modes == AURA_MODES
-    abrir(mouse())  # o OpenRGB foi aberto depois
+    assert service.state.rgb_modes == base
+    abrir(mouse())
     service._execute(MenuAction("rgb_check", "sensors"))
     assert "ambilight" in dict(service.state.rgb_modes)
     monkeypatch.setattr(openrgb, "open_socket", Mock(side_effect=ConnectionRefusedError))
     service._execute(MenuAction("rgb_check", "sensors"))
-    assert service.state.rgb_modes == AURA_MODES
+    assert service.state.rgb_modes == base
 
 
-@pytest.mark.parametrize("escolheu", [False, True])
-def test_a_placa_asus_volta_por_quem_sabe_como_ela_estava(abrir, escolheu) -> None:
+def test_com_o_aura_a_placa_asus_fica_com_o_app_e_nao_com_o_openrgb(abrir) -> None:
     placa = Aparelho("ASUS TUF", [_zona(0, 1)], [VERDE], tipo=0, marca="ASUS")
     rato = mouse()
     servidor = abrir(placa, rato)
-    escolha = object() if escolheu else None
-    aura = _aura(escolha)
-    service = _servico(AutoRgb((aura,)))
-    stream = service._open_openrgb()
-    stream.start()
-    stream.show(None, AZUL)
-    stream.close()
-    voltaram = {n for p, n in servidor.pedidos if p == openrgb.UPDATE_MODE}
-    assert voltaram == ({1} if escolheu else {0, 1})
-    assert aura.resume.call_count == escolheu
+    service = _servico(AutoRgb((_aura(),)))
+    saidas = service._open_outputs(live.RgbLiveConfig(use_ajazz=False))
+    gabinete, outros = saidas._outputs
+    assert isinstance(gabinete, AuraStream)
+    outros.start()
+    outros.show(None, AZUL)
+    outros.close()
+    assert {n for p, n in servidor.pedidos if p == openrgb.UPDATE_MODE} == {1}
+    assert not placa.quadros and rato.quadros
 
 
-def test_desligar_o_openrgb_nas_configuracoes_tira_os_modos_vivos(abrir) -> None:
+def test_desligar_o_openrgb_com_o_aura_mantem_o_modo_no_gabinete(abrir) -> None:
     rato = mouse()
     abrir(rato)
     service = _servico(AutoRgb((_aura(),)))
@@ -433,8 +440,5 @@ def test_desligar_o_openrgb_nas_configuracoes_tira_os_modos_vivos(abrir) -> None
     service._execute(MenuAction("rgb_mode", "ambilight"))
     assert service.state.rgb_mode == "ambilight"
     service._execute(MenuAction("rgb_apply_config", live.RgbLiveConfig(use_openrgb=False)))
-    assert service.state.rgb_modes == AURA_MODES
-    assert service.state.rgb_mode not in live.LIVE_RGB_MODE_KEYS or service.state.rgb_off
-    motor.start.assert_called_once()
-    service._execute(MenuAction("rgb_apply_config", live.RgbLiveConfig()))
-    assert "ambilight" in dict(service.state.rgb_modes)
+    assert service.state.rgb_mode == "ambilight" and not service.state.rgb_off
+    assert motor.start.call_count == 2  # recomeça só com quem ficou

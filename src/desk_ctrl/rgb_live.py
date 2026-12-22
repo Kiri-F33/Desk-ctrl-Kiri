@@ -26,7 +26,9 @@ from .win32_common import Guid, bind, get_app_data_dir
 
 log = logging.getLogger(__name__)
 
-EXTRA_LEDS = 64  # detalhe da faixa mandada ao OpenRGB quando não há fita no canal 1
+EXTRA_LEDS = 64  # detalhe da faixa mandada ao teclado quando não há fita no canal 1
+KEYS_FLOOR = 100  # brilho mínimo do Ambilight no teclado: com tema escuro, as teclas pareciam apagadas
+KEYS_BLACK = 12  # abaixo disto a tela está preta e a luz apaga aos poucos
 EXTRA_PERIOD_S = 1 / 30  # teclados e mouses não acompanham mais que isto
 
 LIVE_RGB_MODES = (
@@ -67,6 +69,7 @@ class RgbLiveConfig:
     telemetry_reverse: bool = False
     telemetry_port: int = 5300
     use_openrgb: bool = True
+    use_ajazz: bool = True
 
     def __post_init__(self):
         _validate_zone(self.ambilight_zone)
@@ -74,7 +77,7 @@ class RgbLiveConfig:
         object.__setattr__(self, "channel_led_counts", MappingProxyType(counts))
         physical = _validate_physical_leds(self.channel_physical_leds, counts)
         object.__setattr__(self, "channel_physical_leds", MappingProxyType(physical))
-        for name in ("ambilight_reverse", "telemetry_reverse", "use_openrgb"):
+        for name in ("ambilight_reverse", "telemetry_reverse", "use_openrgb", "use_ajazz"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} deve ser booleano")
         if type(self.telemetry_port) is not int or not 1024 <= self.telemetry_port <= 65535:
@@ -110,7 +113,7 @@ class RgbConfigStore:
                     data.get("ambilight_zone", "full"), _load_counts(data, "channel_physical_leds"),
                     data.get("ambilight_reverse", legacy_reverse),
                     data.get("telemetry_reverse", legacy_reverse), data.get("telemetry_port", 5300),
-                    data.get("use_openrgb", True))
+                    data.get("use_openrgb", True), data.get("use_ajazz", True))
         except (ValueError, TypeError, KeyError, OSError):
             pass
         return RgbLiveConfig()
@@ -121,7 +124,7 @@ class RgbConfigStore:
                 "channel_physical_leds": dict(config.channel_physical_leds),
                 "ambilight_reverse": config.ambilight_reverse,
                 "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port,
-                "use_openrgb": config.use_openrgb}
+                "use_openrgb": config.use_openrgb, "use_ajazz": config.use_ajazz}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(f".{uuid4().hex}.tmp")
         try:
@@ -229,6 +232,15 @@ def _unit_to_linear(value):
 def _output_rgb(linear):
     """Linear float RGB -> sRGB bytes with the ARGB channel balance applied last."""
     return tuple(min(255, round(_linear_to_srgb_byte(v) * gain)) for v, gain in zip(linear, _ARGB_GAINS))
+
+
+def lift_dark(color):
+    """Clareia uma cor sRGB fraca sem mudar o tom, para a luz vista direto nas teclas."""
+    peak = max(color)
+    if peak <= 0:
+        return color
+    wanted = (KEYS_FLOOR + (255 - KEYS_FLOOR) * peak / 255) * min(1., peak / KEYS_BLACK)
+    return tuple(min(255, round(c * wanted / peak)) for c in color)
 
 
 @dataclass(frozen=True)
@@ -993,8 +1005,8 @@ class RgbLiveEngine:
                  music_factory=WasapiLoopbackProvider, gpu_factory=AmdGpuTempProvider,
                  cpu_factory=CpuTempProvider, lock_checker=is_workstation_locked,
                  clock=time.monotonic, sleep=None, timer_factory=_HighResTimer, telemetry_factory=None,
-                 extra_factory=lambda: None):
-        self.extra_factory = extra_factory  # os aparelhos do OpenRGB, ou None
+                 extra_factory=lambda config: None):
+        self.extra_factory = extra_factory  # config -> LiveOutputs (teclado, OpenRGB) ou None
         self.timer_factory = timer_factory
         self.telemetry_factory = telemetry_factory or (
             lambda config: UdpTelemetryProvider(port=config.telemetry_port))
@@ -1061,7 +1073,7 @@ class RgbLiveEngine:
                             else self.factories[mode]())
                 stack.callback(provider.close)
                 provider.open()
-                extra = self.extra_factory() if config.use_openrgb else None
+                extra = self.extra_factory(config)
                 if extra is not None:
                     stack.callback(extra.close)
                     extra.start()
@@ -1069,7 +1081,8 @@ class RgbLiveEngine:
                 if getattr(self.controller, "streams_live", False):
                     usb = stack.enter_context(self.controller.transport_factory())
                 if usb is None and extra is None:
-                    raise OSError("O OpenRGB não respondeu. Abra o OpenRGB e ligue o SDK Server.")
+                    raise OSError("Nenhum aparelho com luzes respondeu. Abra o OpenRGB e ligue o SDK "
+                                  "Server, ou ligue o teclado pelo cabo.")
                 self._stream(mode, provider, usb, channels, config, extra)
         except Exception as error:
             if on_error and not self._stop_event.is_set():
@@ -1223,13 +1236,15 @@ class RgbLiveEngine:
             if (extra is not None and current is not None and extra_sent != (current, level)
                     and now - extra_at >= EXTRA_PERIOD_S * .9):
                 strip, solid = current if layered else (None, color)
+                if mode == "ambilight":
+                    strip, solid = strip and [lift_dark(c) for c in strip], lift_dark(solid)
                 try:
                     extra.show(strip[::-1] if strip and flipped else strip, solid, level)
                     extra_sent, extra_at = (current, level), now
                 except OSError as error:
                     if usb is None:
-                        raise OSError("O OpenRGB parou de responder. Confira se ele ainda está aberto.") from error
-                    log.warning("Os aparelhos do OpenRGB saíram do modo vivo: %s", error)
+                        raise
+                    log.warning("Só o gabinete continua no modo vivo: %s", error)
                     extra = None
             finished = self.clock()
             if frames_sent and first_sent is None:
