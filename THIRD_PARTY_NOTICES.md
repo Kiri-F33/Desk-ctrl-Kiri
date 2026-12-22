@@ -68,7 +68,10 @@ do mesmo autor do Desk-ctrl (Kiri-F33), que o licencia aqui sob a [licença MIT]
 
 ## OpenRGB
 
-O protocolo do ASUS AURA foi implementado a partir do que o projeto OpenRGB documentou.
+O protocolo do ASUS AURA foi implementado a partir do que o projeto OpenRGB documentou. O mesmo vale
+para a conversa com o servidor do OpenRGB (`src/desk_ctrl/openrgb.py`), escrita a partir da
+documentação do protocolo. O OpenRGB é um programa à parte: não vem com o Desk-ctrl e nenhum código
+dele foi copiado.
 <https://gitlab.com/CalcProgrammer1/OpenRGB>
 
 ## AltSnap

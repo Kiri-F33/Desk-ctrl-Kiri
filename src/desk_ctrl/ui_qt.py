@@ -23,7 +23,7 @@ from .display_settings import UPDATE_INTERVAL_MS
 from .glass import FAINT, apply_effect
 from .look import look
 from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
-from .rgb_live import AMBILIGHT_ZONES
+from .rgb_live import AMBILIGHT_ZONES, LIVE_RGB_MODE_KEYS
 from .rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RGB_MODES
 from .taskbar import Rect
 from .taskbar_focus import CLOSE_FOREGROUND, CLOSE_TOGGLE, POLL_MS as INPUT_POLL_MS, BarKeeper, default_focus
@@ -1245,7 +1245,8 @@ class DeskCtrlFlyout(QWidget):
         for key, button in self._zone_buttons.items():
             _set_style_property(button, "selected", key == state.ambilight_zone)
         self._rgb_bar.setEnabled(state.rgb_dims_every_mode or not state.rgb_mode
-                                 or state.rgb_mode in state.rgb_color_modes)
+                                 or state.rgb_mode in state.rgb_color_modes
+                                 or state.rgb_mode in LIVE_RGB_MODE_KEYS)
         for level, button in self._rgb_brightness_buttons.items():
             _set_style_property(button, "selected", level == state.rgb_brightness)
         # Propagate nested layout hints before sizing the popup, even while hidden.

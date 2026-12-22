@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -22,6 +23,11 @@ from .rgb_ms_argb import (
 from .rgb_telemetry import UdpTelemetryProvider, render_telemetry_frames
 from .win32_common import Guid, bind, get_app_data_dir
 
+
+log = logging.getLogger(__name__)
+
+EXTRA_LEDS = 64  # detalhe da faixa mandada ao OpenRGB quando não há fita no canal 1
+EXTRA_PERIOD_S = 1 / 30  # teclados e mouses não acompanham mais que isto
 
 LIVE_RGB_MODES = (
     ("ambilight", "Ambilight"), ("music", "Música"),
@@ -60,6 +66,7 @@ class RgbLiveConfig:
     ambilight_reverse: bool = False
     telemetry_reverse: bool = False
     telemetry_port: int = 5300
+    use_openrgb: bool = True
 
     def __post_init__(self):
         _validate_zone(self.ambilight_zone)
@@ -67,7 +74,7 @@ class RgbLiveConfig:
         object.__setattr__(self, "channel_led_counts", MappingProxyType(counts))
         physical = _validate_physical_leds(self.channel_physical_leds, counts)
         object.__setattr__(self, "channel_physical_leds", MappingProxyType(physical))
-        for name in ("ambilight_reverse", "telemetry_reverse"):
+        for name in ("ambilight_reverse", "telemetry_reverse", "use_openrgb"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} deve ser booleano")
         if type(self.telemetry_port) is not int or not 1024 <= self.telemetry_port <= 65535:
@@ -102,7 +109,8 @@ class RgbConfigStore:
                     data["active_channels"], _load_counts(data, "channel_led_counts"),
                     data.get("ambilight_zone", "full"), _load_counts(data, "channel_physical_leds"),
                     data.get("ambilight_reverse", legacy_reverse),
-                    data.get("telemetry_reverse", legacy_reverse), data.get("telemetry_port", 5300))
+                    data.get("telemetry_reverse", legacy_reverse), data.get("telemetry_port", 5300),
+                    data.get("use_openrgb", True))
         except (ValueError, TypeError, KeyError, OSError):
             pass
         return RgbLiveConfig()
@@ -112,7 +120,8 @@ class RgbConfigStore:
                 "channel_led_counts": dict(config.channel_led_counts), "ambilight_zone": config.ambilight_zone,
                 "channel_physical_leds": dict(config.channel_physical_leds),
                 "ambilight_reverse": config.ambilight_reverse,
-                "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port}
+                "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port,
+                "use_openrgb": config.use_openrgb}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.path.with_suffix(f".{uuid4().hex}.tmp")
         try:
@@ -983,7 +992,9 @@ class RgbLiveEngine:
     def __init__(self, controller, config_store=None, screen_factory=ScreenCaptureProvider,
                  music_factory=WasapiLoopbackProvider, gpu_factory=AmdGpuTempProvider,
                  cpu_factory=CpuTempProvider, lock_checker=is_workstation_locked,
-                 clock=time.monotonic, sleep=None, timer_factory=_HighResTimer, telemetry_factory=None):
+                 clock=time.monotonic, sleep=None, timer_factory=_HighResTimer, telemetry_factory=None,
+                 extra_factory=lambda: None):
+        self.extra_factory = extra_factory  # os aparelhos do OpenRGB, ou None
         self.timer_factory = timer_factory
         self.telemetry_factory = telemetry_factory or (
             lambda config: UdpTelemetryProvider(port=config.telemetry_port))
@@ -1050,13 +1061,21 @@ class RgbLiveEngine:
                             else self.factories[mode]())
                 stack.callback(provider.close)
                 provider.open()
-                usb = stack.enter_context(self.controller.transport_factory())
-                self._stream(mode, provider, usb, channels, config)
+                extra = self.extra_factory() if config.use_openrgb else None
+                if extra is not None:
+                    stack.callback(extra.close)
+                    extra.start()
+                usb = None
+                if getattr(self.controller, "streams_live", False):
+                    usb = stack.enter_context(self.controller.transport_factory())
+                if usb is None and extra is None:
+                    raise OSError("O OpenRGB não respondeu. Abra o OpenRGB e ligue o SDK Server.")
+                self._stream(mode, provider, usb, channels, config, extra)
         except Exception as error:
             if on_error and not self._stop_event.is_set():
                 on_error(error)
 
-    def _stream(self, mode, provider, usb, channels, config):
+    def _stream(self, mode, provider, usb, channels, config, extra=None):
         timer = self.timer_factory()
         with ExitStack() as cleanup:
             def acquire():
@@ -1064,16 +1083,22 @@ class RgbLiveEngine:
                 cleanup.callback(timer.release)
 
             acquire()
-            self._frames(mode, provider, usb, channels, config, acquire, cleanup.close)
+            self._frames(mode, provider, usb, channels, config, acquire, cleanup.close, extra)
 
-    def _frames(self, mode, provider, usb, channels, config, acquire, release):
+    def _frames(self, mode, provider, usb, channels, config, acquire, release, extra=None):
         led_counts = config.channel_led_counts
         zone = "full"
         thermal = mode.startswith("temp_")
         layered = mode in ("ambilight", "telemetry")
-        period = 1 if thermal else 1 / _target_fps(channels, led_counts)
+        fps = _target_fps(channels, led_counts) if usb is not None else 1 / EXTRA_PERIOD_S
+        period = 1 if thermal else 1 / fps
         channel_ids = tuple(DEFAULT_CHANNELS.index(c) + 1 for c in channels)
-        strip_leds = config.physical_count(1) if 1 in channel_ids else 0
+        strip_leds = EXTRA_LEDS if extra is not None else 0
+        if usb is not None and 1 in channel_ids:
+            strip_leds = config.physical_count(1)
+        # A inversão é da fita do gabinete; teclado e mouse estão sempre de frente para a tela.
+        flipped = config.ambilight_reverse if mode == "ambilight" else config.telemetry_reverse
+        extra_sent, extra_at = None, float("-inf")
         last = target = anchor = applied = None
         smoother = _AmbilightSmoother()
         sample = sample_at = inactive_since = None
@@ -1175,13 +1200,15 @@ class RgbLiveEngine:
             with self._lock:
                 level = self._brightness
             try:
-                if current is not None and applied is None:
+                if usb is not None and current is not None and applied is None:
                     self.controller._capture_before_write(usb)
                     prepare_live_stream(usb, channels, level)
                     applied = level
                 if current is not None and (failures or last != current or applied != level):
                     refresh = level if applied != level or failures else None
-                    if layered:
+                    if usb is None:
+                        pass
+                    elif layered:
                         write_live_channel_frames(usb, channel_frames, channels, refresh,
                                                   led_counts=led_counts)
                     else:
@@ -1193,6 +1220,17 @@ class RgbLiveEngine:
                 failures += 1
                 if failures >= 3:
                     raise
+            if (extra is not None and current is not None and extra_sent != (current, level)
+                    and now - extra_at >= EXTRA_PERIOD_S * .9):
+                strip, solid = current if layered else (None, color)
+                try:
+                    extra.show(strip[::-1] if strip and flipped else strip, solid, level)
+                    extra_sent, extra_at = (current, level), now
+                except OSError as error:
+                    if usb is None:
+                        raise OSError("O OpenRGB parou de responder. Confira se ele ainda está aberto.") from error
+                    log.warning("Os aparelhos do OpenRGB saíram do modo vivo: %s", error)
+                    extra = None
             finished = self.clock()
             if frames_sent and first_sent is None:
                 first_sent = finished

@@ -23,6 +23,17 @@ def _appdata_isolado(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _sem_openrgb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nenhum teste fala com o OpenRGB aberto neste PC: mudaria as luzes de verdade."""
+    from desk_ctrl import openrgb
+
+    def recusar():
+        raise ConnectionRefusedError("sem OpenRGB nos testes")
+
+    monkeypatch.setattr(openrgb, "open_socket", recusar)
+
+
+@pytest.fixture(autouse=True)
 def _sem_animacoes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Os testes cobram o resultado na hora; os de animação ligam de volta."""
     from desk_ctrl import motion

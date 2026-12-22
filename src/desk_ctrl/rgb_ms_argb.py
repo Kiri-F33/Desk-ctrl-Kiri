@@ -283,6 +283,8 @@ RGB_BRIGHTNESS_LEVELS = (
     ("75%", 0x01),
     ("100%", 0x00),
 )
+# Para quem não tem comando de brilho: a própria cor é escurecida.
+RGB_BRIGHTNESS_SCALES = {0x04: 0.1, 0x03: 0.25, 0x02: 0.5, 0x01: 0.75, 0x00: 1.0}
 RGB_BRIGHTNESS_OFF = 0x08
 RGB_MODES = (
     ("static", "Estático"),
@@ -619,6 +621,8 @@ def probe_device(transport) -> dict:
 
 
 class RgbController:
+    streams_live = True  # aceita os quadros dos modos vivos direto no USB
+
     def __init__(self, transport_factory=WinUsbTransport, snapshot_store=None,
                  fallback_states=FACTORY_DEFAULT_STATES):
         self.fallback_states = fallback_states
