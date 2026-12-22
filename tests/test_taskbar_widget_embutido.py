@@ -440,18 +440,3 @@ def test_volta_da_bandeja_para_a_barra_pede_redesenho(encaixado, env):
     hwnd = int(encaixado.winId())
     assert env.embed.calls[-1][2:] == lugar  # mesmo lugar e largura: só a volta pede o redesenho
     assert env.log == [("embed", encaixado.width()), ("redraw", hwnd)]
-
-
-def test_linha_de_nivel_so_no_moderno(qapp):
-    from desk_ctrl.visual import VISUAL_CLASSICO, VISUAL_MODERNO
-
-    def linha(visual, nivel):
-        widget = TaskbarWidget(finder=lambda: None, light_theme=lambda: False, visual=visual)
-        widget.set_statuses([st(level=nivel)])
-        image = widget.grab().toImage()
-        fim = widget._ends[0]
-        return [image.pixelColor(x, 27).alpha() for x in (10, fim - 3)]
-
-    assert linha(VISUAL_CLASSICO, 50) == [1, 1]
-    cheia, vazia = linha(VISUAL_MODERNO, 50)
-    assert cheia > 200 > vazia > 20

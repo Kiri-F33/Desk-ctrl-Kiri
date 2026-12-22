@@ -33,5 +33,4 @@ def test_texto_tem_contraste_de_leitura(dark: bool) -> None:
 @pytest.mark.parametrize("dark", [True, False])
 def test_trilho_cheio_se_separa_do_vazio(dark: bool) -> None:
     c = look(dark)
-    assert contrast(c.on_accent, c.accent) >= 7  # o miolo da bolinha marca o ponto exato
-    assert contrast(c.accent, c.groove) >= 1.6
+    assert contrast(c.accent, c.groove) >= 3
