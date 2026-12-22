@@ -69,7 +69,8 @@ class TestIcon(unittest.TestCase):
             self.assertGreater(pixel(5, 8).lightness(), 230)  # a tela
             self.assertLess(pixel(6.5, 8).lightness(), 110)  # o vão que separa a luz dela
             light = pixel(9, 8)
-            self.assertTrue(light.red() > light.green() > light.blue() + 60, light.name())
+            self.assertTrue(130 < light.lightness() < 200, light.name())  # cinza: a luz
+            self.assertLess(light.hslSaturation(), 30)
             self.assertLess(pixel(2, 8).lightness(), 90)  # o fundo
         self.assertEqual(windows.encode_ico(dict(reversed(tuple(frames.items())))), data)
         with TemporaryDirectory() as directory:
