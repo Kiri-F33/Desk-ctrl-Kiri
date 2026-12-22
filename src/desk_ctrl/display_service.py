@@ -13,7 +13,7 @@ from contextlib import suppress
 from ctypes import wintypes as w
 from dataclasses import dataclass, replace
 
-from desk_ctrl.app import DeskCtrlService
+from desk_ctrl.app import BRIGHTNESS_WRITE_ACTIONS, DeskCtrlService
 from desk_ctrl.display_settings import (
     FEATURE_LABELS,
     SDR_LEVEL,
@@ -48,6 +48,7 @@ TRANSITIONS = {
     "slow": (2, 0.1),
     "very_slow": (1, 0.25),
 }
+CLOSE_ENOUGH = 2  # %: há monitor que arredonda o brilho que recebe
 SDR_MIN_NITS, SDR_MAX_NITS = 80, 480  # a mesma faixa do controle do Windows
 HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER = 0xFFFF, 0x0112, 0xF170
 
@@ -430,10 +431,14 @@ class DisplayService(DeskCtrlService):
         self._settings = settings
         self._sleep_s = sleep
         self.locked = False  # tela de bloqueio: com a opção ligada, não mexe nos monitores
+        # Quem está devolvendo o brilho de antes precisa saber que chegou um pedido mais novo.
+        self.on_level_request: Callable = lambda action: None
 
     def submit(self, action):
         if self.locked and action.kind in DISPLAY_ACTIONS:
             return
+        if action.kind in BRIGHTNESS_WRITE_ACTIONS and action.kind != "set_sdr":
+            self.on_level_request(action)
         super().submit(action)
 
     # -- na thread de E/S --
@@ -527,13 +532,30 @@ class DisplayService(DeskCtrlService):
             self._store_feature(device, code, value)
 
     def _restore_known(self, known: dict[str, int]) -> None:
+        """Devolve o brilho de cada monitor e conta quais confirmaram, relendo depois de gravar."""
         settings = self._settings()
-        for m in self.manager.list_monitors():
-            level = known.get(known_key(m))
-            if level not in (None, m.brightness) and not settings.prefs(m.monitor_id).skip_reapply:
-                with suppress(OSError):  # um monitor sem resposta não impede os outros
-                    self.manager.set_monitor_brightness(m.device_name, level)
-        self._update(monitors=tuple(self.manager.list_monitors()))
+        confirmed = set()
+        try:
+            monitors, wrote = self.manager.list_monitors(), False
+            for m in monitors:
+                level = known.get(known_key(m))
+                if level is None:
+                    continue
+                if settings.prefs(m.monitor_id).skip_reapply:
+                    confirmed.add((known_key(m), level))  # não é para mexer: nada a esperar
+                elif level != m.brightness:
+                    wrote = True
+                    with suppress(OSError):  # um monitor sem resposta não impede os outros
+                        self.manager.set_monitor_brightness(m.device_name, level)
+            if wrote:
+                monitors = self.manager.list_monitors()
+            for m in monitors:
+                level = known.get(known_key(m))
+                if level is not None and abs(level - m.brightness) <= CLOSE_ENOUGH:
+                    confirmed.add((known_key(m), level))
+            self._update(monitors=tuple(monitors))
+        finally:  # mesmo sem resposta nenhuma, quem pediu precisa saber que a tentativa acabou
+            self._update(restored=(self.state.restored[0] + 1, frozenset(confirmed)))
 
     def _screens_off(self, how: str) -> None:
         if how in ("hardware", "both"):

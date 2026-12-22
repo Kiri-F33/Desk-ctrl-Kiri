@@ -31,6 +31,8 @@ class AppState:
     finding_batteries: bool = False
     features: tuple = ()  # FeatureReading dos recursos DDC/CI escolhidos
     capabilities: dict = field(default_factory=dict)  # monitor -> {código VCP: valores}
+    # Quantas vezes o último brilho já foi reaplicado e quais monitores o confirmaram: (nome, brilho)
+    restored: tuple = (0, frozenset())
     gpu_temp_available: bool = False  # há sensor para o modo vivo "Temp. GPU"
     cpu_temp_available: bool = False
     ambilight_zone: str = "full"  # parte da tela que o Ambilight acompanha
