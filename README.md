@@ -72,7 +72,7 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 | Aula F75 | Receptor 2,4 GHz `3554:FA09` |
 | Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F`. O teclado não avisa que está carregando: o app deduz pela subida da bateria, em alguns minutos. |
 | Luzes Maxsun MS-ARGB | USB `0CF2:7750`. Os modos vivos vieram do projeto original e ainda não foram testados neste fork. |
-| Luzes de outras marcas (em teste) | Pelo [OpenRGB](https://openrgb.org), nos aparelhos em que ele oferece o modo *Direct*. Veja [Teclado, mouse e outros aparelhos](#teclado-mouse-e-outros-aparelhos). Ainda não testado com aparelhos de verdade. |
+| Luzes de outras marcas (em teste) | Pelo [OpenRGB](https://openrgb.org), nos aparelhos em que ele oferece o modo *Direct*. Veja [Teclado, mouse e outros aparelhos](#teclado-mouse-e-outros-aparelhos). Testado com o OpenRGB 1.1 e a luz de uma placa TUF GAMING B650M-E WIFI; ainda não com teclado, mouse ou fita. |
 | Luzes ASUS AURA (em teste) | USB `0B05:19AF`, testado numa TUF GAMING B650M-E WIFI |
 
 ### Modos vivos das luzes
@@ -90,6 +90,8 @@ O Desk-ctrl não conhece o protocolo de cada marca: ele fala com o OpenRGB, que 
 3. No painel do Desk-ctrl, clique em **Atualizar**. Os modos vivos aparecem no botão de modo, em **Gabinete**.
 
 No Ambilight, cada tecla segue a parte da tela em frente a ela; aparelhos de uma luz só seguem a cor geral. Ao sair do modo, cada aparelho volta a como estava. A conversa é só dentro do próprio PC (`127.0.0.1:6742`). Para não usar: **Configurações → Luzes → Usar os aparelhos do OpenRGB**.
+
+O OpenRGB 1.1 não conhece o Attack Shark X11. O Ajazz AK820 Max pelo receptor aparece nele como "Keychron Gaming Keyboard 1", porque os dois usam o mesmo código USB, mas não funciona: o receptor não aceita os comandos do Keychron.
 
 Só entram aparelhos com o modo *Direct*, porque os outros modos podem gravar cada cor na memória do aparelho, que se desgasta.
 
