@@ -36,7 +36,7 @@ class LevelOverlay(QWidget):
         self.label, self.value = QLabel(), QLabel(objectName="levelValue")
         self.bar = QProgressBar(textVisible=False)
         self.bar.setRange(0, 100)
-        self.bar.setFixedSize(180, 8)
+        self.bar.setFixedSize(160, 4)
         self.value.setMinimumWidth(34)
         self.value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         for widget in (self.sun, self.label, self.bar, self.value):
@@ -51,10 +51,9 @@ class LevelOverlay(QWidget):
     def set_style(self, sheet: str, dark: bool = True) -> None:
         c = look(dark)
         self.setStyleSheet(
-            f"{sheet} QProgressBar {{ background: {c.groove}; border: none; border-radius: 4px; }}"
-            "QProgressBar::chunk { border-radius: 4px; background: qlineargradient(x1:0, y1:0,"
-            f" x2:1, y2:0, stop:0 {c.accent_dim}, stop:1 {c.accent}); }}"
-            f"QLabel#overlaySun {{ color: {c.accent}; font-size: 18px;"
+            f"{sheet} QProgressBar {{ background: {c.groove}; border: none; border-radius: 2px; }}"
+            f"QProgressBar::chunk {{ border-radius: 2px; background: {c.accent}; }}"
+            f"QLabel#overlaySun {{ color: {c.secondary}; font-size: 16px;"
             " font-family: 'Segoe Fluent Icons', 'Segoe MDL2 Assets'; }"
         )
 

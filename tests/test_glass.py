@@ -6,8 +6,14 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from desk_ctrl import ui_qt
-from desk_ctrl.glass import Glass, panel_glass, readable_tint
-from desk_ctrl.material import Material, contrast_ratio, glass_under
+from desk_ctrl.glass import FAINT, Glass, light_surface, panel_glass, readable_tint
+from desk_ctrl.material import (
+    Material,
+    MeasuredBackdrop,
+    composite,
+    contrast_ratio,
+    glass_under,
+)
 
 BLUR = Glass("blur", (60, 60, 60, 150), (45, 45, 45, 231))
 
@@ -63,3 +69,32 @@ def test_windows_recusa_o_vidro(flyout):
     with patch.object(ui_qt, "apply_effect", return_value=False):
         flyout.open_panel()
     assert flyout.styleSheet() == ui_qt.build_stylesheet(flyout._dark)
+
+
+@pytest.mark.parametrize("dark", [True, False])
+@pytest.mark.parametrize("measured", [None, MeasuredBackdrop.gray(20, 90)])
+def test_quadro_e_leve_mas_legivel(dark, measured):
+    text, subtext = ui_qt.PANEL_INK[dark]
+    tint = readable_tint((60, 60, 60, 77) if dark else (243, 243, 243, 102), text, measured)
+    surface = light_surface(tint, dark, text, subtext, measured)
+    for behind in measured.backdrops() if measured else ((0, 0, 0), (255, 255, 255)):
+        for glass in glass_under(tint, behind):
+            block = composite(surface, glass)
+            faint = composite((*text, round(255 * FAINT)), block)
+            assert contrast_ratio(faint, block) >= 4.5
+            assert contrast_ratio(subtext, block) >= 3
+    if dark and measured:
+        assert surface[3] < 140  # o papel de parede aparece
+
+
+def test_so_a_bateria_baixa_leva_o_fundo_denso(flyout):
+    from desk_ctrl.battery_common import BatteryReading
+    from desk_ctrl.tray import AppState
+
+    flyout._glass = Glass("blur", (60, 60, 60, 80), (32, 32, 32, 90), (45, 45, 45, 231))
+    flyout.apply_state(AppState(batteries=(
+        BatteryReading("a", "Mouse", 80, "battery", True, "xenta"),
+        BatteryReading("b", "Teclado", 9, "battery", True, "aula"),
+    )))  # fmt: skip
+    assert [p.reading.low_battery for p in flyout._battery_pills] == [False, True]
+    assert [p.surface[3] for p in flyout._battery_pills] == [90, 231]

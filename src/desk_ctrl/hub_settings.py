@@ -133,7 +133,7 @@ SPEED_CHOICES = (
 )
 APPLY_DELAY_MS = 350
 DARK = {  # a janela é sempre escura, seja qual for o tema do app
-    "side": "#101318", "page": LOOK.page, "card": LOOK.block, "selected": LOOK.hover,
+    "side": "#161618", "page": LOOK.page, "card": LOOK.block, "selected": LOOK.hover,
     "hover": LOOK.button, "line": LOOK.border, "hint": LOOK.secondary, "error": LOOK.low,
 }  # fmt: skip
 

@@ -22,7 +22,6 @@ from desk_ctrl import motion
 from desk_ctrl.charge_badge import bolt_path, clip_around, draw_bolt
 from desk_ctrl.device_view import ICON_FONTS, glyph_for
 from desk_ctrl.identity import TASKBAR_WINDOW_TITLE
-from desk_ctrl.look import look
 from desk_ctrl.monitor import MAX_DEVICES, DeviceStatus
 from desk_ctrl.taskbar import (
     Rect,
@@ -67,7 +66,6 @@ class Item:
     color: QColor
     charging: bool = False  # raio no canto do ícone
     key: str = field(default="", compare=False)  # id do aparelho
-    level: int = field(default=0, compare=False)  # a linha embaixo, no Moderno
 
 
 def build_items(
@@ -90,8 +88,7 @@ def build_items(
         else:
             color = base
         charging = device.charging and not status.asleep
-        text = f"{device.level}%"
-        items.append(Item(glyph_for(device), text, color, charging, device.id, device.level))
+        items.append(Item(glyph_for(device), f"{device.level}%", color, charging, device.id))
     return items
 
 
@@ -137,7 +134,6 @@ class TaskbarWidget(QWidget):
         self._threshold = 20
         self._items: list[Item] = []
         self._slots: list[tuple[int, int]] = []  # (x do glifo, x do texto) de cada item
-        self._ends: list[int] = []  # onde cada item acaba
         self._menu: QMenu | None = None
         self._glow = 0.0  # fundo de quando o mouse está em cima, de 0 a 1
         self._glow_run = None
@@ -195,14 +191,12 @@ class TaskbarWidget(QWidget):
         glyph_metrics = QFontMetrics(self._glyph_font)
         text_metrics = QFontMetrics(self._text_font)
         x = PADDING
-        self._slots, self._ends = [], []
+        self._slots = []
         for item in self._items:
             glyph_w = glyph_metrics.horizontalAdvance(item.glyph)
             text_w = text_metrics.horizontalAdvance(item.text)
             self._slots.append((x, x + glyph_w + m.widget_glyph_gap))
-            x += glyph_w + m.widget_glyph_gap + text_w
-            self._ends.append(x)
-            x += m.widget_item_gap
+            x += glyph_w + m.widget_glyph_gap + text_w + m.widget_item_gap
         width = max(x - m.widget_item_gap + PADDING, 1) if self._items else 1
         self.setFixedSize(width, HEIGHT)
         self._repaint()
@@ -340,8 +334,6 @@ class TaskbarWidget(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(tint)
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(0, 3, 0, -3), 4, 4)
-        if metrics_for(self._visual).modern:
-            self._paint_levels(painter)
         shown = motion.smooth(self._change)
         rolling = motion.style("widget") == "roll"
         morphing = motion.style("widget") == "morph"
@@ -377,20 +369,6 @@ class TaskbarWidget(QWidget):
                 painter.setOpacity(shown)
                 place.translate(0, round(travel * (1 - shown)))
             painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, item.text)
-
-    def _paint_levels(self, painter: QPainter) -> None:
-        """A linha de nível embaixo de cada aparelho, como no painel."""
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        for item, (left, _), end in zip(self._items, self._slots, self._ends, strict=True):
-            line = QRectF(left, HEIGHT - 6, end - left, 2)
-            faint = QColor(TEXT_ON_LIGHT if self._light else TEXT_ON_DARK)
-            faint.setAlpha(50)
-            painter.setBrush(faint)
-            painter.drawRoundedRect(line, 1, 1)
-            line.setWidth(line.width() * max(0, min(100, item.level)) / 100)
-            painter.setBrush(QColor(look(not self._light).charge) if item.charging else item.color)
-            painter.drawRoundedRect(line, 1, 1)
 
     def enterEvent(self, event) -> None:
         self._set_hover(True)

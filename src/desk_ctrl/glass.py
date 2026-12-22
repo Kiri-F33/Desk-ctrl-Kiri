@@ -17,16 +17,22 @@ from desk_ctrl.material import (
     KIND_ACRYLIC,
     KIND_BLUR,
     KIND_OPAQUE,
+    MIN_CONTRAST_SUBTEXT,
     MIN_CONTRAST_TEXT,
+    SURFACE_BASE_DARK,
+    SURFACE_BASE_LIGHT,
+    SURFACE_RESERVE_BACKDROP,
     MeasuredBackdrop,
     Rgb,
     Rgba,
+    composite,
     contrast_ratio,
     glass_under,
 )
 from desk_ctrl.screen_windows import panel_material
 from desk_ctrl.win32_common import bind
 
+FAINT = 200 / 255  # sobre o vidro, o texto fraco é o próprio texto com esta opacidade
 ACCENT_DISABLED = 0
 ACCENTS = {KIND_BLUR: 3, KIND_ACRYLIC: 4}
 WCA_ACCENT_POLICY = 0x13
@@ -40,6 +46,7 @@ class Glass:
     kind: str
     tint: Rgba
     surface: Rgba | None  # fundo dos blocos; None: o de sempre
+    notice: Rgba | None = None  # o da bateria baixa, mais denso: o vermelho pede mais contraste
 
 
 def readable_tint(tint: Rgba, text: Rgb, backdrop: MeasuredBackdrop | None) -> Rgba:
@@ -55,6 +62,34 @@ def readable_tint(tint: Rgba, text: Rgb, backdrop: MeasuredBackdrop | None) -> R
     return (*tint[:3], alpha)
 
 
+def light_surface(
+    tint: Rgba, dark: bool, text: Rgb, subtext: Rgb, backdrop: MeasuredBackdrop | None
+) -> Rgba:
+    """O fundo mais leve em que se lê o que os quadros do painel têm: textos e ícones.
+
+    A superfície de `material_for` também serve ao vermelho e ao verde de estado, que os quadros
+    não têm; por isso ela sai bem mais densa.
+    """
+    under = (BACKDROP_DARKEST, BACKDROP_LIGHTEST)
+    if backdrop:  # a folga vale para um vídeo ou janela que clareie com o painel aberto
+        under = (*backdrop.backdrops(), SURFACE_RESERVE_BACKDROP)
+    glasses = [seen for behind in under for seen in glass_under(tint, behind)]
+    base = SURFACE_BASE_DARK if dark else SURFACE_BASE_LIGHT
+
+    def readable(surface: Rgba) -> bool:
+        for glass in glasses:
+            block = composite(surface, glass)
+            faint = composite((*text, round(255 * FAINT)), block)
+            if contrast_ratio(faint, block) < MIN_CONTRAST_TEXT:
+                return False
+            if contrast_ratio(subtext, block) < MIN_CONTRAST_SUBTEXT:
+                return False
+        return True
+
+    steps = (round(255 * step / 20) for step in range(3, 21))
+    return next((s for a in steps if readable(s := (*base, a))), (*base, 255))
+
+
 def panel_glass(
     hwnd: int, dark: bool, text: Rgb, subtext: Rgb, backdrop: MeasuredBackdrop | None,
     find=panel_material,
@@ -68,7 +103,8 @@ def panel_glass(
     if material.kind not in ACCENTS:
         return None
     tint = readable_tint(material.tint, text, backdrop)
-    return Glass(material.kind, tint, material.notice or material.surface)
+    surface = light_surface(tint, dark, text, subtext, backdrop)
+    return Glass(material.kind, tint, surface, material.notice or material.surface)
 
 
 class _AccentPolicy(ct.Structure):
