@@ -35,7 +35,7 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {
                 "version": 1, "active_channels": [1, 4], "channel_led_counts": {}, "ambilight_zone": "full",
                 "channel_physical_leds": {}, "ambilight_reverse": False,
-                "telemetry_reverse": False, "telemetry_port": 5300})
+                "telemetry_reverse": False, "telemetry_port": 5300, "use_openrgb": True})
             old = {"version": 1, "active_channels": [1, 4]}
             path.write_text(json.dumps(old))
             self.assertEqual(store.load(), live.RgbLiveConfig([1, 4]))

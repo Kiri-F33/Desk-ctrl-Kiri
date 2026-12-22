@@ -14,6 +14,7 @@ from time import monotonic
 
 from .battery_common import BatteryManager
 from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
+from . import openrgb
 from .rgb_aura import AuraController, AutoRgb
 from .rgb_live import (
     AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, RgbConfigStore, RgbLiveConfig, RgbLiveEngine,
@@ -31,6 +32,7 @@ log = logging.getLogger(__name__)
 APP_USER_MODEL_ID = "DeskCtrl.Tray"
 
 CHECK_CONNECTIONS = MenuAction("refresh_batteries", "connections")
+OWN_MODES = (AuraController, openrgb.OpenRgbController)  # com lista de modos própria
 MESSAGE_S = 4.0  # tempo mínimo de um aviso no painel
 BRIGHTNESS_WRITE_ACTIONS = frozenset({
     "set_monitor_brightness", "set_all_brightness",
@@ -53,14 +55,16 @@ class DeskCtrlService:
         self.manager = manager or MonitorManager()
         self.rgb = rgb or AutoRgb()
         # Modos vivos (Ambilight, Música, temperatura, Corrida): o app manda cada quadro.
-        self.rgb_live = RgbLiveEngine(self.rgb) if rgb_live is None else rgb_live
+        self.rgb_live = (RgbLiveEngine(self.rgb, extra_factory=self._open_openrgb)
+                         if rgb_live is None else rgb_live)
         self._live_given = rgb_live is not None  # nos testes, o motor vem de fora
         self._live_lock = threading.Lock()
         self.on_state_changed = lambda: None
         self.batteries = BatteryManager() if batteries is None else batteries
         self._state = AppState(can_restore_rgb=self.rgb.can_restore_default(),
                                finding_monitors=True, finding_batteries=True)
-        zone = self.rgb_live.config_store.load().ambilight_zone
+        config = self.rgb_live.config_store.load()
+        self._use_openrgb, zone = config.use_openrgb, config.ambilight_zone
         if isinstance(zone, str) and zone in AMBILIGHT_ZONE_KEYS:
             self._state = replace(self._state, ambilight_zone=zone)
         self._pending_rgb_color = None  # só a última cor pedida chega às luzes
@@ -333,20 +337,35 @@ class DeskCtrlService:
                          rgb_blocked=self._rgb_blocked())
 
     def _live_capable(self):
-        """Os modos vivos escrevem direto no USB do MS-ARGB; o AURA não tem esse caminho."""
-        active = getattr(self.rgb, "active", self.rgb)
-        return self._live_given or isinstance(active, RgbController)
+        """Os modos vivos saem pelo USB do MS-ARGB, pelos aparelhos do OpenRGB ou pelos dois."""
+        return (self._live_given or isinstance(self._controller(), RgbController)
+                or (self._use_openrgb and openrgb.is_present()))
+
+    def _controller(self):
+        return getattr(self.rgb, "active", self.rgb)
+
+    def _open_openrgb(self):
+        """O OpenRGB não sabe que efeito a placa ASUS tinha; quem devolve é o próprio app."""
+        aura = self._controller()
+        known = isinstance(aura, AuraController) and aura.store.load() is not None
+        return openrgb.open_stream(aura.resume if known else None)
 
     def _stop_live(self):
         """Para o motor dos modos vivos; o fechamento do app pode pedir o mesmo em outra thread."""
         with self._live_lock:
             self.rgb_live.stop()
 
-    def _detect_sensors(self):
+    def _detect_live(self):
+        """Quais modos vivos este PC pode oferecer agora."""
+        controller = self._controller()
+        base = controller.modes if isinstance(controller, OWN_MODES) else RGB_MODES
+        if not self._live_capable():
+            self._update(gpu_temp_available=False, cpu_temp_available=False, rgb_modes=base)
+            return
         gpu, cpu = self.rgb_live.detect_temp_availability()
         sensors = {"temp_gpu": gpu, "temp_cpu": cpu}  # sem sensor, o modo nem aparece
         live = tuple(m for m in LIVE_RGB_MODES if sensors.get(m[0], True))
-        self._update(gpu_temp_available=gpu, cpu_temp_available=cpu, rgb_modes=RGB_MODES + live)
+        self._update(gpu_temp_available=gpu, cpu_temp_available=cpu, rgb_modes=base + live)
 
     def _live_failed(self, error):
         log.warning("Modo vivo de RGB parou: %s", error)
@@ -364,9 +383,7 @@ class DeskCtrlService:
             if not self.state.rgb_available:
                 kind = "capture_rgb_snapshot"
             else:
-                if self._live_capable() and not isinstance(
-                        getattr(self.rgb, "active", None), AuraController):
-                    self._detect_sensors()
+                self._detect_live()
                 return
         if kind == "rgb_take_over":
             self.rgb.take_over()
@@ -385,10 +402,9 @@ class DeskCtrlService:
                 self._update(rgb_available=False)
                 return
             self._update(rgb_available=True)
-            if isinstance(getattr(self.rgb, "active", None), AuraController):
-                self._resume_aura(self.rgb.active)
-            elif self._live_capable():
-                self._detect_sensors()
+            if isinstance(self._controller(), OWN_MODES):
+                self._resume(self._controller())
+            self._detect_live()
             return
         state = self.state
         if kind == "rgb_ambilight_zone":
@@ -408,7 +424,16 @@ class DeskCtrlService:
             self.rgb_live.set_ambilight_zone(config.ambilight_zone)
             self._update(ambilight_zone=config.ambilight_zone)
             # A running live mode only reads the file when its thread starts.
-            if not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS:
+            running = not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS
+            if config.use_openrgb != self._use_openrgb:  # muda quem controla e o que é oferecido
+                self._use_openrgb = config.use_openrgb
+                self._rgb_action(MenuAction("capture_rgb_snapshot"))
+                if running and not (self.state.rgb_available
+                                    and state.rgb_mode in dict(self.state.rgb_modes)):
+                    running = False
+                    if self.state.rgb_mode == state.rgb_mode:
+                        self._update(rgb_off=True, last_rgb_label="Parado")
+            if running:
                 self._set_rgb_mode(state.rgb_mode, state.rgb_color, state.rgb_brightness)
         elif kind == "rgb_off":
             self._stop_live()
@@ -440,12 +465,12 @@ class DeskCtrlService:
         else:
             raise ValueError(kind)
 
-    def _resume_aura(self, aura):
-        """Modos do AURA e a última escolha, que a placa esquece quando o PC desliga."""
-        # Sem escolha anterior o modo fica vazio: o AURA não informa o efeito atual.
-        self._update(rgb_modes=aura.modes, rgb_color_modes=aura.color_modes,
-                     rgb_dims_every_mode=aura.dims_every_mode, rgb_mode="")
-        choice = aura.resume()
+    def _resume(self, controller):
+        """Modos do AURA ou do OpenRGB e, no AURA, a última escolha, que a placa esquece."""
+        # Sem escolha anterior o modo fica vazio: não há como saber o efeito atual.
+        self._update(rgb_modes=controller.modes, rgb_color_modes=controller.color_modes,
+                     rgb_dims_every_mode=controller.dims_every_mode, rgb_mode="")
+        choice = controller.resume()
         if choice is not None:
             self._update(rgb_mode=choice.mode, rgb_color=choice.color,
                          rgb_brightness=choice.brightness, rgb_off=choice.off)

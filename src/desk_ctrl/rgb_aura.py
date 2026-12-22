@@ -18,7 +18,9 @@ from uuid import uuid4
 
 from desk_ctrl import aura_service
 from desk_ctrl.config import app_dir
-from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_LEVELS, RgbController
+from desk_ctrl.openrgb import OpenRgbController
+from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_SCALES as SCALES
+from desk_ctrl.rgb_ms_argb import RgbController
 from desk_ctrl.win32_hid import Win32HidDevice, enumerate_hid_collections
 
 VENDOR, PRODUCT = 0x0B05, 0x19AF
@@ -51,8 +53,6 @@ AURA_MODES = (
     ("chase", "Perseguição"),
 )
 AURA_COLOR_MODES = frozenset(("static", "breathing", "chase"))
-# O AURA não tem comando de brilho: nos modos de uma cor, a própria cor é escurecida.
-SCALES = dict(zip((v for _, v in RGB_BRIGHTNESS_LEVELS), (0.1, 0.25, 0.5, 0.75, 1.0), strict=True))
 
 
 @dataclass(frozen=True)
@@ -137,6 +137,7 @@ class ChoiceStore:
 class AuraController:
     modes, color_modes = AURA_MODES, AURA_COLOR_MODES
     dims_every_mode = False
+    streams_live = False  # os modos vivos só chegam aqui pelo OpenRGB
 
     def __init__(
         self, find=find_aura_path, open_device=Win32HidDevice.open, store=None, rival=aura_service
@@ -238,10 +239,10 @@ class AuraController:
 
 
 class AutoRgb:
-    """O controlador presente neste PC: o Maxsun do desk-ctrl original ou o ASUS AURA."""
+    """O controlador deste PC: Maxsun, ASUS AURA ou, sem nenhum dos dois, o OpenRGB."""
 
     def __init__(self, controllers=None) -> None:
-        self._all = controllers or (RgbController(), AuraController())
+        self._all = controllers or (RgbController(), AuraController(), OpenRgbController())
         self.active = self._all[0]
 
     def is_available(self) -> bool:

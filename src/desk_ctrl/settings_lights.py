@@ -1,8 +1,9 @@
-"""Página Luzes das Configurações: ajustes dos modos vivos de RGB (Maxsun MS-ARGB)."""
+"""Página Luzes das Configurações: ajustes dos modos vivos de RGB."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from PySide6.QtCore import QSignalBlocker, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
@@ -27,9 +28,9 @@ class LightsPage(Page):
     ) -> None:
         super().__init__(
             "Luzes",
-            "Ajustes dos modos vivos do gabinete (Ambilight, Música, Temperatura e Corrida), "
-            "para o controlador Maxsun MS-ARGB. Os modos são escolhidos no painel, em Gabinete. "
-            "Em teste: feito sem o aparelho para conferir.",
+            "Ajustes dos modos vivos: Ambilight, Música, Temperatura e Corrida. Eles são "
+            "escolhidos no painel, em Gabinete, e aparecem quando há um aparelho que os aceite: "
+            "o controlador Maxsun MS-ARGB ou os que o OpenRGB controla. Em teste.",
         )
         self._applied = config
         self._apply, self._show_error = apply, show_error
@@ -39,6 +40,15 @@ class LightsPage(Page):
         self._timer.setSingleShot(True)
         self._timer.setInterval(APPLY_DELAY_MS)
         self._timer.timeout.connect(self.flush)
+
+        self.section("Teclado, mouse e outros aparelhos")
+        self.openrgb = Switch(config.use_openrgb)
+        self.card(
+            "Usar os aparelhos do OpenRGB",
+            "Instale o OpenRGB (openrgb.org), abra e ligue o SDK Server nele. Depois clique em "
+            "Atualizar no painel. Ao sair do modo, cada aparelho volta a como estava.",
+            self.openrgb,
+        )
 
         self.section("Ambilight")
         self.zone = combo(AMBILIGHT_ZONES, config.ambilight_zone)
@@ -64,7 +74,7 @@ class LightsPage(Page):
             self.telemetry_reverse,
         )
 
-        self.section("Canais")
+        self.section("Canais do Maxsun MS-ARGB")
         self.channels: dict[int, Switch] = {}
         self.leds: dict[int, object] = {}
         for number in CHANNELS:
@@ -94,7 +104,9 @@ class LightsPage(Page):
         for control in self._controls():
             for part in (control, *control.findChildren(QLineEdit)):
                 part.setProperty(LIVE, True)  # não vai para o config.json
-        for switch in (self.ambilight_reverse, self.telemetry_reverse, *self.channels.values()):
+        for switch in (
+            self.openrgb, self.ambilight_reverse, self.telemetry_reverse, *self.channels.values()
+        ):  # fmt: skip
             switch.toggled.connect(self._touch)
         for number, switch in self.channels.items():  # canal desligado: nada a contar
             for box in (self.leds[number], *((self.strip,) if number == 1 else ())):
@@ -106,7 +118,8 @@ class LightsPage(Page):
 
     def _controls(self) -> tuple[QWidget, ...]:
         return (
-            self.zone, self.ambilight_reverse, self.port, self.telemetry_reverse, self.strip,
+            self.openrgb, self.zone, self.ambilight_reverse, self.port, self.telemetry_reverse,
+            self.strip,
             *self.channels.values(), *self.leds.values(),
         )  # fmt: skip
 
@@ -122,11 +135,7 @@ class LightsPage(Page):
             return
         with QSignalBlocker(self.zone):
             self.zone.setCurrentIndex(max(0, self.zone.findData(zone)))
-        self._applied = RgbLiveConfig(
-            self._applied.active_channels, self._applied.channel_led_counts, zone,
-            self._applied.channel_physical_leds, self._applied.ambilight_reverse,
-            self._applied.telemetry_reverse, self._applied.telemetry_port,
-        )  # fmt: skip
+        self._applied = replace(self._applied, ambilight_zone=zone)
 
     def current(self) -> RgbLiveConfig:
         """O que está na tela; `ValueError` com o motivo se não for uma combinação válida."""
@@ -145,7 +154,7 @@ class LightsPage(Page):
         return RgbLiveConfig(
             active, counts, self.zone.currentData(), physical,
             self.ambilight_reverse.isChecked(), self.telemetry_reverse.isChecked(),
-            self.port.value(),
+            self.port.value(), self.openrgb.isChecked(),
         )  # fmt: skip
 
     def flush(self) -> None:

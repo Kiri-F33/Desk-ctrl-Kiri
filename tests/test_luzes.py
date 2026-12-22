@@ -37,8 +37,10 @@ def test_a_pagina_mostra_o_que_esta_gravado(qapp) -> None:
         channel_physical_leds={1: 26},
         ambilight_reverse=True,
         telemetry_port=5400,
+        use_openrgb=False,
     )
     page, aplicados, _ = _page(config)
+    assert not page.openrgb.isChecked()
     assert page.zone.currentData() == "left"
     assert page.ambilight_reverse.isChecked() and not page.telemetry_reverse.isChecked()
     assert page.port.value() == 5400
