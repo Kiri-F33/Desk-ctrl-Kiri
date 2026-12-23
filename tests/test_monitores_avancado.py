@@ -56,10 +56,14 @@ class Backend:
         self.reads = 0
         self.off = 0
         self.writes = []
+        self.gone = set()  # telas que o Windows nem lista (o LG, dormindo)
+        self.mute = set()  # telas que o Windows lista, mas não respondem (o Dell, dormindo)
 
     def displays(self):
-        yield 1, "D1", True, "LG", "id-1"
-        yield 2, "D2", False, "Dell", "id-2"
+        if 1 not in self.gone:
+            yield 1, "D1", True, "LG", "id-1"
+        if 2 not in self.gone:
+            yield 2, "D2", False, "Dell", "id-2"
 
     @contextmanager
     def physical(self, handle):
@@ -74,11 +78,13 @@ class Backend:
 
     def read(self, handle, code=0x10):
         self.reads += 1
-        if (handle, code) not in self.vcp:
+        if (handle, code) not in self.vcp or handle in self.mute:
             raise OSError("sem suporte")
         return 0, self.vcp[handle, code][0], 100
 
     def write(self, handle, raw, code=0x10):
+        if handle in self.mute:
+            raise OSError("sem resposta")
         self.writes.append((handle, raw))
         self.vcp[handle, code][0] = raw
 
@@ -118,7 +124,9 @@ class Service:
             lambda: settings, manager, Rgb(), SimpleNamespace(), sleep=lambda s: None
         )
         self.actions = []
+        self.errors = []
         self.locked = False
+        self.on_level_request = lambda action: None
 
     @property
     def state(self):
@@ -129,8 +137,12 @@ class Service:
         self.run(action)
 
     def run(self, action):
+        self.real.on_level_request = self.on_level_request
         self.real.submit(action)
-        self.real._execute(self.real._queue.get_nowait())
+        try:
+            self.real._execute(self.real._queue.get_nowait())
+        except OSError as error:  # como no app: vira aviso, e o serviço continua
+            self.errors.append(str(error))
 
     def levels(self):
         return {m.monitor_id: m.brightness for m in self.state.monitors}
@@ -175,6 +187,15 @@ class Robot:
 
     def levels(self):
         return self.service.levels()
+
+    def screens(self):
+        """O brilho de verdade em cada monitor, seja o que for que o app pense."""
+        return {n: self.service.backend.vcp[n, 0x10][0] for n in (1, 2)}
+
+    def retry(self, times=1):
+        for _ in range(times):
+            self.auto._try_restore()
+            self.auto.on_state()
 
 
 # ---------- gravação ----------
@@ -509,8 +530,192 @@ def test_reaplica_ao_acordar_menos_no_monitor_marcado(qapp):
     robot.auto.on_state()
     for screen in (1, 2):  # o monitor acordou com outro brilho
         robot.service.backend.vcp[screen, 0x10][0] = 100
+    robot.auto.on_system_event()
     robot.auto._after_event()
     assert robot.levels() == {"id-1": 40, "id-2": 100}
+
+
+IDLE = {"idle_enabled": True, "idle_seconds": 60, "idle_brightness": 0, "auto_apply": True}
+
+
+def dimmed(**settings):
+    robot = Robot(DisplaySettings(**{**IDLE, **settings}))
+    robot.auto.on_state()
+    robot.queries.idle = 61
+    robot.auto._watch()
+    robot.auto.on_state()
+    assert robot.screens() == {1: 0, 2: 0}
+    return robot
+
+
+def wake(robot):
+    robot.queries.idle = 0
+    robot.auto._watch()
+    robot.auto.on_state()
+
+
+@pytest.mark.parametrize("asleep", ["gone", "mute"])
+def test_monitor_que_demora_a_acordar_recebe_o_brilho_depois(qapp, asleep):
+    robot = dimmed()
+    getattr(robot.service.backend, asleep).add(1)
+    wake(robot)  # a tela 1 ainda está apagada: recusa o pedido
+    assert robot.service.errors and robot.screens() == {1: 0, 2: 70}
+    assert robot.auto.known["id-1"] == 40  # o escurecido não vira a escolha da pessoa
+    robot.retry(2)
+    assert robot.screens()[1] == 0 and robot.auto._restore_timer.isActive()
+    getattr(robot.service.backend, asleep).clear()
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 70} and robot.auto.known["id-1"] == 40
+    assert not robot.auto._restoring and not robot.auto._restore_timer.isActive()
+
+
+def test_volta_o_brilho_mesmo_depois_de_acabarem_as_tentativas(qapp):
+    robot = dimmed()
+    robot.service.backend.gone.add(1)
+    wake(robot)
+    robot.retry(6)
+    assert not robot.auto._restore_timer.isActive()  # não fica procurando para sempre
+    robot.service.backend.gone.clear()
+    robot.service.run(MenuAction("refresh_monitors"))  # abriram o painel, por exemplo
+    robot.auto.on_state()
+    assert robot.auto.known["id-1"] == 40 and robot.auto._restore_timer.isActive()
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 70}
+
+
+def test_monitor_mudo_ao_acordar_nao_e_escurecido_por_software(qapp):
+    robot = Robot(DisplaySettings(**IDLE))
+    robot.auto.on_state()
+    robot.queries.idle = 61
+    robot.auto._watch()
+    robot.service.backend.mute.add(2)
+    robot.auto.on_system_event()  # a tela dormiu e o app releu os monitores
+    robot.auto._after_event()
+    robot.auto.on_state()
+    wake(robot)
+    robot.retry(2)
+    assert robot.service.real.manager.soft_levels == {"D2": 100}
+    robot.service.backend.mute.clear()
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 70} and robot.service.real.manager.soft_levels == {}
+
+
+def test_hibernar_nao_troca_o_ultimo_brilho_pelo_do_monitor(qapp):
+    robot = Robot(DisplaySettings(auto_apply=True))
+    robot.auto.on_state()
+    robot.service.backend.vcp[1, 0x10][0] = 100  # voltou no brilho de fábrica
+    robot.service.backend.gone.add(2)
+    robot.auto.on_system_event()
+    robot.service.run(MenuAction("refresh_monitors"))  # outra leitura antes da hora
+    robot.auto.on_state()
+    assert robot.auto.known == {"id-1": 40, "id-2": 70}
+    robot.auto._after_event()
+    robot.auto.on_state()
+    assert robot.screens()[1] == 40
+    robot.service.backend.gone.clear()
+    robot.service.backend.vcp[2, 0x10][0] = 100
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 70}
+
+
+def test_ligar_o_pc_com_o_monitor_ainda_mudo(qapp):
+    robot = Robot.__new__(Robot)
+    known = {"id-1": 12, "id-2": 33, "soft:id-2": 35}
+    settings = DisplaySettings(brightness_at_startup=True)
+    made = Service(settings)
+    made.backend.mute.add(2)
+    made.run(MenuAction("refresh_monitors"))
+    robot.service, robot.settings, robot.queries = made, settings, Queries()
+    robot.auto = Automation(
+        made, lambda: settings, queries=robot.queries,
+        load_known=lambda: dict(known), save_known=lambda levels: None,
+    )  # fmt: skip
+    robot.auto.start()
+    robot.auto.on_state()
+    robot.auto.on_state()
+    assert made.real.manager.soft_levels == {"D2": 100}
+    made.backend.mute.clear()
+    robot.retry()
+    assert robot.screens() == {1: 12, 2: 33}
+
+
+def test_quem_mexe_no_brilho_enquanto_o_app_insiste_manda(qapp):
+    robot = dimmed()
+    robot.service.backend.gone.add(1)
+    wake(robot)
+    robot.service.run(MenuAction("set_monitor_brightness", 55, "D2"))
+    robot.auto.on_state()
+    robot.service.backend.gone.clear()
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 55} and robot.auto.known["id-2"] == 55
+
+
+def test_escurecer_de_novo_antes_de_confirmar_guarda_o_brilho_certo(qapp):
+    robot = dimmed()
+    robot.service.backend.mute.add(1)
+    wake(robot)
+    robot.queries.idle = 61
+    robot.auto._watch()
+    robot.service.backend.mute.clear()
+    wake(robot)
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 70}
+
+
+def test_monitor_que_arredonda_nao_vai_perdendo_brilho_a_cada_volta(qapp):
+    robot = Robot(DisplaySettings(auto_apply=True))
+    robot.auto.on_state()
+    backend = robot.service.backend
+    write = backend.write
+    backend.write = lambda handle, raw, code=0x10: write(handle, max(0, raw - 1), code)
+    for _ in range(3):
+        backend.vcp[1, 0x10][0] = 100
+        robot.auto.on_system_event()
+        robot.auto._after_event()
+        robot.auto.on_state()
+    assert robot.screens()[1] == 39 and robot.auto.known["id-1"] == 40
+
+
+def test_monitor_que_nao_obedece_para_de_ser_cobrado(qapp):
+    robot = Robot(DisplaySettings(auto_apply=True))
+    robot.auto.on_state()
+    robot.service.backend.vcp[1, 0x10][0] = 100
+    robot.service.backend.write = lambda *args: None
+    robot.auto.on_system_event()
+    robot.auto._after_event()
+    robot.auto.on_state()
+    robot.retry(6)
+    assert not robot.auto._restoring and not robot.auto._restore_timer.isActive()
+
+
+def test_leitura_que_falha_por_inteiro_nao_encerra_as_tentativas(qapp):
+    robot = dimmed()
+    wake(robot)
+    backend, displays = robot.service.backend, robot.service.backend.displays
+    backend.vcp[1, 0x10][0] = 0
+
+    def fail():
+        raise OSError("sem monitores")
+
+    backend.displays = fail
+    robot.retry()
+    assert robot.auto._restore_timer.isActive()
+    backend.displays = displays
+    robot.retry()
+    assert robot.screens() == {1: 40, 2: 70}
+
+
+def test_bloqueado_espera_para_devolver_o_brilho(qapp):
+    robot = dimmed()
+    robot.service.backend.gone.add(1)
+    wake(robot)
+    robot.service.backend.gone.clear()
+    robot.service.locked = True
+    robot.retry()
+    assert robot.screens()[1] == 0 and robot.auto._restore_timer.isActive()
+    robot.service.locked = False
+    robot.retry()
+    assert robot.screens()[1] == 40
 
 
 # ---------- atalhos e roda ----------

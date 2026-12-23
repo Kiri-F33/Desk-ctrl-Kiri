@@ -30,6 +30,9 @@ from desk_ctrl.win_events import SystemQueries, parse_keys
 SCHEDULE_TICK_MS = 10_000
 WATCH_TICK_MS = 1_000
 SAVE_KNOWN_MS = 3_000
+# Um monitor pode levar dezenas de segundos para responder depois de acordar.
+RESTORE_MS = (2_000, 3_000, 5_000, 8_000, 12_000, 15_000)
+SOFT = "soft:"  # ver `known_key`
 
 
 def sun_times(day: datetime, latitude: float, longitude: float) -> dict[str, datetime]:
@@ -141,10 +144,21 @@ class Automation(QObject):
         self.schedule_paused = False
         self.idle_paused = False
         self.dimmed: dict[str, int] | None = None  # brilho de antes da inatividade
+        self._dim_keys: dict[str, str] = {}  # monitor escurecido -> nome dele em `known`
+        # Brilho a devolver, até o monitor confirmar. Enquanto isso, o que ele responde não vale
+        # como escolha da pessoa: senão o brilho errado viraria o "último brilho".
+        self._restoring: dict[str, int] = {}
+        self._restore_tries = 0
+        self._restore_sent = False  # tentativa a caminho do monitor
+        self._restore_count = 0  # tentativas que o serviço já terminou
+        self._settled: dict[str, int] = {}  # o que o monitor respondeu ao confirmar
+        self._seen: set[str] = set()  # quem já respondeu desde que o app abriu
+        service.on_level_request = self._on_level_request
 
         self._flush_timer = self._single(UPDATE_INTERVAL_MS, self._flush)
         self._known_timer = self._single(SAVE_KNOWN_MS, self._write_known)
         self._event_timer = self._single(0, self._after_event)
+        self._restore_timer = self._single(RESTORE_MS[0], self._try_restore)
         self._schedule_timer = QTimer(self)
         self._schedule_timer.setInterval(SCHEDULE_TICK_MS)
         self._schedule_timer.timeout.connect(self.check_schedule)
@@ -177,7 +191,7 @@ class Automation(QObject):
     def stop(self) -> None:
         self._started = False
         for timer in (self._flush_timer, self._event_timer, self._schedule_timer,
-                      self._watch_timer):  # fmt: skip
+                      self._watch_timer, self._restore_timer):  # fmt: skip
             timer.stop()
         if self._known_timer.isActive():
             self._known_timer.stop()
@@ -247,17 +261,97 @@ class Automation(QObject):
         state = self._service.state
         if not state.applying_brightness and not self._pending:
             self._recent.clear()
-        if not state.monitors:
+        current = {known_key(m): m.brightness for m in state.monitors}
+        if state.restored[0] != self._restore_count:
+            self._after_restore(state.restored, current)
+        if not current:
             return
+        self._seen |= current.keys()
         if not self._ready:
             self._ready = True
             self._on_first_monitors()
             return
         if self.dimmed is None and not state.applying_brightness:
-            levels = {**self.known, **{known_key(m): m.brightness for m in state.monitors}}
+            self._hold_missing(current)
+            levels = dict(self.known)
+            for key, level in current.items():
+                if key not in self._restoring and self._settled.get(key) != level:
+                    self._settled.pop(key, None)
+                    levels[key] = level
             if levels != self.known:
                 self.known = levels
                 self._known_timer.start()
+
+    # -- devolver o brilho de antes --
+
+    def _restore(self, levels: dict[str, int]) -> None:
+        """Insiste até cada monitor confirmar o brilho pedido (nomes como os de `known`)."""
+        self._restoring.update(levels)
+        self._restore_tries = 0
+        if self._restoring:
+            self._restore_timer.start(RESTORE_MS[0])
+
+    def _hold_known(self) -> None:
+        """Daqui até confirmar, vale o último brilho e não o que o monitor responder."""
+        seen = {key: level for key, level in self.known.items() if key in self._seen}
+        self._restoring = {**seen, **self._restoring}
+
+    def _hold_missing(self, current: dict[str, int]) -> None:
+        """Quem sumiu recebe o brilho de volta quando reaparecer, mesmo sem aviso do Windows."""
+        if self._settings().auto_apply:
+            for key in self._seen - current.keys():
+                if not key.startswith(SOFT) and key in self.known:
+                    self._restoring.setdefault(key, self.known[key])
+        idle = not self._restore_sent and not self._restore_timer.isActive()
+        if idle and not self._event_timer.isActive() and self._restoring.keys() & current.keys():
+            self._restore({})
+
+    def _try_restore(self) -> None:
+        self._restore_timer.stop()
+        if self.dimmed is not None or self._restore_sent or not self._restoring:
+            return  # escurecido: quem devolve o brilho é o `_wake`
+        if self._service.locked:  # o pedido seria descartado
+            self._restore_timer.start(RESTORE_MS[0])
+            return
+        self._restore_tries += 1
+        last = self._restore_tries >= len(RESTORE_MS)
+        # Monitor mudo aparece como "por software". Escurecer a imagem dele agora somaria com o
+        # brilho de verdade assim que ele respondesse: só na última tentativa.
+        levels = {
+            key: level for key, level in self._restoring.items()
+            if last or not (key.startswith(SOFT) and key.removeprefix(SOFT) in self._restoring)
+        }  # fmt: skip
+        self._restore_sent = True
+        self._service.submit(MenuAction("restore_known", levels))
+
+    def _after_restore(self, restored: tuple, current: dict[str, int]) -> None:
+        self._restore_count, confirmed = restored
+        self._restore_sent = False
+        for key, level in confirmed:
+            if self._restoring.get(key) == level:
+                del self._restoring[key]
+                self._restoring.pop(SOFT + key, None)
+                if key in current:
+                    self._settled[key] = current[key]
+        if not self._restoring or self._restore_timer.isActive():
+            return
+        if self._restore_tries < len(RESTORE_MS):
+            self._restore_timer.start(RESTORE_MS[self._restore_tries])
+            return
+        # Quem responde e não obedece fica como está; quem não apareceu continua esperado.
+        self._restoring = {k: v for k, v in self._restoring.items() if k not in current}
+
+    def _on_level_request(self, action: MenuAction) -> None:
+        """Pedido novo de brilho (painel, roda, atalho, horário) vale mais que o de antes."""
+        if action.kind == "set_levels":
+            devices = action.value[0]
+        else:
+            devices = [m.device_name for m in self._monitors()
+                       if action.device_name in (None, m.device_name)]  # fmt: skip
+        for m in self._monitors():
+            if m.device_name in devices:
+                self._restoring.pop(known_key(m), None)
+                self._settled.pop(known_key(m), None)
 
     def _write_known(self) -> None:
         try:
@@ -275,6 +369,7 @@ class Automation(QObject):
                 return
         if settings.brightness_at_startup:
             self.apply_known(respect_skip=False)
+            self._restore(self.known)  # ligando o PC, o monitor também pode demorar
 
     def apply_ids(self, levels: dict[str, int], speed: str = "instant") -> None:
         """Aplica brilho por id de monitor (só nos que estão ligados)."""
@@ -291,6 +386,7 @@ class Automation(QObject):
         self.apply_ids({
             m.monitor_id: self.known[known_key(m)] for m in self._monitors()
             if known_key(m) in self.known
+            and not (m.kind == "soft" and m.monitor_id in self.known)  # só demorou a responder
             and not (respect_skip and settings.prefs(m.monitor_id).skip_reapply)
         })  # fmt: skip
 
@@ -352,7 +448,10 @@ class Automation(QObject):
             return
         if settings.idle_media_blocks and self._queries.media_playing():
             return
-        before = {m.monitor_id: m.brightness for m in self._monitors()}
+        self._dim_keys = {m.monitor_id: known_key(m) for m in self._monitors()}
+        before = {
+            m.monitor_id: self._restoring.get(known_key(m), m.brightness) for m in self._monitors()
+        }
         dim = {
             i: min(v, settings.idle_brightness) for i, v in before.items()
             if not settings.prefs(i).skip_reapply
@@ -363,11 +462,13 @@ class Automation(QObject):
     def _wake(self) -> None:
         if self.dimmed is not None and self._monitors():  # sem monitor, espera ele voltar
             levels, self.dimmed = self.dimmed, None
+            by_key = {self._dim_keys.get(i, i): level for i, level in levels.items()}
             # Sem comparar com o estado: o escurecimento pode ainda estar a caminho do monitor.
-            by_device = {m.device_name: levels[m.monitor_id] for m in self._monitors()
-                         if m.monitor_id in levels}  # fmt: skip
+            by_device = {m.device_name: by_key[known_key(m)] for m in self._monitors()
+                         if known_key(m) in by_key}  # fmt: skip
             if by_device:
                 self._service.submit(MenuAction("set_levels", (by_device, "instant")))
+            self._restore(by_key)  # a tela pode estar apagada ainda: confere e insiste
 
     def set_idle_paused(self, paused: bool) -> None:
         self.idle_paused = paused
@@ -457,13 +558,18 @@ class Automation(QObject):
     # -- energia, troca de monitor e bloqueio --
 
     def on_system_event(self) -> None:
-        if self._settings().auto_refresh or self._settings().auto_apply:
-            self._event_timer.start(self._settings().event_delay_s * 1000)
+        settings = self._settings()
+        if settings.auto_apply and self.dimmed is None:
+            self._hold_known()
+        if settings.auto_refresh or settings.auto_apply:
+            self._event_timer.start(settings.event_delay_s * 1000)
 
     def _after_event(self) -> None:
+        self._event_timer.stop()
         self._service.submit(MenuAction("refresh_monitors"))
-        if self._settings().auto_apply and self.dimmed is None and self.known:
-            self._service.submit(MenuAction("restore_known", dict(self.known)))
+        if self.dimmed is None and self._restoring:
+            self._restore_tries = 0
+            self._try_restore()
 
     def on_lock(self, locked: bool) -> None:
         if not self._settings().disable_on_lock:
