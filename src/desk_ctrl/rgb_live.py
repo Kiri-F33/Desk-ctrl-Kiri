@@ -33,6 +33,7 @@ KEYS_FLOOR = 100  # brilho mínimo do Ambilight no teclado: com tema escuro, as 
 KEYS_BLACK = 12  # abaixo disto a tela está preta e a luz apaga aos poucos
 EXTRA_PERIOD_S = 1 / 30  # teclados e mouses não acompanham mais que isto
 DXGI_RETRY_S = 30  # a captura reserva gasta várias vezes mais CPU que a rápida
+SCREEN_RETRY_S = 1  # com as duas capturas perdidas: de quanto em quanto tempo tentar de novo
 SENSOR_MISSES = 5  # leituras seguidas sem temperatura (uma por segundo) até desistir
 LHM_TIMEOUT_MS = 1000  # menos que a espera de `RgbLiveEngine.stop`
 MUSIC_REMEMBER_S = 4  # a luz é medida pelo som mais forte destes segundos: volume baixo também serve
@@ -794,6 +795,7 @@ class ScreenCaptureProvider(_Provider):
         self.zone = "full"
         self._zone_changed = False
         self._retry_at = None  # na captura reserva: quando tentar a rápida de novo
+        self._worked = self._lost = False  # já leu a tela alguma vez; perdeu as duas capturas
         self.backend = _Dxgi()
         self.resources.callback(self.backend.close)
         try:
@@ -825,24 +827,41 @@ class ScreenCaptureProvider(_Provider):
             self.backend.set_zone(self.zone)
             color = self.backend.read()
         except (OSError, AttributeError):
-            self._fallback()
-            color = self.backend.read()
+            try:
+                self._fallback()
+                color = self.backend.read()
+            except OSError as error:
+                if not self._worked:
+                    raise
+                return self._wait_screen(error)
         else:
             self._retry_at = None
+        if self._lost:
+            self._lost = False
+            log.info("A captura da tela voltou")
+        self._worked = True
         return color
+
+    def _wait_screen(self, error):
+        """Na troca de tela do Windows as duas capturas falham: as luzes ficam como estão."""
+        if not self._lost:
+            self._lost = True
+            log.warning("A captura da tela parou; tentando de novo até ela voltar: %s", error)
+        self._retry_at = time.monotonic() + SCREEN_RETRY_S
 
     def read(self):
         if self._retry_at is not None and time.monotonic() >= self._retry_at:
             return self._recover()
+        if self._lost:
+            return None
         try:
             color = self.backend.read()
             if color is None and self._zone_changed and self.backend.last_pixels is not None:
                 color = self.backend._color(self.backend.last_pixels)
             self._zone_changed = False
+            self._worked = True
             return color
         except OSError:
-            if isinstance(self.backend, _Gdi):
-                raise
             return self._recover()
 
 

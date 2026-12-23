@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -722,6 +723,35 @@ def test_pedido_do_instalador_fecha_o_app(make_app):
         assert client.returncode == 0
     assert wait_for(lambda: quits == [1])
     assert not app.flyout.isVisible()
+
+
+@pytest.mark.parametrize("fecha_em, codigo", [(3.0, 0), (None, 1)])
+def test_o_instalador_nao_espera_o_app_para_sempre(monkeypatch, fecha_em, codigo):
+    """O instalador fica parado até o `--quit` terminar: com o app travado, ele tem de desistir."""
+    agora, pedidos = [0.0], []
+
+    class Aberta:
+        def __init__(self):
+            self.acquired = fecha_em is not None and agora[0] >= fecha_em
+
+        def release(self):
+            pass
+
+    def pedir(name, timeout_ms, request):
+        pedidos.append((name, request))
+        agora[0] += timeout_ms / 1000
+        return fecha_em is not None
+
+    monkeypatch.setattr(unified, "SingleInstance", Aberta)
+    monkeypatch.setattr(unified, "notify_existing_instance", pedir)
+    monkeypatch.setattr(unified, "monotonic", lambda: agora[0])
+    monkeypatch.setattr(
+        unified, "time", SimpleNamespace(sleep=lambda s: agora.__setitem__(0, agora[0] + s))
+    )
+    assert unified.quit_running_instance() == codigo
+    assert agora[0] <= 12
+    assert set(pedidos) == {(INSTANCE_SERVER_NAME, ui_qt._QUIT_REQUEST)}
+    assert codigo or len(pedidos) == 1  # pedido entregue não se repete
 
 
 def test_segunda_execucao_nao_sobe_nada_e_chama_a_primeira(monkeypatch):
