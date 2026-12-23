@@ -5,13 +5,15 @@ do teclado, nada é gravado, e poucos segundos depois do último quadro ele volt
 que o dono escolheu. Protocolo escrito a partir de documentação pública (veja o
 THIRD_PARTY_NOTICES.md) e conferido num AK820 Max de verdade, lendo as cores de volta.
 
-Pelo receptor 2,4 GHz este comando não existe: sem o cabo, quem cuida é o `ajazz_wireless`.
+Pelo receptor 2,4 GHz este comando não existe: sem o cabo, quem cuida é o `ajazz_wireless`. Os
+efeitos que o próprio teclado guarda e desenha ficam no `ajazz_effects`.
 """
 
 from __future__ import annotations
 
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from desk_ctrl.frame_stream import Color, FrameStream
 from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_SCALES
@@ -24,6 +26,7 @@ REPORT = 65  # número do relatório (0) e 64 bytes
 FRAME_COMMAND, END_COMMAND = 0x20, 0x02
 FRAME_PACKETS = 8
 HEADER_S, PACKET_S = 0.005, 0.002  # os mesmos intervalos do programa da Ajazz
+talking = threading.Lock()  # um comando e os dados dele não podem se misturar com os de outro
 RED_GAIN = 1.5  # o teclado multiplica o vermelho; acima de 170 a conta estoura e ele escurece
 
 
@@ -88,34 +91,50 @@ def _open() -> Win32HidDevice | None:
     return Win32HidDevice.open(found.path) if found is not None else None
 
 
+def command(device, code: int, packets: int = 0, pause: float = HEADER_S) -> None:
+    """Manda um comando e lê a confirmação: sem isso, o teclado descarta os dados que vêm depois."""
+    body = bytearray(64)
+    body[0], body[1], body[8] = 0x04, code, packets
+    device.set_feature(b"\0" + bytes(body))
+    time.sleep(pause)
+    reply = device.get_feature(0, REPORT)
+    if reply[1:3] != bytes((0x04, code)) or reply[4] != 1:
+        raise OSError("O teclado Ajazz recusou o comando de luz")
+
+
 class AjazzStream(FrameStream):
     name = "ajazz"
     lost = "O teclado Ajazz parou de responder. Confira o cabo."
 
-    def __init__(self) -> None:
+    def __init__(self, level: Callable[[], int | None] = lambda: None) -> None:
         super().__init__(_open)
+        self._level = level  # brilho escolhido só para o teclado; None: o do modo vivo
+        self._seen: tuple[Sequence[Color] | None, Color] | None = None
 
     def encode(self, strip: Sequence[Color] | None, solid: Color, brightness: int) -> bytes:
-        return frame(strip, solid, brightness)
+        self._seen = strip, solid
+        own = self._level()
+        return frame(strip, solid, brightness if own is None else own)
 
-    def _command(self, command: int, packets: int = 0) -> None:
-        body = bytearray(64)
-        body[0], body[1], body[8] = 0x04, command, packets
-        self._device.set_feature(b"\0" + bytes(body))
-        time.sleep(HEADER_S)
-        # Sem ler a confirmação, o teclado descarta o quadro.
-        reply = self._device.get_feature(0, REPORT)
-        if reply[1:3] != bytes((0x04, command)) or reply[4] != 1:
-            raise OSError("O teclado Ajazz recusou o comando de luz")
+    def colors(self) -> dict[int, Color]:
+        """A cor de cada tecla agora, antes do brilho; vazio até o primeiro quadro."""
+        if self._seen is None:
+            return {}
+        strip, solid = self._seen
+        last = len(strip) - 1 if strip else 0
+        return {key: strip[round(at * last)] if strip else solid for key, at in PLACES.items()}
 
     def send(self, body: bytes) -> None:
-        self._command(FRAME_COMMAND, FRAME_PACKETS)
-        for at in range(0, len(body), 64):
-            self._device.set_feature(b"\0" + body[at : at + 64])
-            time.sleep(PACKET_S)
-        self._command(END_COMMAND)
+        with talking:
+            command(self._device, FRAME_COMMAND, FRAME_PACKETS)
+            for at in range(0, len(body), 64):
+                self._device.set_feature(b"\0" + body[at : at + 64])
+                time.sleep(PACKET_S)
+            command(self._device, END_COMMAND)
 
 
-def open_stream(wait: bool = False) -> AjazzStream | None:
+def open_stream(
+    wait: bool = False, level: Callable[[], int | None] = lambda: None
+) -> AjazzStream | None:
     """None sem o teclado no cabo; com `wait`, fica à espera dele."""
-    return AjazzStream() if wait or is_present() else None
+    return AjazzStream(level) if wait or is_present() else None

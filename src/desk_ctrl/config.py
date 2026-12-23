@@ -30,6 +30,10 @@ VISUAL_CLASSICO = "classico"
 VISUALS = (VISUAL_MODERNO, VISUAL_CLASSICO)
 DEFAULT_VISUAL = VISUAL_MODERNO
 
+PANEL_NOVO = "novo"
+PANEL_CLASSICO = "classico"  # o painel de até a versão 0.1.9
+PANELS = (PANEL_NOVO, PANEL_CLASSICO)
+
 INTERVAL_MIN_S, INTERVAL_MAX_S = 1, 3600
 THRESHOLD_MIN, THRESHOLD_MAX = 5, 50
 ALIAS_MAX = 40  # caracteres de um apelido
@@ -46,6 +50,7 @@ class Config:
     icons: dict[str, str] = field(default_factory=dict)  # id -> tipo do ícone; ausente = automático
     off_bar: list[str] = field(default_factory=list)  # ids que o usuário tirou da barra
     visual: str = DEFAULT_VISUAL  # aparência da interface: um de VISUALS
+    panel_style: str = PANEL_NOVO  # o painel que abre no clique: um de PANELS
     follow_translucenttb: bool = True  # fundo do painel (só no Moderno) segue o TranslucentTB
     dualsense_battery: bool = False  # põe o controle no modo completo para ler a bateria sem fio
     lite_mode: bool = False  # sem nenhuma animação
@@ -217,6 +222,8 @@ def from_dict(data: object) -> Config:
         cfg.mode = MODE_TASKBAR
     if cfg.visual not in VISUALS:
         cfg.visual = DEFAULT_VISUAL
+    if cfg.panel_style not in PANELS:
+        cfg.panel_style = PANEL_NOVO
     return cfg
 
 

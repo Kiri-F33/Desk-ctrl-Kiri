@@ -33,10 +33,16 @@ KEEP_S = 1.5  # o teclado volta ao efeito dele depois de uns 5 s sem quadro
 MISSED_S = 0.1  # uma falha do rádio: tenta de novo logo
 ASLEEP_S = 1.0  # duas seguidas: está dormindo, e basta chamar de vez em quando
 CABLE_S = 2.0  # de quanto em quanto tempo confere se o cabo foi ligado
+RELEASE_S = 5.2  # um efeito mandado antes disso aparece como colunas verdes até o teclado voltar
+_bars_at = float("-inf")  # o último quadro que o teclado recebeu, de qualquer `WirelessStream`
 
 BLACK, WHITE, KEEP = 0x00, 0x06, 0x64
 # Tom, em graus, de cada cor: vermelho, laranja, amarelo, verde e azul.
 HUES = {0x07: 0, 0x08: 30, 0x09: 60, 0x0B: 120, 0x0A: 240}
+SHOWN = {BLACK: (0, 0, 0), WHITE: (255, 255, 255)} | {  # como cada uma aparece nas teclas
+    code: tuple(round(255 * c) for c in colorsys.hsv_to_rgb(hue / 360, 1, 1))
+    for code, hue in HUES.items()
+}
 STICKY = 10  # graus a mais que outra cor precisa ganhar para tomar o lugar da atual
 DARK, DARK_GRAY = 20, 112  # o Ambilight clareia a cena preta até 110
 
@@ -60,11 +66,34 @@ def nearest(color: Color, before: int | None = None) -> int:
     return min(HUES, key=distance)
 
 
+def message(header: bytes, data: bytes) -> bytes:
+    """Um relatório para o receptor: comando, tamanho e parte; os dados; e a soma de tudo."""
+    body = (b"\0" + header + data).ljust(REPORT - 1, b"\0")
+    return body + bytes((sum(body) & 0xFF,))
+
+
+def exchange(device, report: bytes) -> bool:
+    """Manda e espera o teclado confirmar; False se ele não respondeu."""
+    for _ in range(TRIES):
+        device.write(report)
+        until = time.monotonic() + REPLY_S
+        while (left := until - time.monotonic()) > 0:
+            reply = device.read(REPORT, max(1, round(left * 1000)))
+            # A leitura da bateria usa o mesmo canal: a resposta dela também passa por aqui.
+            if reply is not None and reply[1:4] == report[1:4]:
+                return True
+    return False
+
+
 def bars(code: int, columns: Sequence[int]) -> bytes:
     """O comando que pinta de `code` só estas colunas, de cima a baixo."""
     heights = bytes(ROWS if column in columns else 0 for column in range(COLUMNS))
-    body = (b"\0" + BARS + bytes((code, KEEP, 0)) + heights).ljust(REPORT - 1, b"\0")
-    return body + bytes((sum(body) & 0xFF,))
+    return message(BARS, bytes((code, KEEP, 0)) + heights)
+
+
+def busy_for() -> float:
+    """Quantos segundos esperar, depois de um modo vivo, para mandar um efeito do teclado."""
+    return max(0.0, _bars_at + RELEASE_S - time.monotonic())
 
 
 def find() -> HidCollection | None:
@@ -121,19 +150,16 @@ class WirelessStream(FrameStream):
             self._cable, self._cable_at = ajazz_light.is_present(), now
         return self._cable
 
-    def _paint(self, report: bytes) -> bool:
-        """Manda e espera o teclado confirmar; False se ele não respondeu."""
-        for _ in range(TRIES):
-            self._device.write(report)
-            until = time.monotonic() + REPLY_S
-            while (left := until - time.monotonic()) > 0:
-                reply = self._device.read(REPORT, max(1, round(left * 1000)))
-                # A leitura da bateria usa o mesmo canal: a resposta dela também passa por aqui.
-                if reply is not None and reply[1:4] == BARS:
-                    return True
-        return False
+    def colors(self) -> dict[int, Color]:
+        """A cor pronta de cada tecla agora; vazio até o primeiro quadro."""
+        chosen = self._chosen
+        if None in chosen:
+            return {}
+        last = COLUMNS - 1
+        return {k: SHOWN[chosen[round(at * last)]] for k, at in ajazz_light.PLACES.items()}
 
     def send(self, body: bytes) -> None:
+        global _bars_at
         now = time.monotonic()
         if self._yield_to_cable():
             self._shown = None
@@ -147,10 +173,11 @@ class WirelessStream(FrameStream):
                 return
             columns = list(range(COLUMNS))
         for code in dict.fromkeys(body[c] for c in columns):
-            if not self._paint(bars(code, [c for c in columns if body[c] == code])):
+            if not exchange(self._device, bars(code, [c for c in columns if body[c] == code])):
                 pause = ASLEEP_S if shown is None else MISSED_S
                 self._shown, self._quiet_until = None, time.monotonic() + pause
                 return
+            _bars_at = time.monotonic()
         self._shown, self._sent_at = body, time.monotonic()
 
 

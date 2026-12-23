@@ -9,8 +9,9 @@ from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from desk_ctrl import motion
+from desk_ctrl.look import look
 from desk_ctrl.motion_blocks import NONE
-from desk_ctrl.ui_qt import paint_charge
+from desk_ctrl.ui_qt import paint_ring
 
 SIZE = QSize(76, 32)
 DEMO_MS = 620  # mais devagar que na interface: dá para ver o movimento
@@ -147,8 +148,11 @@ class MotionDemo(QWidget):
             painter.restore()
 
     def _charging(self, painter, rect, style, t) -> None:
-        self._card(painter, rect, self._soft(26))
-        paint_charge(painter, rect, t * 2 % 1.0, style, self._ink.lightness() > 128)
+        side = min(rect.width(), rect.height())
+        box = QRectF(0, 0, side, side)
+        box.moveCenter(rect.center())
+        charge = QColor(look(self._ink.lightness() > 128).charge)
+        paint_ring(painter, box, 72, charge, self._soft(70), style, t * 2 % 1.0)
 
     def _slider(self, painter, rect, style, t) -> None:
         ease = motion.spring if style == "spring" else motion.smooth

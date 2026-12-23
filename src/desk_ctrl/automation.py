@@ -333,6 +333,9 @@ class Automation(QObject):
                 self._restoring.pop(SOFT + key, None)
                 if key in current:
                     self._settled[key] = current[key]
+                if self.known.get(key) != level:  # o brilho pedido veio de um horário
+                    self.known = {**self.known, key: level}
+                    self._known_timer.start()
         if not self._restoring or self._restore_timer.isActive():
             return
         if self._restore_tries < len(RESTORE_MS):
@@ -362,8 +365,9 @@ class Automation(QObject):
     def _on_first_monitors(self) -> None:
         settings = self._settings()
         if settings.schedule_enabled and settings.schedule:
-            self._last_event = event_marker(neighbours(settings, self._clock()))
-            if settings.schedule_at_startup:
+            found = neighbours(settings, self._clock())
+            self._last_event = event_marker(found)
+            if settings.schedule_at_startup and found is not None:
                 self._last_event = None
                 self.check_schedule()
                 return
@@ -391,11 +395,12 @@ class Automation(QObject):
         })  # fmt: skip
 
     def _levels_of(self, item, individual: bool) -> dict[str, int]:
+        """O brilho de cada monitor no horário, também dos que sumiram da lista (dormindo)."""
+        ids = [m.monitor_id for m in self._monitors()]
+        ids += sorted(key for key in self._seen if not key.startswith(SOFT) and key not in ids)
         return {
-            m.monitor_id: (item.levels.get(m.monitor_id, item.brightness) if individual
-                           else item.brightness)
-            for m in self._monitors()
-        }  # fmt: skip
+            i: item.levels.get(i, item.brightness) if individual else item.brightness for i in ids
+        }
 
     # -- horários --
 
@@ -425,7 +430,26 @@ class Automation(QObject):
         if self.dimmed is not None:  # parado: guarda para quando a pessoa voltar
             self.dimmed = levels
             return
-        self.apply_ids(levels, speed)
+        self._apply_schedule(levels, speed, insist=not settings.schedule_animate)
+
+    def _apply_schedule(self, levels: dict[str, int], speed: str, insist: bool) -> None:
+        """Envia o horário e, como ele dispara uma vez só, insiste até cada monitor confirmar.
+
+        Com a animação, quem está acordado recebe o próximo passo logo: só se espera quem dorme.
+        """
+        monitors = self._monitors()
+        answers = self.known.keys() | self._seen  # já responderam: em "soft", só estão dormindo
+        mute = {m.monitor_id for m in monitors if m.kind == "soft" and m.monitor_id in answers}
+        asleep = mute | (levels.keys() - {m.monitor_id for m in monitors})
+        soft = {m.monitor_id for m in monitors if m.kind == "soft"} - mute  # sem DDC/CI mesmo
+        self.apply_ids({i: level for i, level in levels.items() if i not in mute}, speed)
+        settings = self._settings()
+        wanted = {
+            i: level for i, level in levels.items()
+            if (insist or i in asleep) and i not in soft and not settings.prefs(i).skip_reapply
+        }  # fmt: skip
+        if wanted:
+            self._restore({**wanted, **{SOFT + i: wanted[i] for i in mute & wanted.keys()}})
 
     # -- inatividade --
 

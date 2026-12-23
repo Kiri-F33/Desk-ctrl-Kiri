@@ -96,5 +96,5 @@ def test_so_a_bateria_baixa_leva_o_fundo_denso(flyout):
         BatteryReading("a", "Mouse", 80, "battery", True, "xenta"),
         BatteryReading("b", "Teclado", 9, "battery", True, "aula"),
     )))  # fmt: skip
-    assert [p.reading.low_battery for p in flyout._battery_pills] == [False, True]
-    assert [p.surface[3] for p in flyout._battery_pills] == [90, 231]
+    assert [p.reading.low_battery for p in flyout._battery_rings] == [False, True]
+    assert [p.surface[3] for p in flyout._battery_rings] == [90, 231]

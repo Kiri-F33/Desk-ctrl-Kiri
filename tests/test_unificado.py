@@ -17,21 +17,29 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QEvent, QObject, QRect, Qt  # noqa: E402
+from PySide6.QtNetwork import QLocalSocket  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QSystemTrayIcon  # noqa: E402
 
 from desk_ctrl import battery_unified as bu  # noqa: E402
-from desk_ctrl import unified  # noqa: E402
+from desk_ctrl import ui_qt, unified  # noqa: E402
 from desk_ctrl.app import DeskCtrlService  # noqa: E402
 from desk_ctrl.battery import Device  # noqa: E402
 from desk_ctrl.battery_common import BatteryReading  # noqa: E402
-from desk_ctrl.config import MODE_TASKBAR, MODE_TRAY, Config  # noqa: E402
+from desk_ctrl.config import (  # noqa: E402
+    MODE_TASKBAR,
+    MODE_TRAY,
+    PANEL_CLASSICO,
+    PANEL_NOVO,
+    Config,
+)
 from desk_ctrl.identity import INSTANCE_SERVER_NAME  # noqa: E402
 from desk_ctrl.monitors_ddcci import MonitorInfo  # noqa: E402
 from desk_ctrl.taskbar import Rect  # noqa: E402
 from desk_ctrl.taskbar_widget import TaskbarWidget  # noqa: E402
 from desk_ctrl.tray import MenuAction  # noqa: E402
-from desk_ctrl.ui_qt import BatteryPill, _DeviceIcon  # noqa: E402
+from desk_ctrl.ui_classic import ClassicFlyout  # noqa: E402
+from desk_ctrl.ui_qt import BatteryRing, DeskCtrlFlyout, _DeviceIcon  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_THREAD = threading.main_thread().ident
@@ -154,7 +162,10 @@ class Harness:
             dark_detector=lambda: True,
         )
         self.controller = self.host.controller
-        self.flyout = self.host.flyout
+
+    @property
+    def flyout(self):
+        return self.host.flyout
 
     def _write_startup(self, enabled):
         self.startup["writes"].append(enabled)
@@ -199,7 +210,7 @@ def make_app(qapp, monkeypatch, tmp_path):
 
 
 def pill_for(flyout, key):
-    return next(p for p in flyout.findChildren(BatteryPill) if p.reading.key == key)
+    return next(p for p in flyout.findChildren(BatteryRing) if p.reading.key == key)
 
 
 # ---------- uma fonte, três telas ----------
@@ -210,7 +221,7 @@ def test_mesma_leitura_chega_ao_icone_ao_widget_e_ao_painel(make_app):
     app.start()
     assert wait_for(lambda: {"mchose_v9", "xenta", "sonix:05AC:024F"} <= app.device_ids())
     assert wait_for(lambda: len(app.widget._statuses) == 3)
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
 
     tray_levels = {key: icon.toolTip() for key, icon in app.controller._icons.items()}
     assert "80%" in tray_levels["mchose_v9"]
@@ -218,7 +229,7 @@ def test_mesma_leitura_chega_ao_icone_ao_widget_e_ao_painel(make_app):
     assert "61%" in tray_levels["sonix:05AC:024F"]
     widget_levels = {s.device.id: s.device.level for s in app.widget._statuses}
     assert widget_levels == {"mchose_v9": 80, "xenta": 55, "sonix:05AC:024F": 61}
-    panel_levels = {p.reading.key: p.reading.percent for p in app.flyout._battery_pills}
+    panel_levels = {p.reading.key: p.reading.percent for p in app.flyout._battery_rings}
     assert panel_levels == widget_levels  # os MESMOS dados nas três telas
     assert [r.key for r in app.service.state.batteries] == ["mchose_v9", "xenta", "sonix:05AC:024F"]
 
@@ -226,7 +237,7 @@ def test_mesma_leitura_chega_ao_icone_ao_widget_e_ao_painel(make_app):
 def test_mudanca_de_leitura_chega_as_tres_telas(make_app):
     app = make_app()
     app.start()
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
     app.base.readings = (replace(V9, percent=77), X11)
     app.service.submit(MenuAction("refresh_batteries"))
     assert wait_for(lambda: "77%" in app.controller._icons["mchose_v9"].toolTip())
@@ -271,7 +282,7 @@ def test_clique_no_icone_e_no_widget_abre_e_fecha_o_mesmo_painel(make_app):
     app.controller._icons["xenta"].activated.emit(trigger)  # e o ícone fecha o do widget
     assert not app.flyout.isVisible()
     assert panels == {id(app.flyout)}
-    assert len(app.flyout.findChildren(BatteryPill)) == 3
+    assert len(app.flyout.findChildren(BatteryRing)) == 3
 
 
 def test_clique_com_o_botao_direito_nao_abre_o_painel(make_app):
@@ -295,7 +306,7 @@ def test_sem_aparelho_o_icone_neutro_abre_o_painel(make_app):
     assert app.controller._icons == {}
     app.controller._placeholder.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
     assert app.flyout.isVisible()
-    assert app.flyout.findChildren(BatteryPill) == []  # só o aviso; monitores e RGB seguem lá
+    assert app.flyout.findChildren(BatteryRing) == []  # só o aviso; monitores e RGB seguem lá
 
 
 def test_painel_abre_junto_de_onde_se_clicou(make_app, monkeypatch):
@@ -355,12 +366,13 @@ def test_abrir_painel_e_configuracoes_nao_pisca_janelas_soltas(make_app):
     QApplication.instance().installEventFilter(watch)
     try:
         app.host.show_panel()
-        assert wait_for(lambda: app.flyout._sliders and app.flyout._battery_pills)
+        assert wait_for(lambda: app.flyout._sliders and app.flyout._battery_rings)
         app.host.open_settings()
         QApplication.processEvents()
     finally:
         QApplication.instance().removeEventFilter(watch)
-    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "HubSettingsWindow"]
+    # O brilho em volta do painel é uma janela só dele, de propósito.
+    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "Halo", "HubSettingsWindow"]
 
 
 def test_reabrir_as_configuracoes_nao_acumula_janelas(make_app):
@@ -391,7 +403,7 @@ def test_receptor_do_x11_nao_duplica(make_app, monkeypatch):
     assert wait_for(lambda: len(app.controller._icons) == 3)
     xentas = [k for k in app.controller._icons if k.startswith(("xenta", "sonix:1D57"))]
     assert xentas == ["xenta"]
-    assert len([p for p in app.flyout.findChildren(BatteryPill) if "X11" in p.reading.name]) == 1
+    assert len([p for p in app.flyout.findChildren(BatteryRing) if "X11" in p.reading.name]) == 1
     assert chamadas and all(c == {"sonix"} for c in chamadas)
 
 
@@ -402,7 +414,7 @@ def test_falha_do_ak820_nao_afeta_os_outros(make_app):
     app = make_app(ak820=quebra)
     app.start()
     assert wait_for(lambda: app.device_ids() == {"mchose_v9", "xenta"})
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 2)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 2)
     assert "80%" in app.controller._icons["mchose_v9"].toolTip()
     assert app.service.state.status_message == ""  # a falha do AK820 não vira erro do app
 
@@ -438,7 +450,8 @@ def test_apelido_e_icone_escolhido_aparecem_no_painel_e_na_bandeja(make_app):
     )
     app = make_app(cfg=cfg)
     app.start()
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
+    assert wait_for(lambda: len(app.device_ids()) == 3)  # a bandeja vem de outra thread
     v9 = pill_for(app.flyout, "mchose_v9")
     assert v9.reading.name == "Mouse da mesa"
     assert "Mouse da mesa" in v9.toolTip()
@@ -454,11 +467,41 @@ def test_apelido_e_icone_escolhido_aparecem_no_painel_e_na_bandeja(make_app):
 def test_apelido_novo_salvo_nas_configuracoes_chega_ao_painel(make_app):
     app = make_app()
     app.start()
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
     novo = replace(app.cfg, aliases={"mchose_v9": "Mouse renomeado"})
     app.cfg = novo
     app.host._on_settings_saved(novo, app.host.display)
     assert wait_for(lambda: pill_for(app.flyout, "mchose_v9").reading.name == "Mouse renomeado")
+
+
+def test_trocar_o_painel_nas_configuracoes_vale_na_hora(make_app):
+    app = make_app()
+    app.start()
+    novo = app.flyout
+    assert type(novo) is DeskCtrlFlyout and wait_for(lambda: len(novo._battery_rings) == 3)
+    app.host.show_panel()
+    escolhas = ((PANEL_CLASSICO, ClassicFlyout), (PANEL_NOVO, DeskCtrlFlyout))
+    for escolha, tipo in escolhas:
+        antes = app.host.flyout
+        fim = []
+        antes.destroyed.connect(lambda *_, fim=fim: fim.append(1))
+        app.cfg = replace(app.cfg, panel_style=escolha)
+        app.host._on_settings_saved(app.cfg, app.host.display)
+        painel = app.host.flyout
+        assert type(painel) is tipo and painel is not antes and not painel.isVisible()
+        assert painel._dark == antes._dark and len(painel._battery_rings) == 3
+        assert wait_for(lambda fim=fim: bool(fim))  # o outro não fica guardado
+        app.host.show_panel()
+        assert painel.isVisible() and painel.size() == painel.fitted_size()
+        app.host._on_settings_saved(app.cfg, app.host.display)
+        assert app.host.flyout is painel  # salvar outra coisa não troca nada
+
+
+def test_o_painel_classico_ja_abre_quando_foi_o_escolhido(make_app):
+    app = make_app(cfg=Config(panel_style=PANEL_CLASSICO))
+    app.start()
+    app.host.show_panel()
+    assert type(app.host.flyout) is ClassicFlyout and app.host.flyout.isVisible()
 
 
 def test_ids_sao_estaveis_entre_execucoes_e_nao_dependem_do_nome(make_app):
@@ -533,7 +576,7 @@ def _textos(widget):
 def test_nenhuma_tela_tem_historico(make_app):
     app = make_app()
     app.start()
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
     app.host.show_panel()
     assert not any("istórico" in t for t in _textos(app.flyout))
     app.controller.settings_requested.emit()
@@ -617,6 +660,32 @@ def test_segunda_instancia_mostra_o_painel_da_primeira(make_app):
         assert client.returncode == 0
     assert wait_for(app.flyout.isVisible)
 
+
+@pytest.mark.parametrize(("restam", "atendeu"), [(0, True), (1, False)])
+def test_app_que_desliga_logo_depois_de_ler_conta_como_atendido(monkeypatch, restam, atendeu):
+    """Quem recebe lê e desliga: às vezes isso chega antes da confirmação do envio."""
+
+    class Socket(QLocalSocket):
+        faltam = 1
+
+        def connectToServer(self, name):
+            pass
+
+        def state(self):
+            return QLocalSocket.LocalSocketState.ConnectedState
+
+        def write(self, data):
+            return len(data)
+
+        def bytesToWrite(self):
+            return self.faltam
+
+        def waitForBytesWritten(self, ms):
+            self.faltam = restam
+            return False
+
+    monkeypatch.setattr(ui_qt, "QLocalSocket", Socket)
+    assert ui_qt.notify_existing_instance("deskctrl_test", 50) is atendeu
 
 def test_pedido_do_instalador_fecha_o_app(make_app):
     app = make_app()
@@ -736,7 +805,7 @@ def test_clique_no_aparelho_do_painel_tira_e_devolve_na_barra(make_app):
     app.host._config_saver = lambda cfg: setattr(app, "cfg", cfg)
     app.start()
     assert wait_for(lambda: len(app.widget._statuses) == 3)
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
 
     def click(key):
         QTest.mouseClick(pill_for(app.flyout, key), Qt.MouseButton.LeftButton)
@@ -748,7 +817,7 @@ def test_clique_no_aparelho_do_painel_tira_e_devolve_na_barra(make_app):
     assert app.cfg.off_bar == ["xenta"]
     assert on_bar() == {"mchose_v9", "sonix:05AC:024F"}
     assert pill_for(app.flyout, "xenta").findChild(_DeviceIcon).off_bar
-    assert len(app.flyout._battery_pills) == 3  # no painel ele continua
+    assert len(app.flyout._battery_rings) == 3  # no painel ele continua
 
     # Uma leitura nova refaz os aparelhos do painel: o risco e a escolha ficam.
     app.base.readings = (V9, replace(X11, percent=56))
@@ -774,7 +843,7 @@ def test_sem_conseguir_gravar_o_aparelho_fica_na_barra(make_app):
     app = make_app(cfg=Config(mode=MODE_TASKBAR))
     app.host._config_saver = refuse
     app.start()
-    assert wait_for(lambda: len(app.flyout._battery_pills) == 3)
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
     pill = pill_for(app.flyout, "xenta")
     pill.clicked.emit("xenta")
     assert not pill.findChild(_DeviceIcon).off_bar

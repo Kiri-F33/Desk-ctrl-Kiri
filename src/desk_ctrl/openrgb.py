@@ -18,6 +18,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from desk_ctrl.frame_stream import FrameStream
 from desk_ctrl.rgb_live import RgbConfigStore
 from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_SCALES
 
@@ -291,17 +292,48 @@ class OpenRgbStream:
             self._socket.close()
 
 
-def open_stream(skip_board: bool = False) -> OpenRgbStream | None:
-    """Conecta sem mexer nas luzes; None sem o OpenRGB aberto ou sem aparelho que sirva."""
+def connect(skip_board: bool = False) -> OpenRgbStream | None:
+    """Conecta sem mexer nas luzes; None sem o OpenRGB aberto."""
     try:
         sock = open_socket()
     except OSError:
         return None
     try:
-        stream = OpenRgbStream(sock, skip_board)
+        return OpenRgbStream(sock, skip_board)
     except (OSError, struct.error) as error:
         sock.close()
         log.warning("O OpenRGB respondeu de um jeito inesperado: %s", error)
+        return None
+
+
+class OpenRgbFollower(FrameStream):
+    """O OpenRGB acompanhando outra luz: pode abrir depois do modo, fechar e voltar.
+
+    Fica conectado mesmo sem aparelho que sirva: ao abrir, o OpenRGB atende antes de terminar a
+    procura dos aparelhos, e avisa quando a lista muda.
+    """
+
+    name = "openrgb"
+    lost = OpenRgbStream.lost
+
+    def __init__(self, skip_board: bool = False, first: OpenRgbStream | None = None) -> None:
+        super().__init__(lambda: connect(skip_board))
+        self._device = first
+
+    def encode(self, strip: Sequence[Color] | None, solid: Color, brightness: int) -> tuple:
+        return strip, solid, brightness
+
+    def prepare(self) -> None:
+        self._device.start()
+
+    def send(self, body: tuple) -> None:
+        self._device.show(*body)
+
+
+def open_stream(skip_board: bool = False) -> OpenRgbStream | None:
+    """Como `connect`, e também None se nenhum aparelho servir."""
+    stream = connect(skip_board)
+    if stream is None:
         return None
     if not stream.devices:
         stream.close()

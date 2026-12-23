@@ -52,6 +52,8 @@ from desk_ctrl.altsnap_options import (
 )
 from desk_ctrl.config import (
     ALIAS_MAX,
+    PANEL_CLASSICO,
+    PANEL_NOVO,
     THRESHOLD_MAX,
     THRESHOLD_MIN,
     VISUALS,
@@ -112,6 +114,10 @@ from desk_ctrl.translucenttb import settings_paths
 from desk_ctrl.updater import Updater
 from desk_ctrl.visual import VISUAL_LABELS
 
+PANEL_CHOICES = (
+    (PANEL_NOVO, "Novo, com abas (padrão)"),
+    (PANEL_CLASSICO, "Clássico"),
+)
 THEME_CHOICES = (
     ("system", "Preferências do sistema (padrão)"),
     ("dark", "Escuro"),
@@ -361,6 +367,12 @@ class HubSettingsWindow(QWidget):
         page.card("Tema", "", self.theme)
         self.visual = combo([(key, VISUAL_LABELS[key]) for key in VISUALS], self._config.visual)
         page.card("Visual do widget", "Aparência na barra de tarefas.", self.visual)
+        self.panel_style = combo(PANEL_CHOICES, self._config.panel_style)
+        page.card(
+            "Painel",
+            "O clássico mostra tudo de uma vez, mas não tem os controles do teclado.",
+            self.panel_style,
+        )
         self.follow_glass = Switch(self._config.follow_translucenttb)
         card = page.card(
             "Painel segue o TranslucentTB",
@@ -1031,6 +1043,7 @@ class HubSettingsWindow(QWidget):
             interval_s=self.interval.value(),
             alert_threshold=self.threshold.value(),
             visual=self.visual.currentData(),
+            panel_style=self.panel_style.currentData(),
             show_asleep=self.asleep.isChecked(),
             dualsense_battery=self.dualsense.isChecked(),
             follow_translucenttb=self.follow_glass.isChecked(),

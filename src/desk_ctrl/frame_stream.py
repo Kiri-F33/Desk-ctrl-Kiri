@@ -33,15 +33,15 @@ class FrameStream:
     def __init__(self, open_device: Callable[[], object | None]) -> None:
         self._open_device = open_device
         self._device = None
-        self._frame: bytes | None = None
+        self._frame: bytes | tuple | None = None
         self._wake = threading.Condition()
         self._closing = False
         self._thread: threading.Thread | None = None
 
-    def encode(self, strip: Sequence[Color] | None, solid: Color, brightness: int) -> bytes:
+    def encode(self, strip: Sequence[Color] | None, solid: Color, brightness: int) -> bytes | tuple:
         raise NotImplementedError
 
-    def send(self, body: bytes) -> None:
+    def send(self, body: bytes | tuple) -> None:
         raise NotImplementedError
 
     def prepare(self) -> None:

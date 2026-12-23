@@ -17,7 +17,7 @@ HRESULT = ct.c_int32
 CLSCTX_INPROC_SERVER = 1
 FORWARD_ONLY = 0x30  # WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_FORWARD_ONLY
 TIMEOUT_MS = 4000
-VT_I4, VT_BSTR, VT_BOOL, VT_UI1 = 3, 8, 11, 17
+VT_I4, VT_R4, VT_R8, VT_BSTR, VT_BOOL, VT_UI1 = 3, 4, 5, 8, 11, 17
 # Posição de cada método nas tabelas das interfaces COM do WMI
 RELEASE, CONNECT_SERVER, EXEC_QUERY, GET_OBJECT, EXEC_METHOD = 2, 3, 20, 6, 24
 NEXT, GET, PUT, SPAWN_INSTANCE, GET_METHOD = 4, 4, 5, 15, 19
@@ -25,6 +25,7 @@ NEXT, GET, PUT, SPAWN_INSTANCE, GET_METHOD = 4, 4, 5, 15, 19
 
 class _Value(ct.Union):
     _fields_ = [("number", ct.c_int32), ("byte", ct.c_uint8), ("text", ct.c_void_p),
+                ("single", ct.c_float), ("double", ct.c_double),
                 ("room", ct.c_void_p * 2)]  # fmt: skip
 
 
@@ -115,6 +116,10 @@ class Wmi:
                 return value.value.byte
             if value.vt == VT_BOOL:
                 return bool(value.value.number & 0xFFFF)
+            if value.vt == VT_R4:
+                return value.value.single
+            if value.vt == VT_R8:
+                return value.value.double
             return value.value.number if value.vt == VT_I4 else None
         finally:
             self._clear(value)
@@ -133,7 +138,9 @@ class Wmi:
         finally:
             self._clear(value)
 
-    def query(self, text: str, names: tuple[str, ...]) -> list[tuple]:
+    def query(
+        self, text: str, names: tuple[str, ...], timeout_ms: int = TIMEOUT_MS
+    ) -> list[tuple]:
         """As colunas `names` de cada linha que a consulta devolve."""
         rows, pointer = [], ct.c_void_p()
         with self._text("WQL") as language, self._text(text) as wql:
@@ -145,7 +152,7 @@ class Wmi:
             while True:
                 item, count = ct.c_void_p(), ct.c_ulong()
                 found.call(
-                    NEXT, "ler", ct.c_long(TIMEOUT_MS), ct.c_ulong(1), ct.byref(item),
+                    NEXT, "ler", ct.c_long(timeout_ms), ct.c_ulong(1), ct.byref(item),
                     ct.byref(count),
                 )  # fmt: skip
                 if not count.value:

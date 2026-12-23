@@ -29,7 +29,7 @@ class LightsPage(Page):
         super().__init__(
             "Luzes",
             "Ajustes dos modos vivos: Ambilight, Música, Temperatura e Corrida. Eles são "
-            "escolhidos no painel, em Gabinete, e aparecem quando há um aparelho que os aceite: "
+            "escolhidos no painel, em Luzes, e aparecem quando há um aparelho que os aceite: "
             "o gabinete (Maxsun MS-ARGB ou ASUS AURA), o teclado Ajazz AK820 Max ou os que o "
             "OpenRGB controla. Todos acendem juntos. Em teste.",
         )
@@ -53,9 +53,9 @@ class LightsPage(Page):
         self.ajazz = Switch(config.use_ajazz)
         self.card(
             "Usar o teclado Ajazz AK820 Max",
-            "Com o cabo USB, cada tecla tem a cor exata. Sem fio, pelo receptor, é uma cor por "
-            "coluna, das sete do teclado, e sem ajuste de brilho. Não precisa do OpenRGB. Ao sair "
-            "do modo, o teclado volta ao efeito dele em alguns segundos.",
+            "Os efeitos do próprio teclado funcionam por completo pelo cabo ou sem fio. Nos modos "
+            "vivos, o cabo dá a cor exata a cada tecla; sem fio, é uma cor pronta por coluna, "
+            "sem ajuste de brilho. Não precisa do OpenRGB nem do programa da Ajazz.",
             self.ajazz,
         )
 

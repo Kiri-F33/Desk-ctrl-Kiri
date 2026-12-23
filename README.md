@@ -2,9 +2,9 @@
 
 Um painel pequeno, ao lado do relógio do Windows 11, para o brilho dos monitores, a bateria dos aparelhos sem fio e as luzes do gabinete.
 
-| Escuro | Claro | Com o TranslucentTB |
+| Baterias | Luzes do teclado | Tema claro |
 | :---: | :---: | :---: |
-| ![Painel escuro](assets/preview-dark.png) | ![Painel claro](assets/preview-light.png) | ![Painel de vidro](assets/preview-glass.png) |
+| ![Baterias](assets/preview-dark.png) | ![Luzes do teclado](assets/preview-keyboard.png) | ![Painel claro](assets/preview-light.png) |
 
 ## Instalar
 
@@ -15,11 +15,11 @@ O instalador já traz tudo o que o programa usa: não é preciso ter Python nem 
 
 O instalador ainda não tem assinatura digital. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**.
 
-Para remover, há três caminhos: **Desinstalar Desk-ctrl** no menu Iniciar, **Configurações do Windows → Aplicativos → Aplicativos instalados** ou, no próprio app, **Configurações → Geral → Desinstalar**. Suas configurações só são apagadas se você confirmar.
+Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, **Configurações do Windows → Aplicativos → Aplicativos instalados** ou, no próprio app, **Configurações → Geral → Desinstalar**. Suas configurações só são apagadas se você confirmar.
 
 ## Como usar
 
-- **Clique no widget** da barra de tarefas para abrir o painel.
+- **Clique no widget** da barra de tarefas para abrir o painel. Ele tem três abas: **Baterias**, **Monitores** e **Luzes**.
 - **Gire a roda do mouse** sobre o widget para mudar o brilho de todos os monitores, ou sobre um controle do painel para mudar só aquele.
 - **Clique na corrente**, ao lado de "Monitores", para ter um controle só para todos.
 - **Clique na engrenagem** para abrir as Configurações.
@@ -37,12 +37,14 @@ Para remover, há três caminhos: **Desinstalar Desk-ctrl** no menu Iniciar, **C
 - Apelidos e ícones à sua escolha.
 - Clique num aparelho do painel para tirar ele da barra de tarefas (o ícone fica riscado); clique de novo para voltar.
 
-**Gabinete**
-- Cor, efeito e brilho das luzes.
+**Luzes**
+- Gabinete: cor, efeito e brilho.
+- Teclado Ajazz AK820 Max (em teste): os 19 efeitos que ele já traz, com cor, arco-íris, brilho, velocidade e direção, pelo cabo ou sem fio, e um desenho do teclado aceso no painel. Ele pode acompanhar os modos vivos do gabinete ou ter um modo só dele.
 - Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max (pelo cabo ou sem fio) e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. O modo em uso volta sozinho quando o app abre. Com o modo desligado, nada fica rodando.
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
+- Prefere o painel antigo, com tudo de uma vez e sem abas? Escolha **Clássico** em **Configurações → Geral → Painel**. Ele não tem os controles do teclado.
 - Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
 - Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Animações**. O **Modo lite** tira todas.
 
@@ -72,7 +74,7 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 | Aula F75 | Receptor 2,4 GHz `3554:FA09` |
 | Ajazz AK820 Max | Receptor 2,4 GHz `05AC:024F`. O teclado não avisa que está carregando: o app deduz pela subida da bateria, em alguns minutos. |
 | Luzes Maxsun MS-ARGB | USB `0CF2:7750`. Os modos vivos vieram do projeto original e ainda não foram testados neste fork. |
-| Luzes do Ajazz AK820 Max (em teste) | Nos modos vivos, pelo cabo (USB `0C45:8009`, uma cor por tecla) ou pelo receptor 2,4 GHz (`05AC:024F`, uma cor por coluna, das sete do teclado). Não precisa do OpenRGB nem do programa da Ajazz. |
+| Luzes do Ajazz AK820 Max (em teste) | Pelo cabo (USB `0C45:8009`) ou pelo receptor 2,4 GHz (`05AC:024F`). Efeitos do teclado: completos nos dois. Modos vivos: uma cor por tecla no cabo; sem fio, uma por coluna, das sete do teclado. Não precisa do OpenRGB nem do programa da Ajazz. |
 | Luzes de outras marcas (em teste) | Pelo [OpenRGB](https://openrgb.org), nos aparelhos em que ele oferece o modo *Direct*. Veja [Teclado, mouse e outros aparelhos](#teclado-mouse-e-outros-aparelhos). Testado com o OpenRGB 1.1 e a luz de uma placa TUF GAMING B650M-E WIFI; ainda não com teclado, mouse ou fita. |
 | Luzes ASUS AURA (em teste) | USB `0B05:19AF`, testado numa TUF GAMING B650M-E WIFI. Nos modos vivos, a luz da placa e as saídas ARGB ficam todas da cor geral da tela. |
 
@@ -84,13 +86,13 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 
 ### Teclado, mouse e outros aparelhos
 
-**Ajazz AK820 Max:** ligue o teclado pelo cabo USB ou deixe o receptor 2,4 GHz no PC; em alguns segundos os modos vivos aparecem no botão de modo, em **Gabinete**. Pelo cabo, o app manda as cores direto para ele, umas 20 vezes por segundo, com o mesmo comando do modo de música do programa da Ajazz. Nada é gravado no teclado: ao sair do modo, ele volta sozinho ao efeito de antes em alguns segundos. Sem fio, o único comando que não grava na memória do teclado pinta colunas inteiras com sete cores prontas (vermelho, laranja, amarelo, verde, azul, branco e apagado), então o app escolhe a mais parecida para cada coluna; o brilho do painel não muda nada nele. O teclado continua dormindo no tempo dele, e as cores voltam quando você aperta uma tecla. Com o cabo e o receptor ligados, vale o cabo. Para não usar: **Configurações → Luzes → Usar o teclado Ajazz AK820 Max**.
+**Ajazz AK820 Max:** ligue o teclado pelo cabo USB ou deixe o receptor 2,4 GHz no PC; em alguns segundos ele aparece no painel, em **Luzes → Teclado**. **Junto do gabinete**, o padrão, faz o teclado acompanhar os modos vivos do gabinete; fora deles, fica o último efeito do teclado. Os efeitos do próprio teclado ficam gravados na memória dele e continuam sem o app; por isso o app espera você parar de mexer antes de mandar. Se o teclado estiver dormindo, a escolha chega quando você apertar uma tecla. Nos modos vivos, pelo cabo, o app manda as cores direto para ele, umas 20 vezes por segundo, com o mesmo comando do modo de música do programa da Ajazz. Isso não grava nada no teclado: ao sair do modo, ele volta sozinho ao efeito de antes em alguns segundos. Sem fio, o único comando que não grava na memória do teclado pinta colunas inteiras com sete cores prontas (vermelho, laranja, amarelo, verde, azul, branco e apagado), então o app escolhe a mais parecida para cada coluna; o brilho do painel não muda nada nesses modos. Ao trocar um modo vivo por um efeito do teclado, sem fio, a troca leva uns 5 segundos. O teclado continua dormindo no tempo dele, e as cores voltam quando você aperta uma tecla. Com o cabo e o receptor ligados, vale o cabo. Para não usar: **Configurações → Luzes → Usar o teclado Ajazz AK820 Max**.
 
 **Outras marcas:** o Desk-ctrl não conhece o protocolo de cada uma. Ele fala com o OpenRGB, que já conhece centenas de aparelhos.
 
 1. Instale o [OpenRGB](https://openrgb.org) e abra. Confira se o seu aparelho aparece lá e tem o modo *Direct*.
 2. Na aba **SDK Server**, clique em **Start Server**. O OpenRGB precisa ficar aberto.
-3. No painel do Desk-ctrl, clique em **Atualizar**. Os modos vivos aparecem no botão de modo, em **Gabinete**.
+3. No painel do Desk-ctrl, clique em **Atualizar**. Os modos vivos aparecem no botão de modo, em **Luzes**.
 
 No Ambilight, cada tecla segue a parte da tela em frente a ela; aparelhos de uma luz só seguem a cor geral. Ao sair do modo, cada aparelho volta a como estava. A conversa é só dentro do próprio PC (`127.0.0.1:6742`). Para não usar: **Configurações → Luzes → Usar os aparelhos do OpenRGB**.
 

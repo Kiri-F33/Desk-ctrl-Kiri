@@ -157,6 +157,16 @@ class LiveTests(unittest.TestCase):
         hw.return_value = None
         self.assertFalse(cpu.is_available())
 
+    def test_cpu_from_libre_hardware_monitor(self):
+        with patch.object(live, "Wmi") as wmi:
+            wmi.return_value.query.return_value = [
+                ("GPU Core", "/gpu-amd/0", 70.), ("Core (Tctl/Tdie)", "/amdcpu/0", 61.5), (None, None, None)]
+            self.assertEqual(live._lhm(), 61.5)
+            wmi.return_value.query.side_effect = OSError
+            with self.assertRaises(OSError):
+                live._lhm()
+            self.assertEqual(wmi.return_value.close.call_count, 2)
+
     def test_gpu(self):
         adl = MagicMock()
         adl.ADL2_Main_Control_Create.return_value = 0
@@ -190,8 +200,75 @@ class LiveTests(unittest.TestCase):
             screen.open()
             dx.return_value.close.assert_called_once()
             self.assertEqual(screen.read(), gdi.return_value.read.return_value)
+            with patch.object(live.time, "monotonic", return_value=live.time.monotonic() + live.DXGI_RETRY_S):
+                dx.return_value.open.side_effect = None  # a área de trabalho só demorou
+                self.assertEqual(screen.read(), dx.return_value.read.return_value)
             screen.close()
             gdi.return_value.close.assert_called_once()
+
+    def test_fast_capture_returns_after_being_lost(self):
+        """Bloquear a tela ou trocar a resolução derruba a captura rápida; a lenta é só reserva."""
+        lost = OSError(0x887A0026, "DXGI_ERROR_ACCESS_LOST")
+        fast = [Mock(), Mock(), Mock(), Mock()]
+        fast[0].read.side_effect = ["a", lost]
+        fast[1].read.side_effect = ["b", lost]
+        fast[2].open.side_effect = OSError("ainda sem a área de trabalho")
+        fast[3].read.side_effect = ["d"]
+        now, closed = [100.], []
+
+        class Slow:
+            open = set_zone = Mock()
+
+            def read(self):
+                return "lenta"
+
+            def close(self):
+                closed.append(self)
+
+        with patch.object(live, "_Dxgi", side_effect=fast), patch.object(live, "_Gdi", Slow), \
+                patch.object(live.time, "monotonic", lambda: now[0]):
+            screen = live.ScreenCaptureProvider()
+            screen.open()
+            screen.set_zone("left")
+            self.assertEqual([screen.read(), screen.read()], ["a", "b"])  # volta na mesma leitura
+            fast[0].close.assert_called_once()
+            fast[1].set_zone.assert_called_with("left")
+            self.assertEqual([screen.read(), screen.read()], ["lenta", "lenta"])
+            fast[2].close.assert_called_once()
+            now[0] += live.DXGI_RETRY_S
+            self.assertEqual(screen.read(), "d")
+            self.assertEqual(len(closed), 1)
+            screen.close()
+            fast[3].close.assert_called_once()
+
+    def temperatures(self, values):
+        provider, shown, errors = Mock(), [], []
+        values = iter(values)
+
+        def read():
+            value = next(values, "fim")
+            if value == "fim":
+                engine._stop_event.set()
+                return 50
+            return value
+
+        provider.read.side_effect = read
+        extra = Mock(show=lambda strip, solid, level: shown.append(solid))
+        now = [0.]
+        engine = live.RgbLiveEngine(
+            object(), Mock(load=Mock(return_value=live.RgbLiveConfig())),
+            gpu_factory=lambda: provider, lock_checker=lambda: False, clock=lambda: now[0],
+            sleep=lambda s: now.__setitem__(0, now[0] + s), extra_factory=lambda config: extra)
+        engine._run("temp_gpu", errors.append)
+        return shown, errors
+
+    def test_a_missed_temperature_does_not_stop_the_mode(self):
+        cold, hot = live.thermal_color(45), live.thermal_color(80)
+        self.assertEqual(self.temperatures([45, None, None, 80]), ([cold, hot], []))
+        self.assertEqual(self.temperatures([None, 80]), ([hot], []))
+        shown, errors = self.temperatures([45] + [None] * 50)
+        self.assertEqual(shown, [cold])
+        self.assertIn("Sensor de temperatura", str(errors[0]))
 
     def simulate(self, mode, values, costs):
         controller = MagicMock()
