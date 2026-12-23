@@ -44,7 +44,7 @@ def test_janela_escura_com_a_paleta_do_app_clara(qapp):
     assert lightness(window, window.nav) < DARK_LIMIT
     assert lightness(window, window.theme) < DARK_LIMIT
     # quem nasce depois também
-    window.nav.setCurrentRow(window.pages["Atalhos e mouse"])
+    window.go_to(window.pages["Atalhos e janelas"])
     window.hotkey_list.add_button.click()
     qapp.processEvents()
     assert lightness(window, window.hotkey_list.rows[0].action) < DARK_LIMIT
@@ -62,7 +62,7 @@ def test_apagar_um_controle_nao_perde_o_estilo(qapp, monkeypatch):
         save_display=lambda *_: None, apply_autostart=lambda *_: None,
     )  # fmt: skip
     window.show()
-    window.nav.setCurrentRow(window.pages["Atalhos e mouse"])
+    window.go_to(window.pages["Atalhos e janelas"])
     qapp.processEvents()
     # um atalho que já estava na janela ao abrir é apagado; o que vem depois ainda nasce escuro
     window.hotkey_list.remove(window.hotkey_list.rows[0])
@@ -117,7 +117,7 @@ NATIVE = textwrap.dedent(
     print("lista", popup.grab().toImage().pixelColor(popup.width() // 2, 4).lightness())
     window.theme.hidePopup()
 
-    window.nav.setCurrentRow(window.pages["Atalhos e mouse"])
+    window.go_to(window.pages["Atalhos e janelas"])
     window.hotkey_list.add_button.click()
     QTest.qWait(400)
     keys = window.hotkey_list.rows[0].keys.findChild(QLineEdit)

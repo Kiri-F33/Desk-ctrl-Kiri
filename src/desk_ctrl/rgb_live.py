@@ -16,6 +16,7 @@ import threading
 import time
 from uuid import UUID, uuid4
 
+from .music_bars import SoundBars
 from .rgb_ms_argb import (
     DEFAULT_CHANNELS, RGB_BRIGHTNESS_LEVELS, prepare_live_stream, selected_channels,
     validate_channel_led_counts, validate_live_brightness, write_live_channel_frames, write_live_frame,
@@ -34,6 +35,10 @@ EXTRA_PERIOD_S = 1 / 30  # teclados e mouses não acompanham mais que isto
 DXGI_RETRY_S = 30  # a captura reserva gasta várias vezes mais CPU que a rápida
 SENSOR_MISSES = 5  # leituras seguidas sem temperatura (uma por segundo) até desistir
 LHM_TIMEOUT_MS = 1000  # menos que a espera de `RgbLiveEngine.stop`
+MUSIC_REMEMBER_S = 4  # a luz é medida pelo som mais forte destes segundos: volume baixo também serve
+MUSIC_QUIET = .02  # abaixo disto é chiado, e não música
+SOURCE_CHECK_S = 1  # de quanto em quanto tempo confere se a saída de som do Windows mudou
+SOURCE_LIST_S = 2  # o Windows leva milésimos para listar os aparelhos de som
 
 LIVE_RGB_MODES = (
     ("ambilight", "Ambilight"), ("music", "Música"),
@@ -74,6 +79,7 @@ class RgbLiveConfig:
     telemetry_port: int = 5300
     use_openrgb: bool = True
     use_ajazz: bool = True
+    music_source: str = ""  # aparelho de som do modo Música; vazio: a saída padrão do Windows
 
     def __post_init__(self):
         _validate_zone(self.ambilight_zone)
@@ -86,6 +92,8 @@ class RgbLiveConfig:
                 raise ValueError(f"{name} deve ser booleano")
         if type(self.telemetry_port) is not int or not 1024 <= self.telemetry_port <= 65535:
             raise ValueError("Porta UDP deve estar entre 1024 e 65535")
+        if not isinstance(self.music_source, str):
+            raise ValueError("Aparelho de som inválido")
         selected_channels(self.active_channels)
         object.__setattr__(self, "active_channels", tuple(sorted(set(self.active_channels))))
 
@@ -117,7 +125,8 @@ class RgbConfigStore:
                     data.get("ambilight_zone", "full"), _load_counts(data, "channel_physical_leds"),
                     data.get("ambilight_reverse", legacy_reverse),
                     data.get("telemetry_reverse", legacy_reverse), data.get("telemetry_port", 5300),
-                    data.get("use_openrgb", True), data.get("use_ajazz", True))
+                    data.get("use_openrgb", True), data.get("use_ajazz", True),
+                    data.get("music_source", ""))
         except (ValueError, TypeError, KeyError, OSError):
             pass
         return RgbLiveConfig()
@@ -128,7 +137,8 @@ class RgbConfigStore:
                 "channel_physical_leds": dict(config.channel_physical_leds),
                 "ambilight_reverse": config.ambilight_reverse,
                 "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port,
-                "use_openrgb": config.use_openrgb, "use_ajazz": config.use_ajazz}
+                "use_openrgb": config.use_openrgb, "use_ajazz": config.use_ajazz,
+                "music_source": config.music_source}
         write_json(self.path, data)
 
 
@@ -523,7 +533,7 @@ def _frames_differ(a, b, threshold=2):
 
 def compute_music_frame(samples_float32, channels, sample_rate, prev_state, dt=None, has_packet=True):
     state = prev_state or {}
-    low = state.get("low", 0.)
+    low, peak = state.get("low", 0.), state.get("peak", 0.)
     step = 4
     gain = 1 - math.exp(-2 * math.pi * 150 / (sample_rate / step))
     energy = bass = 0.
@@ -546,12 +556,14 @@ def compute_music_frame(samples_float32, channels, sample_rate, prev_state, dt=N
         low = target = 0.
     else:
         rms = math.sqrt(energy / (len(indices) * channels))
-        target = min(1., rms * 2 + 3 * math.sqrt(bass / len(indices)))
+        loudness = rms * 2 + 3 * math.sqrt(bass / len(indices))
+        peak = max(loudness, peak * math.exp(-dt / MUSIC_REMEMBER_S))
+        target = loudness / max(peak, MUSIC_QUIET)
     level = state.get("level", 0.)
     level += (target - level) * (1 - math.exp(-dt / (.040 if target > level else .280)))
     hue = (state.get("hue", .61) + dt * (.012 + .035 * level)) % 1
     rgb = colorsys.hsv_to_rgb(hue, .86, .06 + .94 * level ** 2.2)
-    return _balanced(rgb), dict(low=low, level=level, hue=hue, target=target, gap=gap)
+    return _balanced(rgb), dict(low=low, level=level, hue=hue, target=target, gap=gap, peak=peak)
 
 
 P, U, I = ct.c_void_p, ct.c_uint32, ct.c_int32
@@ -834,26 +846,124 @@ class ScreenCaptureProvider(_Provider):
             return self._recover()
 
 
+def _sound_devices(stack):
+    """O objeto do Windows que conhece os aparelhos de som."""
+    return _com_create(stack, "BCDE0395-E52F-467C-8E3D-C4579291692E",
+                       "A95664D2-9614-4F35-A746-DE8DB63617E6")
+
+
+def _take_text(address):
+    """Copia um texto que o Windows alocou e o devolve a ele."""
+    text = ct.wstring_at(address)
+    bind(_dll("ole32.dll").CoTaskMemFree, None, P)(address)
+    return text
+
+
+def _source_id(device):
+    text = P()
+    _call(device, 5, (P,), ref(text))
+    return _take_text(text)
+
+
+def _source_name(stack, device):
+    store = _output(stack)
+    _call(device, 4, (U, P), 0, ref(store))
+    # PKEY_Device_FriendlyName; o valor é um PROPVARIANT com o texto no segundo bloco de 8 bytes.
+    key = bytes(_guid("A45C254E-DF1C-4EFD-8020-67D146A850E0")) + struct.pack("<I", 14)
+    value = (ct.c_uint64 * 3)()
+    _call(store, 5, (P, P), key, value)
+    return _take_text(P(value[1])) if value[0] & 0xffff == 31 and value[1] else "Sem nome"
+
+
+def _is_input(source):
+    """Microfone ou entrada de linha? O Windows põe o sentido do som no começo do código."""
+    return source.startswith("{0.0.1.")
+
+
+def sound_sources():
+    """`(código, nome)` dos aparelhos ligados agora: primeiro as saídas, depois as entradas."""
+    found = []
+
+    def ask():
+        try:
+            with ExitStack() as stack:
+                enum = _sound_devices(stack)
+                for flow, kind in ((0, "Saída"), (1, "Entrada")):
+                    group, count = _output(stack), U()
+                    _call(enum, 3, (U, U, P), flow, 1, ref(group))  # 1 = só os ligados
+                    _call(group, 3, (P,), ref(count))
+                    for index in range(count.value):
+                        device = _output(stack)
+                        _call(group, 4, (U, P), index, ref(device))
+                        found.append((_source_id(device), f"{kind}: {_source_name(stack, device)}"))
+        except OSError as error:
+            log.info("O Windows não listou os aparelhos de som: %s", error)
+
+    # A tela já usa o COM de outro jeito na thread dela: a pergunta vai em outra.
+    thread = threading.Thread(target=ask, name="desk-ctrl-sons", daemon=True)
+    thread.start()
+    thread.join(SOURCE_LIST_S)
+    return tuple(found)
+
+
 class WasapiLoopbackProvider(_Provider):
+    source = ""  # o aparelho escolhido; vazio: a saída padrão do Windows
+    _check_at = math.inf
+
+    def _pick(self, stack):
+        """O aparelho a ouvir agora. O escolhido, se foi desligado, dá lugar à saída padrão."""
+        device = _output(stack)
+        if self.source:
+            state = U()
+            try:
+                _call(self.enum, 5, (ct.c_wchar_p, P), self.source, ref(device))
+                _call(device, 6, (P,), ref(state))
+            except OSError:
+                pass
+            if state.value == 1:
+                return device
+            device = _output(stack)
+        _call(self.enum, 4, (U, U, P), 0, 0, ref(device))
+        return device
+
+    def _moved(self):
+        now = time.monotonic()
+        if now < self._check_at:
+            return False
+        self._check_at = now + SOURCE_CHECK_S
+        try:
+            with ExitStack() as stack:
+                return _source_id(self._pick(stack)) != self._hearing
+        except OSError:  # nenhuma saída neste instante: a captura de agora ainda vale
+            return False
+
     def open(self):
         super().open()
         stack = self.resources
-        enum = _com_create(stack, "BCDE0395-E52F-467C-8E3D-C4579291692E",
-                           "A95664D2-9614-4F35-A746-DE8DB63617E6")
-        device, client, capture = [_output(stack) for _ in range(3)]
-        _call(enum, 4, (U, U, P), 0, 0, ref(device))
+        self.enum = _sound_devices(stack)
+        client, capture = _output(stack), _output(stack)
+        device = self._pick(stack)
+        self._hearing = _source_id(device)
+        self._check_at = time.monotonic() + SOURCE_CHECK_S
         audio_id = _guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2")
         _call(device, 3, (P, U, P, P), ref(audio_id), 23, None, ref(client))
         # WAVEFORMATEX, stereo IEEE float. Allow shared-mode conversion at other mix rates.
         fmt = struct.pack("<HHIIHHH", 3, 2, 48000, 384000, 8, 32, 0)
+        loopback = 0 if _is_input(self._hearing) else 0x20000
         _call(client, 3, (U, U, ct.c_int64, ct.c_int64, P, P),
-              0, 0x20000 | 0x80000000, 2000000, 0, fmt, None)
+              0, loopback | 0x80000000, 2000000, 0, fmt, None)
         capture_id = _guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317")
         _call(client, 14, (P, P), ref(capture_id), ref(capture))
         _call(client, 10)
         stack.callback(_method(client, 11, I), client)
         self.capture = capture
         self.state = None
+        self.heard = ()  # o som da última leitura, para as barras do teclado
+        self._bars = SoundBars()
+
+    def bars(self, dt):
+        """A altura de cada coluna do teclado, com o som da última leitura."""
+        return self._bars.feed(self.heard, dt)
 
     def _samples(self):
         samples = bytearray()
@@ -873,6 +983,9 @@ class WasapiLoopbackProvider(_Provider):
 
     def read(self, dt=None):
         try:
+            if self._moved():
+                self.close()
+                self.open()
             samples = self._samples()
         except OSError as error:
             if error.errno != 0x88890004:
@@ -880,6 +993,7 @@ class WasapiLoopbackProvider(_Provider):
             self.close()
             self.open()
             samples = ()
+        self.heard = samples
         color, self.state = compute_music_frame(samples, 2, 48000, self.state, dt, bool(samples))
         return color
 
@@ -1096,6 +1210,8 @@ class RgbLiveEngine:
                 provider = (self.telemetry_factory(config) if mode == "telemetry"
                             else self.factories[mode]())
                 stack.callback(provider.close)
+                if isinstance(provider, WasapiLoopbackProvider):
+                    provider.source = config.music_source
                 provider.open()
                 extra = self.extra_factory(config)
                 if extra is not None:
@@ -1186,7 +1302,9 @@ class RgbLiveEngine:
                 value = provider.read()
             old_delay, delay = delay, period
             color = current = value
-            channel_frames = None
+            channel_frames = bars = None
+            if extra is not None and isinstance(provider, WasapiLoopbackProvider):
+                bars = provider.bars(dt)
             if thermal:
                 misses = misses + 1 if value is None else 0
                 if misses >= SENSOR_MISSES:
@@ -1260,14 +1378,17 @@ class RgbLiveEngine:
                 failures += 1
                 if failures >= 3:
                     raise
-            if (extra is not None and current is not None and extra_sent != (current, level)
+            if (extra is not None and current is not None and extra_sent != (current, level, bars)
                     and now - extra_at >= EXTRA_PERIOD_S * .9):
                 strip, solid = current if layered else (None, color)
                 if mode == "ambilight":
                     strip, solid = strip and [lift_dark(c) for c in strip], lift_dark(solid)
                 try:
-                    extra.show(strip[::-1] if strip and flipped else strip, solid, level)
-                    extra_sent, extra_at = (current, level), now
+                    if bars is not None:
+                        extra.show_bars(bars, solid, level)
+                    else:
+                        extra.show(strip[::-1] if strip and flipped else strip, solid, level)
+                    extra_sent, extra_at = (current, level, bars), now
                 except OSError as error:
                     if usb is None:
                         raise

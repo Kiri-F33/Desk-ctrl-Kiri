@@ -1,6 +1,6 @@
 """Todas as opções do `AltSnap.ini` (versão 1.68), com o texto que vai para a tela.
 
-Cada `Option` é uma chave do arquivo. `MAIN` é o que fica à vista na página Janelas; `GROUPS` é o
+Cada `Option` é uma chave do arquivo. `MAIN` é o que fica à vista na aba Mover janelas; `GROUPS` é o
 resto, por assunto. Um teste confere que nenhuma chave do arquivo que vem no pacote ficou de fora e
 que o padrão daqui é o mesmo de lá.
 """

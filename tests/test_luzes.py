@@ -288,7 +288,7 @@ def test_monitor_novo_nao_fecha_a_janela_com_mudanca_por_gravar() -> None:
     from desk_ctrl.hub_settings import HubSettingsOpener, HubSettingsWindow
 
     window = Mock(spec=HubSettingsWindow)
-    window.nav = Mock()
+    window.place.return_value = (2, 1)
     window.save_pending.return_value = "Deixe ao menos um canal ligado."
     dono = Mock()
     HubSettingsOpener._rebuild(dono, window)
@@ -299,6 +299,49 @@ def test_monitor_novo_nao_fecha_a_janela_com_mudanca_por_gravar() -> None:
     HubSettingsOpener._rebuild(dono, window)
     window.close.assert_called_once_with()
     dono.open.assert_called_once()
+    dono.open.return_value.go_to.assert_called_once_with(2, 1)  # na mesma aba
+
+
+# -- de onde vem o som do modo Música --
+
+FONES, MICROFONE = "{0.0.0.00000000}.{fones}", "{0.0.1.00000000}.{mic}"
+SONS = ((FONES, "Saída: Fones"), (MICROFONE, "Entrada: Microfone"))
+
+
+def _pagina_de_som(gravado, *listas):
+    aplicados, listas = [], list(listas)
+    config = RgbLiveConfig(music_source=gravado)
+    page = LightsPage(config, aplicados.append, sources=lambda: listas.pop(0))
+    return page, aplicados
+
+
+def _nomes(page):
+    return [page.source.itemText(i) for i in range(page.source.count())]
+
+
+def test_o_som_segue_o_windows_ate_o_usuario_escolher(qapp) -> None:
+    page, aplicados = _pagina_de_som("", SONS)
+    page.show()
+    assert page.source.currentData() == "" and "Windows" in page.source.currentText()
+    assert _nomes(page)[1:] == ["Saída: Fones", "Entrada: Microfone"]
+    page.flush()
+    assert aplicados == []  # abrir a lista não regrava
+    page.source.setCurrentIndex(page.source.findData(MICROFONE))
+    page.flush()
+    assert [c.music_source for c in aplicados] == [MICROFONE]
+    page.close()
+
+
+def test_aparelho_de_som_desligado_continua_escolhido(qapp) -> None:
+    page, aplicados = _pagina_de_som(FONES, (), SONS)
+    page.show()
+    assert page.source.currentData() == FONES and "desligado" in page.source.currentText()
+    page.hide()
+    page.show()  # ligado de novo: aparece com o nome, uma vez só
+    assert page.source.currentText() == "Saída: Fones" and len(_nomes(page)) == 3
+    page.flush()
+    assert aplicados == []
+    page.close()
 
 
 def test_canal_desligado_esmaece_os_leds_dele(janela) -> None:

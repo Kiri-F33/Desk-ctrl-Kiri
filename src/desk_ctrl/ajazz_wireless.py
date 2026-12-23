@@ -2,10 +2,10 @@
 
 O receptor não tem comando de cor livre que sirva para os modos vivos: os que existem gravam na
 memória do teclado a cada uso e a gastariam em horas. O único que não grava é o do modo de música
-(`0B`), que desenha barras: uma cor pronta e a altura dela em cada coluna de teclas. Um código de
-cor que o teclado não conhece deixa a tecla como estava, então cada quadro pinta só as colunas de
-uma cor e não mexe nas outras. O resultado é uma cor por coluna, das sete que o teclado tem
-(contando apagado).
+(`0B`), que desenha barras: uma cor pronta e a altura dela em cada coluna de teclas. No nosso modo
+Música ele é usado assim mesmo. Nos outros, um código de cor que o teclado não conhece deixa a
+tecla como estava, então cada quadro pinta só as colunas de uma cor e não mexe nas outras. O
+resultado é uma cor por coluna, das sete que o teclado tem (contando apagado).
 
 O comando também não adia o sono do teclado: dormindo ele não responde, e as cores voltam quando
 uma tecla o acorda. Uns 5 segundos depois do último quadro ele volta ao efeito que o dono escolheu.
@@ -19,6 +19,7 @@ from collections.abc import Sequence
 
 from desk_ctrl import ajazz_light
 from desk_ctrl.frame_stream import Color, FrameStream
+from desk_ctrl.music_bars import COLUMNS, ROWS
 from desk_ctrl.win32_hid import HidCollection, Win32HidDevice, enumerate_hid_collections
 
 VID, PID = 0x05AC, 0x024F
@@ -26,7 +27,6 @@ PRODUCT = "AK820 MAX"  # teclados de outras marcas usam o mesmo código USB
 USAGE_PAGE = 0xFF60
 REPORT = 33  # número do relatório (0), 31 bytes e a soma deles
 BARS = bytes((0x0B, 0x1C, 0))
-COLUMNS, ROWS = 15, 6
 REPLY_S = 0.12  # a resposta leva uns 13 ms
 TRIES = 2
 KEEP_S = 1.5  # o teclado volta ao efeito dele depois de uns 5 s sem quadro
@@ -37,6 +37,7 @@ RELEASE_S = 5.2  # um efeito mandado antes disso aparece como colunas verdes at�
 _bars_at = float("-inf")  # o último quadro que o teclado recebeu, de qualquer `WirelessStream`
 
 BLACK, WHITE, KEEP = 0x00, 0x06, 0x64
+BY_LINE = 0x02  # uma cor em cada fileira, do vermelho embaixo ao roxo em cima
 # Tom, em graus, de cada cor: vermelho, laranja, amarelo, verde e azul.
 HUES = {0x07: 0, 0x08: 30, 0x09: 60, 0x0B: 120, 0x0A: 240}
 SHOWN = {BLACK: (0, 0, 0), WHITE: (255, 255, 255)} | {  # como cada uma aparece nas teclas
@@ -91,6 +92,11 @@ def bars(code: int, columns: Sequence[int]) -> bytes:
     return message(BARS, bytes((code, KEEP, 0)) + heights)
 
 
+def music(heights: Sequence[int]) -> bytes:
+    """O comando que desenha as barras do modo Música, tudo de uma vez."""
+    return message(BARS, bytes((BY_LINE, BLACK, 0)) + bytes(heights))
+
+
 def busy_for() -> float:
     """Quantos segundos esperar, depois de um modo vivo, para mandar um efeito do teclado."""
     return max(0.0, _bars_at + RELEASE_S - time.monotonic())
@@ -123,11 +129,13 @@ def _open() -> Win32HidDevice | None:
 class WirelessStream(FrameStream):
     name = "ajazz-sem-fio"
     lost = "O receptor do teclado Ajazz parou de responder."
+    draws_bars = True
 
     def __init__(self) -> None:
         super().__init__(_open)
         self._chosen: list[int | None] = [None] * COLUMNS
-        self._shown: bytes | None = None  # o que o teclado confirmou; None = não se sabe
+        self._bars: Sequence[int] | None = None  # as alturas, no modo Música
+        self._shown: bytes | tuple | None = None  # o que o teclado confirmou; None = não se sabe
         self._sent_at = self._cable_at = self._quiet_until = float("-inf")
         self._cable = False
 
@@ -138,7 +146,12 @@ class WirelessStream(FrameStream):
             nearest(strip[round(column / (COLUMNS - 1) * last)] if strip else solid, before)
             for column, before in enumerate(self._chosen)
         ]
+        self._bars = None
         return bytes(self._chosen)
+
+    def encode_bars(self, bars: Sequence[int], brightness: int) -> tuple:
+        self._bars = bars
+        return tuple(bars)  # e não `bytes`, que são os códigos de cor de `encode`
 
     def prepare(self) -> None:
         self._shown = None
@@ -152,13 +165,30 @@ class WirelessStream(FrameStream):
 
     def colors(self) -> dict[int, Color]:
         """A cor pronta de cada tecla agora; vazio até o primeiro quadro."""
-        chosen = self._chosen
+        bars, chosen = self._bars, self._chosen
+        if bars is not None:
+            return ajazz_light.paint_bars(bars)
         if None in chosen:
             return {}
         last = COLUMNS - 1
         return {k: SHOWN[chosen[round(at * last)]] for k, at in ajazz_light.PLACES.items()}
 
-    def send(self, body: bytes) -> None:
+    def _commands(self, body: bytes | tuple, now: float) -> list[bytes]:
+        """O que falta mandar para o teclado ficar como `body`; vazio se ele já está assim."""
+        shown, stale = self._shown, now - self._sent_at >= KEEP_S
+        if isinstance(body, tuple):
+            return [music(body)] if stale or shown != body else []
+        if type(shown) is not bytes:
+            shown = None
+        columns = [c for c in range(COLUMNS) if shown is None or shown[c] != body[c]]
+        if not columns and stale:
+            columns = list(range(COLUMNS))
+        return [
+            bars(code, [c for c in columns if body[c] == code])
+            for code in dict.fromkeys(body[c] for c in columns)
+        ]
+
+    def send(self, body: bytes | tuple) -> None:
         global _bars_at
         now = time.monotonic()
         if self._yield_to_cable():
@@ -166,15 +196,12 @@ class WirelessStream(FrameStream):
             return
         if now < self._quiet_until:
             return
-        shown = self._shown
-        columns = [c for c in range(COLUMNS) if shown is None or shown[c] != body[c]]
-        if not columns:
-            if now - self._sent_at < KEEP_S:
-                return
-            columns = list(range(COLUMNS))
-        for code in dict.fromkeys(body[c] for c in columns):
-            if not exchange(self._device, bars(code, [c for c in columns if body[c] == code])):
-                pause = ASLEEP_S if shown is None else MISSED_S
+        commands = self._commands(body, now)
+        if not commands:
+            return
+        for command in commands:
+            if not exchange(self._device, command):
+                pause = ASLEEP_S if self._shown is None else MISSED_S
                 self._shown, self._quiet_until = None, time.monotonic() + pause
                 return
             _bars_at = time.monotonic()

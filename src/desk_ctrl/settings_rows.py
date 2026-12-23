@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QTimeEdit,
     QVBoxLayout,
     QWidget,
@@ -759,7 +760,8 @@ class Page(QScrollArea):
         self.body = QVBoxLayout(host)
         self.body.setSpacing(4)
         self._center()
-        self.body.addWidget(named(QLabel(title), "pageTitle"))
+        if title:
+            self.body.addWidget(named(QLabel(title), "pageTitle"))
         if hint:
             self.body.addWidget(note(hint))
         self.body.addSpacing(6)
@@ -812,6 +814,63 @@ class Page(QScrollArea):
         label = named(QLabel(title), "sectionTitle")
         label.setIndent(0)  # com espaço no estilo, o Qt recua o texto e ele sai do alinhamento
         self.body.addWidget(label)
+
+
+class Tabs(QWidget):
+    """Várias páginas do mesmo assunto, com as abas fixas no topo."""
+
+    shown = Signal(int)
+
+    def __init__(self, title: str, *pages: tuple[str, Page]) -> None:
+        super().__init__()
+        self.pages = [page for _, page in pages]
+        self._head = QVBoxLayout()
+        self._head.setSpacing(8)
+        self._head.addWidget(named(QLabel(title), "pageTitle"))
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        self.buttons: list[QPushButton] = []
+        self.stack = QStackedWidget()
+        for index, (name, page) in enumerate(pages):
+            button = named(QPushButton(name), "pageTab")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setAccessibleName(f"{title}: {name}")
+            button.clicked.connect(lambda _checked=False, i=index: self.show_tab(i))
+            self.buttons.append(button)
+            row.addWidget(button)
+            self.stack.addWidget(page)
+        row.addStretch(1)
+        self._head.addLayout(row)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addLayout(self._head)
+        root.addWidget(self.stack, 1)
+        self.buttons[0].setChecked(True)
+        self._center()
+
+    def _center(self) -> None:
+        self._head.setContentsMargins(max(28, (self.width() - PAGE_WIDTH) // 2), 16, 28, 0)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._center()
+
+    def current_tab(self) -> int:
+        """A aba escolhida; durante a troca animada, já é a nova."""
+        return next(i for i, button in enumerate(self.buttons) if button.isChecked())
+
+    def show_tab(self, index: int) -> None:
+        self.buttons[index].setChecked(True)
+        if index != self.stack.currentIndex():
+            motion.swap(
+                self.stack,
+                motion.style("pages"),
+                lambda: self.stack.setCurrentIndex(index),
+                forward=index > self.stack.currentIndex(),
+            )
+        self.shown.emit(index)
 
 
 class LevelsEditor(QWidget):
