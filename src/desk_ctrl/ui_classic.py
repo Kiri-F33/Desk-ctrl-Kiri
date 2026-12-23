@@ -180,7 +180,6 @@ class ClassicFlyout(DeskCtrlFlyout):
     battery_columns = 2
     battery_type, block_type, row_type = BatteryPill, ClassicBlock, ClassicLevelRow
     stylesheet = staticmethod(classic_stylesheet)
-    glows = False
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)

@@ -371,8 +371,8 @@ def test_abrir_painel_e_configuracoes_nao_pisca_janelas_soltas(make_app):
         QApplication.processEvents()
     finally:
         QApplication.instance().removeEventFilter(watch)
-    # O brilho em volta do painel é uma janela só dele, de propósito.
-    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "Halo", "HubSettingsWindow"]
+    # O painel é uma janela só: nada em volta dele.
+    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "HubSettingsWindow"]
 
 
 def test_reabrir_as_configuracoes_nao_acumula_janelas(make_app):

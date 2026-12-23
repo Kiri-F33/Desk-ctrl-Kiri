@@ -24,7 +24,6 @@ from .battery_common import BatteryReading, format_battery_label
 from .charge_badge import bolt_path, clip_around, draw_bolt
 from .display_settings import UPDATE_INTERVAL_MS
 from .glass import apply_effect
-from .halo import Halo
 from .keyboard_view import KeyboardView
 from .look import look
 from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
@@ -936,7 +935,6 @@ class DeskCtrlFlyout(QWidget):
     battery_columns = BATTERY_COLUMNS
     battery_type, block_type, row_type = BatteryRing, Block, LevelRow
     stylesheet = staticmethod(build_stylesheet)
-    glows = True  # brilho em volta da janela
 
     def __init__(self, submit, on_toggle_theme=None, on_settings=None, focus=None):
         # Não é Popup: um Popup toma o primeiro plano e a barra em auto-ocultar desce.
@@ -988,7 +986,6 @@ class DeskCtrlFlyout(QWidget):
         self._home = None  # lugar do painel parado
         self._drift = 0  # quanto ele está fora do lugar, entrando
         self._arriving = None
-        self._halo = Halo(self, CARD_RADIUS)
 
         self._card = card = QFrame(objectName="card")
         outer = QVBoxLayout(self)
@@ -1249,8 +1246,6 @@ class DeskCtrlFlyout(QWidget):
         self._theme_btn.setToolTip(theme_label)
         self._theme_btn.setAccessibleName(theme_label)
         self.setStyleSheet(self.stylesheet(dark, self._glass))
-        on_glass = self._glass is not None and self._glass.surface is not None
-        self._halo.set_look(look(dark).accent, GLASS_RADIUS if on_glass else CARD_RADIUS)
         if not self._status.isHidden():
             self._position_status_toast()
         for ring in self._battery_rings:
@@ -1496,17 +1491,8 @@ class DeskCtrlFlyout(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._halo.follow(self.geometry())
         if not self._status.isHidden():
             self._position_status_toast()
-
-    def moveEvent(self, event):
-        super().moveEvent(event)
-        self._halo.follow(self.geometry())
-
-    def setWindowOpacity(self, level):
-        super().setWindowOpacity(level)
-        self._halo.setWindowOpacity(level)
 
     def fitted_size(self):
         """Tamanho que o conteúdo pede, sem mexer na janela."""
@@ -1654,14 +1640,10 @@ class DeskCtrlFlyout(QWidget):
         super().showEvent(event)
         if self.isVisible():
             self._open_refresh_timer.start()
-            if self.glows:
-                self._halo.follow(self.geometry())
-                self._halo.show()
         self._sync_charge_timer()
 
     def hideEvent(self, event):
         self._arrived()
-        self._halo.hide()
         self._open_refresh_timer.stop()
         self._charge_timer.stop()
         self._input_timer.stop()
