@@ -53,8 +53,9 @@ class LightsPage(Page):
         self.ajazz = Switch(config.use_ajazz)
         self.card(
             "Usar o teclado Ajazz AK820 Max",
-            "Só com o cabo USB: pelo receptor ele não aceita cores ao vivo. Não precisa do "
-            "OpenRGB. Ao sair do modo, o teclado volta ao efeito dele em alguns segundos.",
+            "Com o cabo USB, cada tecla tem a cor exata. Sem fio, pelo receptor, é uma cor por "
+            "coluna, das sete do teclado, e sem ajuste de brilho. Não precisa do OpenRGB. Ao sair "
+            "do modo, o teclado volta ao efeito dele em alguns segundos.",
             self.ajazz,
         )
 
