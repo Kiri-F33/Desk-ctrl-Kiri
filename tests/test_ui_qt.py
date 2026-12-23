@@ -127,7 +127,7 @@ class TestFlyout(unittest.TestCase):
         if cls.qt.platformName() == "offscreen":
             # Offscreen Qt on Windows starts with no system fonts registered.
             fonts = Path(os.environ["WINDIR"]) / "Fonts"
-            for filename in ("segoeui.ttf", "seguisym.ttf"):
+            for filename in ("segoeui.ttf", "seguisym.ttf", "verdana.ttf"):
                 if QFontDatabase.addApplicationFont(str(fonts / filename)) < 0:
                     raise RuntimeError(f"Fonte de teste indisponível: {filename}")
             cls.qt.setFont(QFont("Segoe UI"))
@@ -143,7 +143,7 @@ class TestFlyout(unittest.TestCase):
         self.flyout.deleteLater()
         self.host.deleteLater()
 
-    def test_sections_and_battery_pills(self):
+    def test_sections_and_battery_rings(self):
         self.assertEqual((self.flyout.minimumWidth(), self.flyout.maximumWidth()), (ui_qt.CARD_WIDTH, ui_qt.CARD_WIDTH))
         self.flyout.ensurePolished()
         self.flyout.adjustSize()
@@ -154,14 +154,14 @@ class TestFlyout(unittest.TestCase):
         self.assertTrue(flags & Qt.WindowType.NoDropShadowWindowHint)
         self.assertTrue(flags & Qt.WindowType.WindowStaysOnTopHint)
         self.assertTrue(self.flyout.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
-        pills = self.flyout.findChildren(QFrame, "batteryPill")
+        pills = self.flyout.findChildren(QFrame, "battery")
         self.assertEqual(len(pills), 4)
         self.assertEqual([p.property("lowBattery") for p in pills], [True, False, False, False])
         self.assertEqual([p.toolTip().splitlines()[0] for p in pills], [format_battery_label(r) for r in BATTERIES])
         self.assertEqual([[label.text() for label in p.findChildren(QLabel)] for p in pills],
                          [["V9 Pro", "20%"], ["X11", "20%"], ["Aula F75", "—"], ["GM2 pro", "100% ✓"]])
         for pill, reading in zip(pills, BATTERIES):
-            self.assertIsInstance(pill, ui_qt.BatteryPill)
+            self.assertIsInstance(pill, ui_qt.BatteryRing)
             icon = pill.findChild(ui_qt._DeviceIcon)
             self.assertEqual(icon.size(), QSize(15, 16))
             self.assertEqual(icon.charging, reading.state == "charging")
@@ -176,7 +176,7 @@ class TestFlyout(unittest.TestCase):
 
     def test_buttons_do_not_take_focus(self):
         buttons = self.flyout.findChildren(QPushButton)
-        self.assertEqual(len(buttons), 15)  # 4 a mais: zonas do Ambilight
+        self.assertGreater(len(buttons), 30)  # as três abas contam, mesmo escondidas
         for button in buttons:
             with self.subTest(button=button.accessibleName()):
                 self.assertEqual(button.focusPolicy(), Qt.FocusPolicy.NoFocus)
@@ -318,6 +318,7 @@ class TestFlyout(unittest.TestCase):
             self.assertEqual(self.flyout.fitted_size(), size, count)
 
     def test_linked_monitors_become_one_control_in_the_same_space(self):
+        self.flyout.show_tab("monitors")
         self.flyout.show()
         QApplication.processEvents()
         blocks = [block for block, *_ in self.flyout._monitor_rows]
@@ -353,11 +354,12 @@ class TestFlyout(unittest.TestCase):
         self.wheel(self.flyout._group_sdr, 120)
         self.service.submit.assert_called_once_with(MenuAction("set_sdr", 65, "samsung"))
 
-    def test_two_devices_use_a_full_row_each(self):
-        self.flyout.apply_state(replace(STATE, batteries=BATTERIES[:2]))
+    def test_batteries_share_a_row_and_wrap(self):
+        many = tuple(replace(BATTERIES[0], key=str(i)) for i in range(ui_qt.BATTERY_COLUMNS + 1))
+        self.flyout.apply_state(replace(STATE, batteries=many))
         grid = self.flyout._battery_grid
-        self.assertEqual([grid.getItemPosition(i) for i in range(grid.count())],
-                         [(0, 0, 1, 2), (1, 0, 1, 2)])
+        self.assertEqual([grid.getItemPosition(i)[:2] for i in range(grid.count())],
+                         [(0, i) for i in range(ui_qt.BATTERY_COLUMNS)] + [(1, 0)])
 
     def test_link_skips_hardware_when_both_monitors_are_aligned(self):
         aligned = (MONITORS[0], replace(MONITORS[1], brightness=74))
@@ -462,26 +464,24 @@ class TestFlyout(unittest.TestCase):
             MenuAction("set_monitor_brightness", 51, "samsung"),
         ])
 
-    def test_missing_rgb_compacts_card_and_disables_controls(self):
+    def test_missing_rgb_hides_the_tab_and_disables_controls(self):
         card = self.flyout
-        card.adjustSize()
-        height = card.height()
+        card.show_tab("lights")
         card.apply_state(replace(STATE, rgb_available=False))
-        card.adjustSize()
-        self.assertEqual(card.width(), ui_qt.CARD_WIDTH)
-        self.assertLess(card.height(), height)
-        self.assertTrue(card._rgb_section.isHidden())
+        self.assertTrue(card._tabs["lights"].isHidden())
+        self.assertTrue(card._pages["lights"].isHidden())
+        self.assertFalse(card._pages["monitors"].isHidden())  # o painel não fica vazio
         self.assertTrue(card._status.isHidden())
         self.assertTrue(card.link.isEnabled() and card._refresh_btn.isEnabled())
-        controls = [card.mode_button, card.off_button, card.color_bar,
-                    *card._rgb_brightness_buttons.values()]
+        controls = [card.case.mode_button, card.case.off_button, card.case.color_bar,
+                    *card.case.level_buttons.values()]
         self.assertFalse(any(button.isEnabled() for button in controls))
         card.apply_state(STATE)
-        self.assertFalse(card._rgb_section.isHidden())
+        self.assertFalse(card._tabs["lights"].isHidden())
         self.assertTrue(all(button.isEnabled() for button in controls))
 
     def test_closing_mid_drag_does_not_freeze_the_color_bar(self):
-        bar = self.flyout.color_bar
+        bar = self.flyout.case.color_bar
         self.flyout.show()
         bar.resize(254, 22)
         QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=QPoint(34, 11))
@@ -493,7 +493,7 @@ class TestFlyout(unittest.TestCase):
         self.assertEqual(QColor(*bar.color_at(bar._place)).hue(), 240)
 
     def test_rgb_controls_and_status(self):
-        bar = self.flyout.color_bar
+        bar = self.flyout.case.color_bar
         bar.resize(254, 22)
         for x, rgb in ((2, (255, 255, 255)), (34, (255, 0, 0))):  # 22 px de bolinha nas pontas
             QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QPoint(x, 11))
@@ -507,10 +507,10 @@ class TestFlyout(unittest.TestCase):
         self.flyout.rival_button.click()
         self.service.submit.assert_called_with(MenuAction("rgb_take_over"))
         self.flyout.apply_state(STATE)
-        off = self.flyout.off_button
+        off = self.flyout.case.off_button
         off.click()
         self.service.submit.assert_called_with(MenuAction("rgb_off"))
-        modes = self.flyout.mode_button.menu().actions()
+        modes = self.flyout.case.mode_button.menu().actions()
         self.assertEqual([action.text() for action in modes],
                          ["Estático", "Padrão", "Respiração", "Resp. Arco-íris", "Staggered"])
         self.assertTrue(all(action.isCheckable() for action in modes))
@@ -518,7 +518,7 @@ class TestFlyout(unittest.TestCase):
         for action, (key, _) in zip(modes, RGB_MODES):
             action.trigger()
             self.service.submit.assert_called_with(MenuAction("rgb_mode", key))
-        segments = self.flyout.findChildren(QPushButton, "segBtn")
+        segments = list(self.flyout.case.level_buttons.values())
         self.assertEqual([button.text() for button in segments], ["Mín", "25%", "50%", "75%", "100%"])
         for button, (_, level) in zip(segments, RGB_BRIGHTNESS_LEVELS):
             button.click()
@@ -529,7 +529,7 @@ class TestFlyout(unittest.TestCase):
         self.assertEqual([a.text() for a in modes if a.isChecked()], ["Respiração"])
         self.assertEqual(self.flyout._status.text(), "Falha DDC/CI")
         self.assertFalse(self.flyout._status.isHidden())
-        mode_button = self.flyout.mode_button
+        mode_button = self.flyout.case.mode_button
         mode_text = mode_button.text()
         self.assertEqual(off.accessibleName(), "Desligar gabinete")
         self.flyout.apply_state(replace(STATE, rgb_mode="breathing", rgb_off=True, rgb_brightness=3))
@@ -556,8 +556,8 @@ class TestFlyout(unittest.TestCase):
 
     def test_selector_menu_keeps_card_open_after_choice(self):
         self.flyout.show()
-        menu = self.flyout.mode_button.menu()
-        self.flyout.mode_button.showMenu()
+        menu = self.flyout.case.mode_button.menu()
+        self.flyout.case.mode_button.showMenu()
         try:
             self.qt.processEvents()
             self.assertTrue(self.flyout.isVisible())
@@ -581,11 +581,16 @@ class TestFlyout(unittest.TestCase):
                 self.qt.processEvents()
                 self.assertEqual(self.flyout.width(), ui_qt.CARD_WIDTH)
                 self.assertLessEqual(self.flyout.minimumSizeHint().width(), ui_qt.CARD_WIDTH)
-                for pill in self.flyout.findChildren(ui_qt.BatteryPill):
+                for pill in self.flyout.findChildren(ui_qt.BatteryRing):
                     label = pill.findChild(ui_qt._ElidedLabel)
                     self.assertGreaterEqual(label.width(), label.fontMetrics().horizontalAdvance(label.text()))
-                segments = self.flyout.findChildren(QPushButton, "segBtn")
-                self.assertLessEqual(max(b.width() for b in segments) - min(b.width() for b in segments), 1)
+                for tab, buttons in (("batteries", self.flyout._tabs),
+                                     ("lights", self.flyout.case.level_buttons)):
+                    self.flyout.show_tab(tab)
+                    self.qt.processEvents()
+                    widths = [button.width() for button in buttons.values()]
+                    self.assertLessEqual(max(widths) - min(widths), 1)
+                self.flyout.show_tab("batteries")
 
     def test_charge_timer_running_only_when_visible_and_charging(self):
         ui_qt.motion.allowed = True  # o conftest desliga; e aqui só a carga importa
@@ -596,7 +601,7 @@ class TestFlyout(unittest.TestCase):
         self.assertFalse(timer.isActive())
         self.flyout.show()
         self.assertTrue(timer.isActive())
-        pill = next(p for p in self.flyout.findChildren(ui_qt.BatteryPill) if p.reading.state == "charging")
+        pill = next(p for p in self.flyout.findChildren(ui_qt.BatteryRing) if p.reading.state == "charging")
         initial = pill.grab().toImage()
         pill.set_charge_phase(0.5)
         self.assertNotEqual(pill.grab().toImage(), initial)
@@ -609,21 +614,21 @@ class TestFlyout(unittest.TestCase):
         unknown = replace(BATTERIES[1], percent=None)
         self.flyout.apply_state(replace(STATE, batteries=(unknown,)))
         self.assertTrue(timer.isActive())
-        unknown_pill = self.flyout._charging_pills[0]
+        unknown_pill = self.flyout._charging_rings[0]
         self.assertFalse(unknown_pill.grab().isNull())
         self.assertTrue(unknown_pill.findChild(ui_qt._DeviceIcon).charging)
 
     def test_standby_percent_and_fit_in_both_themes(self):
         standby = replace(BATTERIES[2], percent=82)
         self.flyout.apply_state(replace(STATE, batteries=(standby,)))
-        pill, = self.flyout._battery_pills
+        pill, = self.flyout._battery_rings
         self.assertTrue(pill.property("standby"))
         self.assertEqual(pill.findChild(QLabel, "batteryValue").text(), "82% zZ")
         self.assertEqual(pill.toolTip().splitlines()[0], "Aula F75: 82% (Standby)")
         standby = replace(standby, percent=100)
         self.flyout.apply_state(replace(STATE, batteries=(BATTERIES[0], BATTERIES[1], standby, BATTERIES[3])))
         self.flyout.show()
-        pill = self.flyout._battery_pills[2]
+        pill = self.flyout._battery_rings[2]
         for dark, secondary in ((d, look(d).secondary.lower()) for d in (True, False)):
             with self.subTest(dark=dark):
                 self.flyout.apply_theme(dark)
@@ -650,10 +655,10 @@ class TestFlyout(unittest.TestCase):
         idle_glyph = refresh.text()
         timer.timeout.emit()
         self.service.submit.assert_called_once_with(MenuAction("refresh_batteries", "silent"))
-        pills = self.flyout._battery_pills.copy()
+        pills = self.flyout._battery_rings.copy()
         self.flyout.apply_state(STATE)
         self.assertEqual(refresh.text(), idle_glyph)
-        self.assertEqual(self.flyout._battery_pills, pills)
+        self.assertEqual(self.flyout._battery_rings, pills)
         self.flyout.apply_state(replace(STATE, refreshing_batteries=True))
         timer.timeout.emit()
         self.assertEqual(self.service.submit.call_count, 1)
@@ -838,7 +843,7 @@ class TestFlyout(unittest.TestCase):
                     self.assertTrue(writing.wait(2))
                     self.qt.processEvents()
                     self.assertEqual(service.state.monitors, MONITORS)
-                    self.assertEqual([pill.reading for pill in host.flyout._battery_pills], list(readings))
+                    self.assertEqual([pill.reading for pill in host.flyout._battery_rings], list(readings))
                     self.assertEqual((slider.value(), label.text()), (82, "82%"))
 
                     finish_write.set()

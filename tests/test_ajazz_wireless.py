@@ -212,6 +212,19 @@ def test_com_o_cabo_o_sem_fio_se_cala_e_volta_quando_ele_sai(teclado, monkeypatc
     stream.close()
 
 
+def test_so_um_quadro_recebido_segura_o_proximo_efeito(teclado, monkeypatch) -> None:
+    monkeypatch.setattr(sem_fio, "_bars_at", float("-inf"))
+    monkeypatch.setattr(sem_fio, "REPLY_S", 0.005)
+    stream = sem_fio.WirelessStream()
+    stream._device = teclado
+    teclado.dormindo = True
+    stream.send(bytes((R,)) * 15)
+    assert sem_fio.busy_for() == 0
+    teclado.dormindo, stream._quiet_until = False, 0
+    stream.send(bytes((R,)) * 15)
+    assert 4 < sem_fio.busy_for() <= sem_fio.RELEASE_S
+
+
 def test_receptor_tirado_volta_sozinho(teclado, monkeypatch) -> None:
     monkeypatch.setattr(frame_stream, "RECONNECT_S", 0.01)
     monkeypatch.setattr(frame_stream, "RETRY_S", 0.001)
@@ -242,7 +255,7 @@ def test_o_receptor_sozinho_traz_os_modos_vivos_e_aceita_o_cabo_depois(monkeypat
     monkeypatch.setattr(sem_fio, "find", lambda: CANAL)
     service._execute(CHECK_CONNECTIONS)
     assert "ambilight" in dict(service.state.rgb_modes)
-    saidas = service._open_outputs(live.RgbLiveConfig())
+    saidas = service._open_outputs(live.RgbLiveConfig(use_openrgb=False))
     assert [type(s).__name__ for s in saidas._outputs] == ["AjazzStream", "WirelessStream"]
     saidas.close()
     assert service._open_outputs(live.RgbLiveConfig(use_ajazz=False)) is None

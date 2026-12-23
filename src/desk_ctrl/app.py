@@ -15,7 +15,8 @@ from time import monotonic
 from .battery_common import BatteryManager
 from .live_outputs import open_outputs
 from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
-from . import ajazz_light, ajazz_wireless, openrgb
+from . import ajazz_effects, ajazz_light, ajazz_wireless, openrgb
+from .ajazz_effects import EFFECTS, FOLLOW, EffectSender, KeyboardStore
 from .rgb_aura import AuraController, AuraStream, AutoRgb
 from .rgb_live import (
     AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, LiveChoiceStore, RgbConfigStore,
@@ -36,6 +37,7 @@ APP_USER_MODEL_ID = "DeskCtrl.Tray"
 CHECK_CONNECTIONS = MenuAction("refresh_batteries", "connections")
 OWN_MODES = (AuraController, openrgb.OpenRgbController)  # com lista de modos própria
 MESSAGE_S = 4.0  # tempo mínimo de um aviso no painel
+KEEPS_MESSAGE = ("capture_rgb_snapshot", "kb_sync")  # não foram pedidas pelo usuário
 BRIGHTNESS_WRITE_ACTIONS = frozenset({
     "set_monitor_brightness", "set_all_brightness",
     "step_monitor_brightness", "step_all_brightness", "set_levels", "set_sdr",
@@ -53,18 +55,27 @@ def _covers(later, action, device):
 
 
 class DeskCtrlService:
-    def __init__(self, manager=None, rgb=None, batteries=None, rgb_live=None):
+    def __init__(self, manager=None, rgb=None, batteries=None, rgb_live=None, kb_live=None):
         self.manager = manager or MonitorManager()
         self.rgb = rgb or AutoRgb()
         # Modos vivos (Ambilight, Música, temperatura, Corrida): o app manda cada quadro.
         self.rgb_live = (RgbLiveEngine(self.rgb, extra_factory=self._open_outputs)
                          if rgb_live is None else rgb_live)
+        # Um modo vivo só do teclado, diferente do que está no gabinete.
+        self.kb_live = kb_live or RgbLiveEngine(
+            None, self.rgb_live.config_store, extra_factory=self._open_keyboard)
+        self._kb_mode = None  # o que `kb_live` está mostrando
+        self._kb_shared = True  # o teclado recebe os quadros do motor do gabinete
+        self._kb_streams = ()
+        self._kb_store = KeyboardStore(self.rgb_live.config_store.path.with_name("teclado.json"))
+        self._kb_sender = EffectSender(self._keyboard_waiting)
         self._live_given = rgb_live is not None  # nos testes, o motor vem de fora
         self._live_lock = threading.Lock()
         self.on_state_changed = lambda: None
         self.batteries = BatteryManager() if batteries is None else batteries
         self._state = AppState(can_restore_rgb=self.rgb.can_restore_default(),
-                               finding_monitors=True, finding_batteries=True)
+                               finding_monitors=True, finding_batteries=True,
+                               keyboard=self._kb_store.load())
         config = self.rgb_live.config_store.load()
         self._live_devices = config.use_openrgb, config.use_ajazz
         # O modo vivo da última vez volta uma vez só, assim que este PC puder oferecê-lo.
@@ -72,7 +83,6 @@ class DeskCtrlService:
             self.rgb_live.config_store.path.with_name("rgb_vivo.json"))
         self._live_to_resume = self._live_choice.load()
         zone = config.ambilight_zone
-        self._keyboard_seen = False
         if isinstance(zone, str) and zone in AMBILIGHT_ZONE_KEYS:
             self._state = replace(self._state, ambilight_zone=zone)
         self._pending_rgb_color = None  # só a última cor pedida chega às luzes
@@ -160,10 +170,12 @@ class DeskCtrlService:
             self._pending_rgb_color = self._rgb_color_queued = None
             self._state = replace(self._state, applying_brightness=False, applying_rgb_color=False)
         with self._live_lock:
-            try:
-                self.rgb_live.stop()
-            except TimeoutError:  # o USB não soltou a tempo: fechar o app não pode travar nisso
-                log.warning("O modo vivo de RGB não parou a tempo", exc_info=True)
+            for engine in (self.rgb_live, self.kb_live):
+                try:
+                    engine.stop()
+                except TimeoutError:  # o USB não soltou a tempo: fechar o app não pode travar nisso
+                    log.warning("O modo vivo de RGB não parou a tempo", exc_info=True)
+        self._kb_sender.close()
         self.batteries.stop()
         self._queue.put(None)
         if self.worker.is_alive():
@@ -180,7 +192,7 @@ class DeskCtrlService:
                 # Leitura de fundo não apaga um aviso que o usuário ainda não teve tempo de ler.
                 if background and monotonic() - self._message_at < MESSAGE_S:
                     pass
-                elif action.kind != "capture_rgb_snapshot":
+                elif action.kind not in KEEPS_MESSAGE:
                     self._update(status_message="")
             except Exception as error:
                 log.warning("Ação %s falhou", action.kind, exc_info=True)
@@ -225,6 +237,9 @@ class DeskCtrlService:
             return
         if kind.startswith("rgb_") or kind == "capture_rgb_snapshot":
             self._execute_rgb(action)
+            return
+        if kind.startswith("kb_"):
+            self._execute_keyboard(action)
             return
 
         done = False
@@ -344,6 +359,7 @@ class DeskCtrlService:
             self._update(has_rgb_snapshot=self.rgb.has_default_snapshot(),
                          can_restore_rgb=self.rgb.can_restore_default(),
                          rgb_blocked=self._rgb_blocked())
+            self._sync_keyboard()  # o que mudou no gabinete pode mudar de onde o teclado recebe
 
     def _live_capable(self):
         """Os modos vivos saem pelo gabinete (MS-ARGB ou AURA), pelo teclado Ajazz ou pelo OpenRGB."""
@@ -358,32 +374,130 @@ class DeskCtrlService:
     def _open_outputs(self, config):
         controller = self._controller()
         case = AuraStream(controller) if isinstance(controller, AuraController) else None
-        others = openrgb.open_stream(skip_board=case is not None) if config.use_openrgb else None
-        # Com outra luz para acompanhar, o modo já conta com o teclado que ainda vai ser ligado.
-        wait = bool(case or others or getattr(controller, "streams_live", False))
-        # Os dois ao mesmo tempo: com o cabo posto, o sem fio se cala; sem ele, é o contrário.
-        wait = wait or (config.use_ajazz and self._keyboard_present())
-        keyboard = ([ajazz_light.open_stream(wait), ajazz_wireless.open_stream(wait)]
-                    if config.use_ajazz else [])
+        # Com outra luz para acompanhar, o modo já conta com quem ainda vai ser ligado ou aberto.
+        lit = bool(case or getattr(controller, "streams_live", False))
+        others = openrgb.open_stream() if config.use_openrgb and not lit else None
+        keyboard = ()
+        if config.use_ajazz and self._kb_shared:
+            keyboard = self._keyboard_streams(
+                lit or others is not None or self._keyboard_present())
+        if config.use_openrgb and (lit or any(keyboard)):
+            others = openrgb.OpenRgbFollower(skip_board=case is not None, first=others)
         return open_outputs(case, *keyboard, others)
 
+    def _open_keyboard(self, config):
+        return open_outputs(*self._keyboard_streams(True))
+
+    def _keyboard_streams(self, wait):
+        """Os dois ao mesmo tempo: com o cabo posto, o sem fio se cala; sem ele, é o contrário."""
+        def level():
+            keyboard = self.state.keyboard
+            return None if keyboard.mode == FOLLOW else keyboard.brightness
+
+        self._kb_streams = (ajazz_light.open_stream(wait, level), ajazz_wireless.open_stream(wait))
+        return self._kb_streams
+
+    def keyboard_colors(self):
+        """A cor de cada tecla num modo vivo, para o desenho do painel; vazio se não há quadro."""
+        streams = self._kb_streams
+        stream = streams[self.state.kb_link == "radio"] if streams else None
+        return stream.colors() if stream is not None else {}
+
     @staticmethod
-    def _keyboard_present():
+    def _keyboard_link():
+        return ("cable" if ajazz_light.is_present()
+                else "radio" if ajazz_wireless.is_present() else "")
+
+    def _keyboard_present(self):
         """O teclado Ajazz está no cabo, ou o receptor dele está ligado ao PC?"""
-        return ajazz_light.is_present() or ajazz_wireless.is_present()
+        return bool(self._keyboard_link())
 
     def _check_keyboard(self):
-        """Teclado (ou receptor) posto ou tirado: os modos vivos aparecem sem precisar do Atualizar."""
-        if not self._live_devices[1] or not self.state.rgb_available:
+        """Teclado (ou receptor) posto ou tirado: aparece no painel sem precisar do Atualizar."""
+        if not self._live_devices[1]:
             return
-        present = self._keyboard_present()
-        if present == self._keyboard_seen:
+        link, before = self._keyboard_link(), self.state.kb_link
+        if link == before:
             return
-        self._keyboard_seen = present
-        state = self.state
-        running = not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS
-        if present or not running:  # em uso, o modo espera o teclado voltar
+        self._update(kb_link=link)
+        # Só trocou o cabo pelo receptor: nada a procurar. Em uso, o modo espera o teclado voltar.
+        if bool(link) != bool(before) and (link or not self._case_mode()):
             self._detect_live()
+        self._sync_keyboard()
+
+    def _case_mode(self):
+        """O modo vivo que está agora no gabinete, ou None."""
+        state = self.state
+        running = state.rgb_available and not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS
+        return state.rgb_mode if running else None
+
+    def _keyboard_wants(self, case):
+        """O modo vivo que o teclado deve mostrar enquanto o gabinete mostra `case`, ou None."""
+        keyboard = self.state.keyboard
+        if keyboard.off or not self._live_devices[1]:
+            return None
+        if keyboard.mode == FOLLOW:
+            return case
+        return keyboard.mode if keyboard.mode in LIVE_RGB_MODE_KEYS else None
+
+    def _stop_keyboard_live(self):
+        if self._kb_mode is not None:
+            self.kb_live.stop()
+            self._kb_mode = None
+
+    def _sync_keyboard(self):
+        """Liga, desliga ou troca de motor o teclado, conforme a escolha dele e a do gabinete."""
+        case = self._case_mode()
+        wants = self._keyboard_wants(case)
+        shared = wants is not None and wants == case
+        if case and shared != self._kb_shared:
+            state = self.state
+            self._set_rgb_mode(case, state.rgb_color, state.rgb_brightness)
+        own = wants if self.state.kb_link and not shared else None
+        if own == self._kb_mode:
+            return
+        with self._live_lock:
+            self._stop_keyboard_live()
+            if own and not self._closing.is_set():
+                self.kb_live.start(own, brightness=self.state.keyboard.brightness,
+                                   on_error=self._keyboard_failed)
+                self._kb_mode = own
+
+    def _keyboard_failed(self, error):
+        log.warning("Modo vivo do teclado parou: %s", error)
+        self._update(keyboard=replace(self.state.keyboard, off=True))
+        self.report_error(error)
+        self.submit(MenuAction("kb_sync"))
+
+    def _keyboard_waiting(self, waiting):
+        self._update(kb_waiting=waiting)
+        self.on_state_changed()
+
+    def _execute_keyboard(self, action):
+        if action.kind == "kb_sync":
+            self._sync_keyboard()
+            return
+        if action.kind != "kb_set":
+            raise ValueError(action.kind)
+        before = self.state.keyboard
+        choice = before.changed(**action.value)
+        if choice.mode in LIVE_RGB_MODE_KEYS and choice.mode not in dict(self.state.kb_live):
+            raise OSError("Modo RGB indisponível")
+        native = choice.mode in EFFECTS
+        if not native:  # um efeito ainda a caminho não pode chegar por cima do modo vivo
+            self._kb_sender.cancel()
+        self._update(keyboard=choice)
+        try:
+            self._sync_keyboard()  # o modo vivo para antes de o efeito ir
+        finally:
+            if choice.off or native or before.off:  # religando, volta também o efeito de baixo
+                self._kb_sender.send(ajazz_effects.packet(choice))
+            elif choice.brightness != before.brightness:
+                (self.kb_live if self._kb_mode else self.rgb_live).resend()
+        try:
+            self._kb_store.save(choice)
+        except OSError as error:  # as luzes já mudaram; só a próxima abertura perde a escolha
+            log.warning("Não foi possível guardar a escolha do teclado: %s", error)
 
     def _stop_live(self):
         """Para o motor dos modos vivos; o fechamento do app pode pedir o mesmo em outra thread."""
@@ -391,17 +505,22 @@ class DeskCtrlService:
             self.rgb_live.stop()
 
     def _detect_live(self):
-        """Quais modos vivos este PC pode oferecer agora."""
+        """Quais modos vivos este PC pode oferecer agora, no gabinete e no teclado."""
         controller = self._controller()
         base = controller.modes if isinstance(controller, OWN_MODES) else RGB_MODES
-        if not self._live_capable():
-            self._update(gpu_temp_available=False, cpu_temp_available=False, rgb_modes=base)
+        link = self._keyboard_link() if self._live_devices[1] else ""
+        self._update(kb_link=link)
+        if not (self._live_capable() if self.state.rgb_available else link):
+            self._update(gpu_temp_available=False, cpu_temp_available=False, rgb_modes=base,
+                         kb_live=())
             return
         gpu, cpu = self.rgb_live.detect_temp_availability()
         sensors = {"temp_gpu": gpu, "temp_cpu": cpu}  # sem sensor, o modo nem aparece
         live = tuple(m for m in LIVE_RGB_MODES if sensors.get(m[0], True))
-        self._update(gpu_temp_available=gpu, cpu_temp_available=cpu, rgb_modes=base + live)
-        self._resume_live()
+        self._update(gpu_temp_available=gpu, cpu_temp_available=cpu, rgb_modes=base + live,
+                     kb_live=live if link else ())
+        if self.state.rgb_available:
+            self._resume_live()
 
     def _resume_live(self):
         """Religa o modo vivo que estava em uso quando o app fechou."""
@@ -433,6 +552,8 @@ class DeskCtrlService:
             if self._state.rgb_mode in LIVE_RGB_MODE_KEYS and not self._state.rgb_off:
                 self._state = replace(self._state, rgb_off=True, last_rgb_label="Parado")
         self.report_error(error)
+        if self.state.keyboard.mode != FOLLOW:  # o teclado podia estar no mesmo motor
+            self.submit(MenuAction("kb_sync"))
 
     def _rgb_action(self, action):
         kind = action.kind
@@ -453,16 +574,14 @@ class DeskCtrlService:
             self._update(gpu_temp_available=False, cpu_temp_available=False)
             try:
                 checker = getattr(self.rgb, "is_available", None)
-                if callable(checker) and not checker():
-                    self._update(rgb_available=False)
-                    return
-                self.rgb.capture_snapshot_if_needed()
+                found = not callable(checker) or checker()
+                if found:
+                    self.rgb.capture_snapshot_if_needed()
             except OSError as error:
                 log.info("Luzes do gabinete indisponíveis: %s", error)
-                self._update(rgb_available=False)
-                return
-            self._update(rgb_available=True)
-            if isinstance(self._controller(), OWN_MODES):
+                found = False
+            self._update(rgb_available=bool(found))
+            if found and isinstance(self._controller(), OWN_MODES):
                 self._resume(self._controller())
             self._detect_live()
             return
@@ -475,7 +594,8 @@ class DeskCtrlService:
                 raise ValueError("Zona do Ambilight inválida")
             store = self.rgb_live.config_store
             store.save(replace(store.load(), ambilight_zone=zone))
-            self.rgb_live.set_ambilight_zone(zone)
+            for engine in (self.rgb_live, self.kb_live):
+                engine.set_ambilight_zone(zone)
             self._update(ambilight_zone=zone)
         elif kind == "rgb_apply_config":
             config = action.value
@@ -483,7 +603,10 @@ class DeskCtrlService:
                 raise ValueError("Configuração RGB inválida")
             self.rgb_live.config_store.save(config)
             # A zona escolhida antes no painel fica na memória do motor e venceria a gravada.
-            self.rgb_live.set_ambilight_zone(config.ambilight_zone)
+            for engine in (self.rgb_live, self.kb_live):
+                engine.set_ambilight_zone(config.ambilight_zone)
+            with self._live_lock:
+                self._stop_keyboard_live()  # volta no fim, já lendo os ajustes novos
             self._update(ambilight_zone=config.ambilight_zone)
             # A running live mode only reads the file when its thread starts.
             running = not state.rgb_off and state.rgb_mode in LIVE_RGB_MODE_KEYS
@@ -549,6 +672,10 @@ class DeskCtrlService:
             with self._live_lock:
                 if self._closing.is_set():
                     return
+                # Com o mesmo modo nos dois, um motor só: a tela não pode ser capturada duas vezes.
+                self._kb_shared = self._keyboard_wants(mode) == mode
+                if self._kb_shared:
+                    self._stop_keyboard_live()
                 self.rgb_live.start(mode, brightness=brightness, on_error=self._live_failed)
                 self._update(rgb_mode=mode, rgb_off=False, last_rgb_label=dict(LIVE_RGB_MODES)[mode])
             self._remember_live(mode, brightness)

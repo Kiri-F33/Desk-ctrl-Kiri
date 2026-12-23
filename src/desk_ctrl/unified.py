@@ -197,6 +197,8 @@ class UnifiedApp(QObject):
         self.flyout.anchor_finder = self.widget.global_rect
         self.flyout.glass_finder = self._find_glass
         self.flyout.bar_toggled.connect(self._toggle_on_bar)
+        self.flyout.page_changed.connect(lambda: self._place_panel(shrink=True))
+        self.flyout.keyboard.view.live_colors = getattr(service, "keyboard_colors", dict)
         self.widget.scrolled.connect(self._on_scroll)
         self._wheel = TrayWheel(lambda: cursor_over(self.controller.icon_rects()))
         self._wheel.scrolled.connect(self._on_scroll, Qt.ConnectionType.QueuedConnection)
@@ -562,13 +564,14 @@ class UnifiedApp(QObject):
         self._place_panel()
 
     @Slot()
-    def _place_panel(self) -> None:
+    def _place_panel(self, shrink: bool = False) -> None:
         """Tamanho e lugar num passo só: em dois, o painel pula na tela quando muda de altura."""
         if self._panel_place is None:
             return
         area, anchor = self._panel_place
         size = self.flyout.fitted_size()
-        if self.flyout.isVisible():  # aberto, não encolhe: os botões sairiam de baixo do mouse
+        # Aberto, não encolhe: os botões sairiam de baixo do mouse. Só ao trocar de aba.
+        if self.flyout.isVisible() and not shrink:
             size.setHeight(max(size.height(), self.flyout.height()))
         self.flyout.place(QRect(compute_popup_position(area, size, anchor), size))
 

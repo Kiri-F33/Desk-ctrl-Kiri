@@ -128,6 +128,7 @@ def test_painel_passa_por_toda_opcao_e_termina_limpo(panel, monkeypatch, block, 
     monkeypatch.setattr(motion, "STAGGER_MS", 5)
     motion.configure(False, {block: style})
     home = panel._home
+    panel.show_tab("batteries" if block in ("batteries", "charging") else "monitors")
     panel.open_panel()
     QTest.qWait(40)
     panel.grab()
@@ -184,6 +185,7 @@ def test_painel_muda_de_lugar_durante_a_entrada_e_para_no_lugar_novo(panel):
 
 
 def test_controle_que_desliza_ja_vale_o_final_e_nao_manda_nada(panel):
+    panel.show_tab("monitors")
     panel.open_panel()
     QTest.qWait(DONE_MS)
     panel.sent.clear()
@@ -198,6 +200,7 @@ def test_controle_que_desliza_ja_vale_o_final_e_nao_manda_nada(panel):
 
 
 def test_arrastar_durante_o_deslize_manda_o_valor_do_mouse(panel):
+    panel.show_tab("monitors")
     panel.open_panel()
     slider = panel._sliders["D1"][0]
     slider.glide(90)
@@ -421,9 +424,11 @@ def test_bolinha_cresce_segue_com_atraso_e_volta(panel, style):
     motion.configure(False, {"knobs": style})
     panel.open_panel()
     QTest.qWait(300)
-    for widget in (panel._sliders["D1"][0], panel.color_bar):
+    for tab, widget in (("monitors", panel._sliders["D1"][0]), ("lights", panel.case.color_bar)):
+        panel.show_tab(tab)
+        QTest.qWait(30)
         knob = widget._knob
-        if widget is panel.color_bar:
+        if widget is panel.case.color_bar:
             xs = [widget.width() * 0.3 + 12 * i for i in range(12)]
         else:
             start = QStyle.sliderPositionFromValue(
@@ -477,6 +482,7 @@ def test_juntar_monitores_termina_na_pagina_certa(panel, monkeypatch):
     errors = []  # erro dentro de um sinal ou da pintura o Qt só imprime
     monkeypatch.setattr(sys, "excepthook", lambda *info: errors.append(info[1]))
     motion.configure(False, {"monitors": "merge"})
+    panel.show_tab("monitors")
     panel.open_panel()
     QTest.qWait(300)
     for on in (True, False):

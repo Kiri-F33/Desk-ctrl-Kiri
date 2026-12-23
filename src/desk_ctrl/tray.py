@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 
+from .ajazz_effects import KeyboardChoice
 from .battery_common import BatteryReading
 
 from .monitors_ddcci import MonitorInfo
@@ -37,6 +38,10 @@ class AppState:
     cpu_temp_available: bool = False
     ambilight_zone: str = "full"  # parte da tela que o Ambilight acompanha
     applying_rgb_color: bool = False  # cor escolhida ainda a caminho das luzes
+    keyboard: KeyboardChoice = KeyboardChoice()  # as luzes do teclado Ajazz
+    kb_link: str = ""  # como ele está ligado: "cable", "radio" ou "" (não está)
+    kb_live: tuple = ()  # modos vivos que ele pode ter: (chave, nome)
+    kb_waiting: bool = False  # dormindo: a última escolha ainda não chegou nele
 
 
 @dataclass(frozen=True)

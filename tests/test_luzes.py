@@ -166,16 +166,17 @@ def test_barra_de_zona_so_aparece_no_ambilight(qapp) -> None:
     flyout = ui_qt.DeskCtrlFlyout(submit)
     flyout.show()
     base = AppState(rgb_modes=AppState().rgb_modes + (("ambilight", "Ambilight"),))
+    flyout.show_tab("lights")
     flyout.apply_state(replace(base, rgb_mode="static"))
-    assert not flyout._zone_bar.isVisible()
+    assert not flyout.case.zone_bar.isVisible()
     flyout.apply_state(replace(base, rgb_mode="ambilight", ambilight_zone="center"))
-    assert flyout._zone_bar.isVisible()
-    assert [k for k, b in flyout._zone_buttons.items() if b.property("selected")] == ["center"]
-    assert flyout.mode_button.text().startswith("Ambilight")
-    flyout._zone_buttons["left"].click()
+    assert flyout.case.zone_bar.isVisible()
+    assert [k for k, b in flyout.case.zone_buttons.items() if b.property("selected")] == ["center"]
+    assert flyout.case.mode_button.text().startswith("Ambilight")
+    flyout.case.zone_buttons["left"].click()
     assert submit.call_args.args[0] == MenuAction("rgb_ambilight_zone", "left")
     flyout.apply_state(replace(base, rgb_mode="ambilight", rgb_off=True))
-    assert not flyout._zone_bar.isVisible()
+    assert not flyout.case.zone_bar.isVisible()
     flyout.close()
     flyout.deleteLater()
 

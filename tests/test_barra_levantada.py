@@ -538,7 +538,7 @@ def test_menu_de_modos_aberto_nao_fecha_o_painel(qapp):
     focus = FakeFocus()
     panel = opened(qapp, focus)
     try:
-        menu = panel._mode_menu
+        menu = panel.case.mode_menu
         menu.popup(QPoint(100, 100))
         qapp.processEvents()
         focus.current = int(menu.winId())
