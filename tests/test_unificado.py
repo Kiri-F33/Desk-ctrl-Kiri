@@ -22,7 +22,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QSystemTrayIcon  # noqa: E402
 
 from desk_ctrl import battery_unified as bu  # noqa: E402
-from desk_ctrl import ui_qt, unified  # noqa: E402
+from desk_ctrl import motion, ui_qt, unified  # noqa: E402
 from desk_ctrl.app import DeskCtrlService  # noqa: E402
 from desk_ctrl.battery import Device  # noqa: E402
 from desk_ctrl.battery_common import BatteryReading  # noqa: E402
@@ -495,6 +495,24 @@ def test_trocar_o_painel_nas_configuracoes_vale_na_hora(make_app):
         assert painel.isVisible() and painel.size() == painel.fitted_size()
         app.host._on_settings_saved(app.cfg, app.host.display)
         assert app.host.flyout is painel  # salvar outra coisa não troca nada
+
+
+def test_leitura_nova_no_meio_do_encolher_nao_prende_o_painel_grande(make_app, monkeypatch):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
+    app.host.show_panel()
+    painel = app.host.flyout
+    normal, painel._body.floor = painel._body.floor, 420
+    app.host._place_panel()
+    assert painel.height() == 420
+    monkeypatch.setattr(motion, "allowed", True)
+    painel._body.floor = normal
+    app.host._place_panel(shrink=True)  # outra aba, mais baixa
+    assert painel.height() == 420 and painel._home.height() == painel.fitted_size().height()
+    app.host._place_panel()  # uma leitura chegou com a janela ainda no caminho
+    assert painel._home.height() == painel.fitted_size().height()
+    assert wait_for(lambda: painel.size() == painel.fitted_size())
 
 
 def test_o_painel_classico_ja_abre_quando_foi_o_escolhido(make_app):

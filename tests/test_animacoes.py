@@ -13,6 +13,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton, QStyle, QWidget
 
 from desk_ctrl import motion
+from desk_ctrl.ajazz_effects import KeyboardChoice
 from desk_ctrl.battery import Device
 from desk_ctrl.battery_common import BatteryReading
 from desk_ctrl.config import Config, from_dict
@@ -27,6 +28,7 @@ from desk_ctrl.settings_rows import Expander, Switch
 from desk_ctrl.taskbar import Rect, TaskbarInfo
 from desk_ctrl.taskbar_widget import TaskbarWidget
 from desk_ctrl.tray import AppState
+from desk_ctrl.ui_classic import ClassicFlyout
 from desk_ctrl.ui_qt import DeskCtrlFlyout, WheelSlider
 
 EVERY = [(block, key) for block in BLOCKS for key, _ in choices_for(block)]
@@ -494,3 +496,167 @@ def test_juntar_monitores_termina_na_pagina_certa(panel, monkeypatch):
         QTest.qWait(450)
         assert panel._monitor_pages.currentIndex() == int(on) and not effects(panel)
     assert not errors
+
+
+# -- barras de opções do painel --
+
+
+def bars(panel):
+    """Toda barra de opções à vista, com a aba Luzes aberta no teclado."""
+    wave = KeyboardChoice(mode="wave", effect="wave")
+    panel.apply_state(replace(STATE, kb_link="cable", keyboard=wave))
+    panel.show_tab("lights")
+    panel.show_light("keyboard")
+    panel.show()
+    QApplication.processEvents()
+    keyboard = panel.keyboard
+    found = [panel._tab_bar, panel._light_bar, keyboard.level_bar, keyboard.speed_bar,
+             keyboard.way_bar]  # fmt: skip
+    assert all(bar.isVisible() for bar in found)
+    for bar in found:
+        bar.settle()
+    return found
+
+
+def marked(bar):
+    return [key for key, button in bar.buttons.items() if button.property("selected")]
+
+
+def other_end(bar):
+    """A opção mais longe da escolhida."""
+    keys = list(bar.buttons)
+    return keys[0] if bar.chosen == keys[-1] else keys[-1]
+
+
+def test_a_marca_desliza_igual_em_toda_barra(panel):
+    for bar in bars(panel):
+        came, key = bar.buttons[bar.chosen].geometry(), other_end(bar)
+        goal = bar.buttons[key].geometry()
+        bar.select(key)
+        assert bar.chosen == key  # o valor não espera o desenho
+        assert bar._mark.isVisible() and bar._mark.geometry() == came
+        bar._run.pause()
+        bar._run.setCurrentTime(bar._run.duration() // 4)
+        x = bar._mark.x()
+        assert min(came.x(), goal.x()) < x < max(came.x(), goal.x())
+        for option, copy in bar._inside.items():  # as letras da marca ficam em cima das da barra
+            assert copy.geometry().translated(bar._mark.pos()) == bar.buttons[option].geometry()
+            assert copy.text() == bar.buttons[option].text()
+        bar._run.setCurrentTime(bar._run.duration())
+        assert bar._mark.geometry() == goal
+        bar.settle()
+        assert not bar._mark.isVisible() and marked(bar) == [key]
+        assert not any(button.property("moving") for button in bar.buttons.values())
+
+
+def test_a_marca_elastica_nao_sai_da_barra(panel):
+    motion.configure(False, {"switches": "spring"})
+    for bar in bars(panel):
+        bar.select(other_end(bar))
+        bar._run.pause()
+        for tenth in range(11):
+            bar._run.setCurrentTime(bar._run.duration() * tenth // 10)
+            assert bar.rect().adjusted(2, 2, -2, -2).contains(bar._mark.geometry())
+        bar.settle()
+
+
+def test_trocar_no_meio_continua_de_onde_a_marca_esta(panel):
+    bar = bars(panel)[3]
+    bar.select(5)
+    bar._run.pause()
+    bar._run.setCurrentTime(bar._run.duration() // 3)
+    halfway = bar._mark.geometry()
+    bar.select(1)
+    assert bar._mark.geometry() == halfway and bar.chosen == 1
+    bar.select(1)  # o mesmo estado chegando de novo não recomeça nada
+    assert bar._run is not None
+    QTest.qWait(DONE_MS)
+    assert bar._run is None and marked(bar) == [1]
+
+
+@pytest.mark.parametrize(("lite", "motions"), [(True, {}), (False, {"switches": NONE})])
+def test_sem_animacao_a_marca_pula(panel, lite, motions):
+    motion.configure(lite, motions)
+    for bar in bars(panel):
+        key = other_end(bar)
+        bar.select(key)
+        assert bar._run is None and not bar._mark.isVisible() and marked(bar) == [key]
+
+
+def test_a_marca_vale_tambem_no_painel_classico(qapp):
+    flyout = ClassicFlyout(lambda action: None)
+    flyout.apply_state(STATE)
+    flyout.show()
+    qapp.processEvents()
+    bar = flyout.case.level_bar
+    bar.settle()
+    bar.select(other_end(bar))
+    assert bar._mark.isVisible()
+    bar.settle()
+    motion.allowed = False
+    flyout.hide()
+    flyout.deleteLater()
+
+
+# -- altura do painel ao trocar de aba --
+
+
+def taller(panel, by=160):
+    """O mesmo lugar com o topo mais alto: a barra de tarefas fica embaixo."""
+    return panel._home.adjusted(0, -by, 0, 0)
+
+
+def test_a_altura_muda_aos_poucos_sem_mexer_no_conteudo(panel):
+    bars(panel)
+    panel.place(QRect(QPoint(100, 100), panel.fitted_size()))
+    panel._grown()
+    before, goal = panel.geometry(), taller(panel)
+    inside = [bar.mapTo(panel, QPoint()) for bar in (panel._tab_bar, panel.keyboard.way_bar)]
+    for target in (goal, before):  # cresce e encolhe
+        start = panel.geometry()
+        panel.place(target)
+        assert panel.geometry() == start and panel._home == target
+        panel._growing.pause()
+        panel._growing.setCurrentTime(panel._growing.duration() // 4)
+        now = panel.geometry()
+        assert min(start.top(), target.top()) < now.top() < max(start.top(), target.top())
+        assert now.bottom() == target.bottom()  # a borda junto da barra não treme
+        assert inside == [
+            bar.mapTo(panel, QPoint()) for bar in (panel._tab_bar, panel.keyboard.way_bar)
+        ]
+        panel.place(target)  # o mesmo lugar pedido de novo não recomeça nada
+        assert panel.geometry() == now
+        panel._growing.setCurrentTime(panel._growing.duration())
+        panel._grown()
+        assert panel.geometry() == target
+
+
+def test_conteudo_maior_que_a_janela_e_cortado_e_nao_espremido(panel):
+    bars(panel)
+    full = panel.fitted_size()
+    panel.resize(full)
+    QApplication.processEvents()
+    places = [w.geometry() for w in (panel._tab_bar, panel.keyboard.view, panel.keyboard.way_bar)]
+    panel.resize(full.width(), full.height() - 150)
+    QApplication.processEvents()
+    assert places == [
+        w.geometry() for w in (panel._tab_bar, panel.keyboard.view, panel.keyboard.way_bar)
+    ]
+
+
+@pytest.mark.parametrize(("lite", "motions"), [(True, {}), (False, {"switches": NONE})])
+def test_sem_animacao_a_altura_pula(panel, lite, motions):
+    motion.configure(lite, motions)
+    bars(panel)
+    goal = taller(panel)
+    panel.place(goal)
+    assert panel.geometry() == goal and panel._growing is None
+
+
+def test_fechar_no_meio_da_mudanca_de_altura_deixa_o_painel_no_lugar(panel):
+    bars(panel)
+    goal = taller(panel)
+    panel.place(goal)
+    assert panel.geometry() != goal
+    panel.hide()
+    assert panel._growing is None and panel.geometry() == goal

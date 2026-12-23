@@ -68,7 +68,7 @@ BLOCKS: dict[str, Block] = {
         (("unfold", "Desenrolar"), ("fade", "Surgir")),
     ),
     "switches": Block(
-        _SETTINGS, "Chaves", "",
+        _SETTINGS, "Chaves", "Aqui e nas barras de opções do painel.",
         (("glide", "Deslizar"), ("spring", "Elástica")),
     ),
     "buttons": Block(

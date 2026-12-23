@@ -36,6 +36,7 @@ from .wheel import WheelSteps
 from .windows_integration import SINGLE_INSTANCE_NAME
 
 CARD_WIDTH = 325
+MIN_HEIGHT = 262  # a da aba Luzes no gabinete, com o Ambilight: Baterias e Monitores a acompanham
 CARD_RADIUS, GLASS_RADIUS = 12, 8  # sobre o vidro, o canto é o que o Windows recorta
 SIDE = 14  # margem dos lados do painel
 GAP = 8
@@ -76,6 +77,14 @@ def _rgba(color) -> str:
 # desenhos da "Segoe Fluent Icons" (Windows 11) e da "Segoe MDL2 Assets" (Windows 10)
 ICON_REFRESH, ICON_BUSY, ICON_SETTINGS, ICON_LINK = "\ue72c", "\ue712", "\ue713", "\ue71b"
 ICON_SUN, ICON_MOON = "\ue706", "\ue708"
+
+
+# Vale nos dois painéis e vem depois das outras regras: com a marca a caminho, só ela tem fundo.
+SEGMENT_MOVING = """
+        QPushButton#segBtn[moving="true"] {
+            background-color: transparent; border-color: transparent;
+        }
+"""
 
 
 def build_stylesheet(dark: bool, glass=None) -> str:
@@ -138,6 +147,7 @@ def build_stylesheet(dark: bool, glass=None) -> str:
         QPushButton#segBtn[selected="true"]:disabled {{
             background-color: {groove}; color: {text}; border-color: transparent;
         }}
+        {SEGMENT_MOVING}
         QSlider::groove:horizontal {{
             height: 4px; margin: 0 {SLIDER_INSET}px; border-radius: 2px; background: {groove};
         }}
@@ -750,26 +760,86 @@ class Block(QFrame):
             self.wheel_row.wheelEvent(event)
 
 
-def _segments(items, label, on_pick, weights=None):
-    """Botões lado a lado, dos quais um fica escolhido: (barra, chave -> botão)."""
-    bar = QFrame(objectName="segmentedBar", accessibleName=label)
-    row = QHBoxLayout(bar)
-    row.setContentsMargins(2, 2, 2, 2)
-    row.setSpacing(2)
-    buttons = {}
-    for index, (key, text) in enumerate(items):
-        button = QPushButton(text, objectName="segBtn", accessibleName=f"{label}: {text}")
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        button.clicked.connect(lambda checked=False, value=key: on_pick(value))
-        buttons[key] = button
-        row.addWidget(button, weights[index] if weights else 1)
-    return bar, buttons
+class SegmentBar(QFrame):
+    """Botões lado a lado, dos quais um fica escolhido; a marca desliza de um para o outro.
 
+    Parada, a marca é o próprio botão escolhido. A caminho, é uma janelinha por cima da barra que
+    mostra os mesmos botões já escolhidos: cada letra troca de cor quando a borda passa por ela.
+    """
 
-def _select(buttons, chosen):
-    for key, button in buttons.items():
-        _set_style_property(button, "selected", key == chosen)
+    def __init__(self, items, label, on_pick, weights=None):
+        super().__init__(objectName="segmentedBar", accessibleName=label)
+        self.chosen = None
+        self._run = None
+        self._mark = QPushButton(self, objectName="segBtn")
+        self._mark.setProperty("selected", True)
+        self._mark.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._mark.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._mark.hide()
+        self._inside = {}  # chave -> cópia do botão, dentro da marca
+        row = QHBoxLayout(self)
+        row.setContentsMargins(2, 2, 2, 2)
+        row.setSpacing(2)
+        self.buttons = {}
+        for index, (key, text) in enumerate(items):
+            button = QPushButton(text, objectName="segBtn", accessibleName=f"{label}: {text}")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda checked=False, value=key: on_pick(value))
+            self.buttons[key] = button
+            row.addWidget(button, weights[index] if weights else 1)
+            self._inside[key] = copy = QPushButton(self._mark, objectName="segBtn")
+            copy.setProperty("selected", True)
+            copy.setProperty("moving", True)
+            copy.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def select(self, chosen):
+        if chosen == self.chosen:
+            return
+        came, goal = self.buttons.get(self.chosen), self.buttons.get(chosen)
+        self.chosen = chosen
+        start = None
+        if self._run is not None:
+            start = self._mark.geometry()  # trocou no meio: segue de onde a marca está
+        elif came is not None and came.isVisible():
+            start = came.geometry()
+        self.settle()
+        style = motion.style("switches")
+        if style and start is not None and goal is not None and goal.isVisible() and self.isEnabled():
+            self._slide(start, goal, motion.spring if style == "spring" else motion.smooth)
+
+    def settle(self, *_args):
+        """A marca no lugar, tenha o caminho terminado ou sido interrompido."""
+        run, self._run = self._run, None
+        motion.halt(run)
+        self._mark.hide()
+        for key, button in self.buttons.items():
+            _set_style_property(button, "moving", False)
+            _set_style_property(button, "selected", key == self.chosen)
+
+    def _slide(self, start, goal, ease):
+        inside = self.rect().marginsRemoved(self.layout().contentsMargins())
+
+        def step(t):
+            e, end = ease(t), goal.geometry()  # o painel pode mudar de tamanho no caminho
+            left = start.x() + (end.x() - start.x()) * e
+            right = left + start.width() + (end.width() - start.width()) * e
+            # A elástica passa do ponto: na ponta da barra, a marca se espreme em vez de sair.
+            left, right = max(inside.x(), left), min(inside.x() + inside.width(), right)
+            self._mark.setGeometry(round(left), end.y(), round(right) - round(left), end.height())
+            for key, copy in self._inside.items():
+                button = self.buttons[key]
+                copy.setText(button.text())
+                copy.setGeometry(button.geometry().translated(-self._mark.pos()))
+                copy.setVisible(not button.isHidden())
+
+        for button in self.buttons.values():
+            _set_style_property(button, "selected", False)
+            _set_style_property(button, "moving", True)
+        step(0.0)
+        self._mark.raise_()
+        self._mark.show()
+        self._run = motion.animate(self, motion.GLIDE_MS, step, self.settle)
 
 
 class LightControls(QWidget):
@@ -801,11 +871,13 @@ class LightControls(QWidget):
         self.color_row.setSpacing(6)
         self.color_row.addWidget(self.color_bar, 1)
         self.rows.addLayout(self.color_row)
-        self.zone_bar, self.zone_buttons = _segments(
+        self.zone_bar = SegmentBar(
             AMBILIGHT_ZONES, "Zona do Ambilight", on_zone, (76, 64, 52, 54))
+        self.zone_buttons = self.zone_bar.buttons
         self.rows.addWidget(self.zone_bar)
-        self.level_bar, self.level_buttons = _segments(
+        self.level_bar = SegmentBar(
             [(level, name) for name, level in RGB_BRIGHTNESS_LEVELS], f"Brilho do {who}", on_level)
+        self.level_buttons = self.level_bar.buttons
         self.rows.addWidget(self.level_bar)
 
     def fill_modes(self, *groups):
@@ -840,8 +912,8 @@ class LightControls(QWidget):
             choice.setChecked(key == mode)
         self.color_bar.show_color(color)
         self.zone_bar.setVisible(zone is not None)
-        _select(self.zone_buttons, zone)
-        _select(self.level_buttons, level)
+        self.zone_bar.select(zone)
+        self.level_bar.select(level)
 
 
 class KeyboardControls(LightControls):
@@ -864,16 +936,17 @@ class KeyboardControls(LightControls):
         self.rainbow.clicked.connect(lambda: change(rainbow=not self.rainbow.property("active")))
         self.color_row.addWidget(self.rainbow)
         speeds = [(speed, str(speed)) for speed in SPEEDS]
-        self.speed_row, self.speed_buttons = self._captioned(
+        self.speed_row, self.speed_bar = self._captioned(
             speeds, "Velocidade", lambda speed: change(speed=speed))
-        self.way_row, self.way_buttons = self._captioned(
+        self.way_row, self.way_bar = self._captioned(
             ((BACK, "←"), (AHEAD, "→")), "Direção", lambda way: change(direction=way))
+        self.speed_buttons, self.way_buttons = self.speed_bar.buttons, self.way_bar.buttons
         self.note = QLabel(objectName="note")
         self.note.setWordWrap(True)
         self.rows.addWidget(self.note)
 
     def _captioned(self, items, caption, on_pick):
-        bar, buttons = _segments(items, f"{caption} do efeito do teclado", on_pick)
+        bar = SegmentBar(items, f"{caption} do efeito do teclado", on_pick)
         holder = QWidget()
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 0, 0)
@@ -883,7 +956,7 @@ class KeyboardControls(LightControls):
         row.addWidget(label)
         row.addWidget(bar, 1)
         self.rows.addWidget(holder)
-        return holder, buttons
+        return holder, bar
 
     def apply(self, state: AppState):
         choice, effect = state.keyboard, EFFECTS[state.keyboard.effect]
@@ -903,9 +976,9 @@ class KeyboardControls(LightControls):
         dims = native or not (follow or radio)
         self.level_bar.setVisible(dims)
         self.speed_row.setVisible(native and effect.moves)
-        _select(self.speed_buttons, choice.speed)
+        self.speed_bar.select(choice.speed)
         self.way_row.setVisible(native and bool(effect.ways))
-        _select(self.way_buttons, choice.direction)
+        self.way_bar.select(choice.direction)
         for button, arrow in zip(self.way_buttons.values(), effect.ways, strict=False):
             button.setText(arrow)
             button.setAccessibleName(f"Direção do efeito do teclado: {arrow}")
@@ -925,6 +998,23 @@ def _as_rect(rect) -> Rect:
     return Rect(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
 
 
+class _Body(QVBoxLayout):
+    """O conteúdo do painel, sempre na altura que ele pede, tenha a janela o tamanho que tiver.
+
+    Enquanto a janela cresce ou encolhe, o que não cabe fica cortado: ninguém é espremido nem
+    muda de lugar. Se ela for maior, a sobra fica embaixo.
+    """
+
+    floor = 0  # altura mínima do painel: as abas pequenas ficam iguais
+
+    def setGeometry(self, rect):
+        border = self.parentWidget().height() - rect.height()
+        height = self.sizeHint().height()
+        if self.hasHeightForWidth():
+            height = self.heightForWidth(rect.width())
+        super().setGeometry(QRect(rect.topLeft(), QSize(rect.width(), max(height, self.floor - border))))
+
+
 class DeskCtrlFlyout(QWidget):
     bar_toggled = Signal(str)  # clique num aparelho: a chave dele
     page_changed = Signal()  # outra aba, com outra altura
@@ -932,6 +1022,7 @@ class DeskCtrlFlyout(QWidget):
 
     # A aparência, que o painel clássico (`ui_classic`) troca.
     card_width, margins, gap, header_gap = CARD_WIDTH, (SIDE, 12, SIDE, SIDE), GAP, 5
+    min_height, header_height = MIN_HEIGHT, 25  # o título na mesma linha, com ou sem botões
     battery_columns = BATTERY_COLUMNS
     battery_type, block_type, row_type = BatteryRing, Block, LevelRow
     stylesheet = staticmethod(build_stylesheet)
@@ -986,6 +1077,7 @@ class DeskCtrlFlyout(QWidget):
         self._home = None  # lugar do painel parado
         self._drift = 0  # quanto ele está fora do lugar, entrando
         self._arriving = None
+        self._growing = None  # a janela a caminho de outra altura
 
         self._card = card = QFrame(objectName="card")
         outer = QVBoxLayout(self)
@@ -993,7 +1085,8 @@ class DeskCtrlFlyout(QWidget):
         # Sem isto o layout aumenta a janela sozinho, antes de ela mudar de lugar, e o painel pula.
         outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         outer.addWidget(card)
-        self._body = QVBoxLayout(card)
+        self._body = _Body(card)
+        self._body.floor = self.min_height
         self._body.setContentsMargins(*self.margins)
         self._body.setSpacing(self.gap)
 
@@ -1011,9 +1104,10 @@ class DeskCtrlFlyout(QWidget):
             self.settings_button.clicked.connect(on_settings)
             header.append(self.settings_button)
         self._add_header("Desk-ctrl", *header, layout=self._body, main=True)  # valem para o painel todo
-        self._tab_bar, self._tabs = _segments(
+        self._tab_bar = SegmentBar(
             (("batteries", "Baterias"), ("monitors", "Monitores"), ("lights", "Luzes")),
             "Parte do painel", self.show_tab)
+        self._tabs = self._tab_bar.buttons
         self._body.addWidget(self._tab_bar)
         self._pages = {}
         for key in self._tabs:
@@ -1021,7 +1115,7 @@ class DeskCtrlFlyout(QWidget):
             column = QVBoxLayout(page)
             column.setContentsMargins(0, 0, 0, 0)
             column.setSpacing(self.gap)
-            self._body.addWidget(page)
+            self._body.addWidget(page, 1)
 
         batteries = self._pages["batteries"].layout()
         self._add_header("Baterias", layout=batteries)
@@ -1029,7 +1123,9 @@ class DeskCtrlFlyout(QWidget):
         self._battery_grid.setSpacing(6)
         for column in range(self.battery_columns):
             self._battery_grid.setColumnStretch(column, 1)
+        batteries.addStretch()  # os aparelhos ficam no meio do espaço que sobra
         batteries.addLayout(self._battery_grid)
+        batteries.addStretch()
 
         self.link = QPushButton(ICON_LINK, objectName="linkBtn", checkable=True,
                                 toolTip="Vincular brilho dos monitores")
@@ -1071,10 +1167,12 @@ class DeskCtrlFlyout(QWidget):
         self._light_title = self._add_header(
             "Luzes", self.case.mode_button, self.case.off_button,
             self.keyboard.mode_button, self.keyboard.off_button, layout=lights)
-        self._light_bar, self._light_buttons = _segments(
+        self._light_bar = SegmentBar(
             (("case", "Gabinete"), ("keyboard", "Teclado")), "Luzes de", self.show_light)
+        self._light_buttons = self._light_bar.buttons
         for part in (self._light_bar, self.case, self.keyboard):
             lights.addWidget(part)
+        lights.addStretch(1)
         self._tab = "batteries"
         self._body.addStretch()  # com o painel aberto, a sobra de altura fica embaixo
         self._status = _plain_label()
@@ -1119,8 +1217,8 @@ class DeskCtrlFlyout(QWidget):
                 part.setVisible(key == light)
         for key, page in self._pages.items():
             page.setVisible(key == self._tab)
-        _select(self._light_buttons, light)
-        _select(self._tabs, self._tab)
+        self._light_bar.select(light)
+        self._tab_bar.select(self._tab)
         self._settle_layout()
         self._sync_charge_timer()
 
@@ -1139,6 +1237,7 @@ class DeskCtrlFlyout(QWidget):
     def _add_header(self, title, *buttons, layout, main=False):
         row = QHBoxLayout()
         row.setSpacing(self.header_gap)
+        row.addStrut(self.header_height)
         label = QLabel(title, objectName="section")
         label.setProperty("main", main)
         row.addWidget(label)
@@ -1502,7 +1601,11 @@ class DeskCtrlFlyout(QWidget):
         height = layout.sizeHint().height()
         if layout.hasHeightForWidth():
             height = layout.totalHeightForWidth(self.card_width)
-        return QSize(self.card_width, height)
+        return QSize(self.card_width, max(height, self._body.floor))
+
+    def settled_height(self):
+        """A altura do painel, ou a que ele vai ter quando acabar de crescer ou encolher."""
+        return self.height() if self._growing is None else self._home.height()
 
     def open_panel(self):
         """Mostra sem tomar o foco e mantém a barra em auto-ocultar levantada."""
@@ -1526,10 +1629,39 @@ class DeskCtrlFlyout(QWidget):
 
     def place(self, target):
         """Lugar e tamanho do painel; entrando, ele continua a caminho deste lugar."""
+        if self._growing is not None and target == self._home:
+            return
         self._home = QRect(target)
         target = target.translated(0, self._drift)
-        if target != self.geometry():
+        if target == self.geometry():
+            self._grown()
+        elif (motion.style("switches") and self.isVisible() and self._arriving is None
+              and target.height() != self.height()):
+            self._grow(self.geometry(), target)
+        else:
+            self._grown()
             self.setGeometry(target)
+
+    def _grow(self, start, end):
+        """A janela vai à altura nova no tempo da marca que desliza nas abas."""
+        motion.halt(self._growing)
+
+        def step(t):
+            e = motion.smooth(t)
+            now = QRect(end)
+            # Cada borda por si: a que fica junto da barra de tarefas não treme.
+            now.setTop(round(start.top() + (end.top() - start.top()) * e))
+            now.setBottom(round(start.bottom() + (end.bottom() - start.bottom()) * e))
+            self.setGeometry(now)
+
+        self._growing = motion.animate(self, motion.GLIDE_MS, step, self._grown)
+
+    def _grown(self):
+        """Na altura final, tenha o caminho terminado ou sido interrompido."""
+        run, self._growing = self._growing, None
+        if run is not None:
+            motion.halt(run)
+            self.setGeometry(self._home.translated(0, self._drift))
 
     def _away(self):
         """Para que lado fica a barra de tarefas: é de lá que o painel vem e para lá que vai."""
@@ -1558,7 +1690,7 @@ class DeskCtrlFlyout(QWidget):
             motion.halt(run)
             self._drift = 0
             self.setWindowOpacity(1.0)
-            self.place(self._home)
+            self.setGeometry(self._home)
 
     def _greet(self, style):
         """O que entra dentro do painel que acabou de abrir."""
@@ -1644,6 +1776,7 @@ class DeskCtrlFlyout(QWidget):
 
     def hideEvent(self, event):
         self._arrived()
+        self._grown()
         self._open_refresh_timer.stop()
         self._charge_timer.stop()
         self._input_timer.stop()

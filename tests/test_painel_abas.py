@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QApplication
 
 from desk_ctrl import ajazz_light, keyboard_view, motion
 from desk_ctrl.ajazz_effects import AHEAD, BACK, EFFECTS, KeyboardChoice
+from desk_ctrl.battery_common import BatteryReading
+from desk_ctrl.monitors_ddcci import MonitorInfo
 from desk_ctrl.rgb_live import LIVE_RGB_MODES
 from desk_ctrl.tray import AppState, MenuAction
 from desk_ctrl.ui_qt import DeskCtrlFlyout
@@ -218,3 +220,25 @@ def test_o_desenho_usa_a_cor_viva_e_so_anda_a_vista(painel, monkeypatch) -> None
     monkeypatch.setattr(motion, "allowed", True)
     painel.apply_state(_com(mode="wave", effect="wave", speed=5))
     assert vista._timer.isActive()
+
+
+# -- altura --
+
+
+def test_as_abas_tem_a_mesma_altura_e_so_o_teclado_cresce(painel) -> None:
+    aparelhos = tuple(BatteryReading(k, k, 50, "battery", True, "mouse") for k in "abc")
+    telas = tuple(MonitorInfo(f"D{n}", f"T{n}", n == 1, 50, 0, 100, f"id{n}") for n in (1, 2))
+    estado = replace(OS_DOIS, batteries=aparelhos, monitors=telas)
+    painel.apply_state(estado)
+    alturas = {}
+    for aba in ("batteries", "monitors"):
+        painel.show_tab(aba)
+        alturas[aba] = painel.fitted_size().height()
+    painel.show_tab("lights")
+    painel.show_light("case")
+    for modo in ("default", "ambilight"):
+        painel.apply_state(replace(estado, rgb_mode=modo))
+        alturas[modo] = painel.fitted_size().height()
+    assert len(set(alturas.values())) == 1, alturas
+    painel.show_light("keyboard")
+    assert painel.fitted_size().height() > alturas["batteries"]

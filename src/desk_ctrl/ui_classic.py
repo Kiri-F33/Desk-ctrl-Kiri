@@ -17,6 +17,7 @@ from .look import look
 from .material import GLASS_BORDER_DARK, GLASS_BORDER_LIGHT
 from .ui_qt import (
     GLASS_RADIUS,
+    SEGMENT_MOVING,
     SLIDER_INSET,
     BatteryRing,
     Block,
@@ -89,6 +90,7 @@ def classic_stylesheet(dark: bool, glass=None) -> str:
         QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"] {{
             background-color: {active}; border-color: {c.edge};
         }}
+        {SEGMENT_MOVING}
         QSlider::groove:horizontal {{
             height: 4px; margin: 0 {SLIDER_INSET}px; border-radius: 2px; background: {groove};
         }}
@@ -177,6 +179,7 @@ class ClassicLevelRow(LevelRow):
 
 class ClassicFlyout(DeskCtrlFlyout):
     card_width, margins, gap, header_gap = 300, (12, 10, 12, 12), 6, 4
+    min_height = header_height = 0  # sem abas, não há alturas para igualar
     battery_columns = 2
     battery_type, block_type, row_type = BatteryPill, ClassicBlock, ClassicLevelRow
     stylesheet = staticmethod(classic_stylesheet)
