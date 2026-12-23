@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from desk_ctrl import openrgb
+from desk_ctrl import frame_stream, openrgb
 from desk_ctrl import rgb_live as live
 from desk_ctrl.app import DeskCtrlService
 from desk_ctrl.live_outputs import open_outputs
@@ -80,6 +80,7 @@ class Servidor:
         self.aparelhos, self.versao = list(aparelhos), versao
         self.pedidos: list = []
         self.erros: list = []
+        self.mandar = None  # fala com o último que conectou
         self.avisar = threading.Event()
         self.derrubar = threading.Event()
         self._escuta = socket.create_server(("127.0.0.1", 0))
@@ -107,6 +108,7 @@ class Servidor:
         def mandar(pacote, aparelho, dados=b""):
             conexao.sendall(openrgb.HEADER.pack(b"ORGB", aparelho, pacote, len(dados)) + dados)
 
+        self.mandar = mandar
         with conexao:
             try:
                 while True:
@@ -350,6 +352,53 @@ def test_com_o_ms_argb_a_queda_do_openrgb_nao_para_o_gabinete() -> None:
     assert usb.write_register.called
 
 
+@pytest.fixture
+def com_gabinete(monkeypatch):
+    """Um modo vivo ligado no gabinete, com a tela mudando de cor o tempo todo."""
+    monkeypatch.setattr(frame_stream, "RECONNECT_S", 0.01)
+    monkeypatch.setattr(frame_stream, "RETRY_S", 0.001)
+    monkeypatch.setattr(openrgb, "open_socket", Mock(side_effect=ConnectionRefusedError))
+    gabinete = MagicMock(streams_live=True)
+    motor, erros = _motor(gabinete, live.RgbLiveConfig(use_ajazz=False))
+    motor.extra_factory = _servico(gabinete)._open_outputs
+    motor.start("ambilight", on_error=erros.append)
+    usb = gabinete.transport_factory.return_value.__enter__.return_value
+    _esperar(lambda: usb.write_register.called)
+    yield motor
+    motor.stop()
+    assert erros == []
+
+
+def test_openrgb_aberto_com_o_modo_ja_ligado_entra_sozinho(abrir, com_gabinete) -> None:
+    rato = mouse(ativo=1)
+    abrir(rato)
+    _esperar(lambda: rato.quadros)
+    com_gabinete.stop()
+    assert rato.quadros[0][0][1] > 150  # a cor da tela
+    _esperar(lambda: rato.ativo == 1)  # ao sair, volta ao efeito dele
+
+
+def test_openrgb_que_ainda_procura_os_aparelhos_nao_e_abandonado(abrir, com_gabinete) -> None:
+    """Ao abrir, ele atende antes de achar os aparelhos e avisa quando a lista muda."""
+    servidor = abrir()
+    _esperar(lambda: (openrgb.COUNT, 0) in servidor.pedidos)
+    rato = mouse()
+    servidor.aparelhos.append(rato)
+    servidor.mandar(openrgb.LIST_UPDATED, 0)
+    _esperar(lambda: rato.quadros)
+    assert servidor.pedidos.count((openrgb.CLIENT_NAME, 0)) == 1  # a mesma conexão
+
+
+def test_openrgb_fechado_e_reaberto_volta_ao_modo(abrir, com_gabinete, monkeypatch) -> None:
+    monkeypatch.setattr(frame_stream, "KEEP_S", 0.01)
+    primeiro, segundo = mouse(), mouse()
+    servidor = abrir(primeiro)
+    _esperar(lambda: primeiro.quadros)
+    servidor.derrubar.set()
+    abrir(segundo)
+    _esperar(lambda: segundo.quadros)
+
+
 def test_painel_num_pc_so_com_aparelhos_do_openrgb(abrir) -> None:
     rato = mouse()
     abrir(rato)
@@ -425,6 +474,7 @@ def test_com_o_aura_a_placa_asus_fica_com_o_app_e_nao_com_o_openrgb(abrir) -> No
     assert isinstance(gabinete, AuraStream)
     outros.start()
     outros.show(None, AZUL)
+    _esperar(lambda: rato.quadros)
     outros.close()
     assert {n for p, n in servidor.pedidos if p == openrgb.UPDATE_MODE} == {1}
     assert not placa.quadros and rato.quadros

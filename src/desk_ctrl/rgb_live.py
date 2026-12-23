@@ -22,6 +22,7 @@ from .rgb_ms_argb import (
 )
 from .rgb_telemetry import UdpTelemetryProvider, render_telemetry_frames
 from .win32_common import Guid, bind, get_app_data_dir
+from .wmi_brightness import Wmi
 
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,9 @@ EXTRA_LEDS = 64  # detalhe da faixa mandada ao teclado quando não há fita no c
 KEYS_FLOOR = 100  # brilho mínimo do Ambilight no teclado: com tema escuro, as teclas pareciam apagadas
 KEYS_BLACK = 12  # abaixo disto a tela está preta e a luz apaga aos poucos
 EXTRA_PERIOD_S = 1 / 30  # teclados e mouses não acompanham mais que isto
+DXGI_RETRY_S = 30  # a captura reserva gasta várias vezes mais CPU que a rápida
+SENSOR_MISSES = 5  # leituras seguidas sem temperatura (uma por segundo) até desistir
+LHM_TIMEOUT_MS = 1000  # menos que a espera de `RgbLiveEngine.stop`
 
 LIVE_RGB_MODES = (
     ("ambilight", "Ambilight"), ("music", "Música"),
@@ -125,7 +129,7 @@ class RgbConfigStore:
                 "ambilight_reverse": config.ambilight_reverse,
                 "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port,
                 "use_openrgb": config.use_openrgb, "use_ajazz": config.use_ajazz}
-        _write_json(self.path, data)
+        write_json(self.path, data)
 
 
 class LiveChoiceStore:
@@ -147,13 +151,13 @@ class LiveChoiceStore:
         return (mode, brightness) if valid else None
 
     def save(self, mode, brightness):
-        _write_json(self.path, {"mode": mode, "brightness": brightness})
+        write_json(self.path, {"mode": mode, "brightness": brightness})
 
     def clear(self):
         self.path.unlink(missing_ok=True)
 
 
-def _write_json(path, data):
+def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(f".{uuid4().hex}.tmp")
     try:
@@ -777,6 +781,7 @@ class ScreenCaptureProvider(_Provider):
         super().open()
         self.zone = "full"
         self._zone_changed = False
+        self._retry_at = None  # na captura reserva: quando tentar a rápida de novo
         self.backend = _Dxgi()
         self.resources.callback(self.backend.close)
         try:
@@ -796,8 +801,27 @@ class ScreenCaptureProvider(_Provider):
         self.backend.open()
         self.backend.set_zone(self.zone)
         self.resources.callback(self.backend.close)
+        self._retry_at = time.monotonic() + DXGI_RETRY_S
+
+    def _recover(self):
+        """Bloqueio, pedido de administrador e troca de resolução derrubam a captura rápida."""
+        self.resources.close()
+        self.backend = _Dxgi()
+        self.resources.callback(self.backend.close)
+        try:
+            self.backend.open()
+            self.backend.set_zone(self.zone)
+            color = self.backend.read()
+        except (OSError, AttributeError):
+            self._fallback()
+            color = self.backend.read()
+        else:
+            self._retry_at = None
+        return color
 
     def read(self):
+        if self._retry_at is not None and time.monotonic() >= self._retry_at:
+            return self._recover()
         try:
             color = self.backend.read()
             if color is None and self._zone_changed and self.backend.last_pixels is not None:
@@ -807,8 +831,7 @@ class ScreenCaptureProvider(_Provider):
         except OSError:
             if isinstance(self.backend, _Gdi):
                 raise
-            self._fallback()
-            return self.backend.read()
+            return self._recover()
 
 
 class WasapiLoopbackProvider(_Provider):
@@ -971,47 +994,13 @@ def _hwinfo():
 
 
 def _lhm():
-    with ExitStack() as stack:
-        locator = _com_create(stack, "4590F811-1D3A-11D0-891F-00AA004B2E24",
-                              "DC12A687-737F-11CF-884D-00AA004B2E24")
-        auto = _dll("oleaut32.dll")
-        clear = bind(auto.VariantClear, I, P)
-
-        def bstr(text):
-            value = bind(auto.SysAllocString, P, ct.c_wchar_p)(text)
-            stack.callback(bind(auto.SysFreeString, None, P), value)
-            return value
-
-        def field(obj, name):
-            variant = (ct.c_uint64 * 3)()
-            _call(obj, 4, (ct.c_wchar_p, I, P, P, P), name, 0, variant, None, None)
-            try:
-                kind = variant[0] & 0xffff
-                if kind == 8 and variant[1]:
-                    return ct.wstring_at(variant[1])
-                if kind in (4, 5):
-                    return (ct.c_float if kind == 4 else ct.c_double).from_buffer(variant, 8).value
-            finally:
-                clear(variant)
-            return None
-
-        service, rows = _output(stack), _output(stack)
-        _call(locator, 3, (P, P, P, P, I, P, P, P),
-              bstr(r"ROOT\LibreHardwareMonitor"), None, None, None, 0, None, None, ref(service))
-        query = "SELECT Name, Parent, Value FROM Sensor WHERE SensorType='Temperature'"
-        _call(service, 20, (P, P, I, P, P), bstr("WQL"), bstr(query), 0x30, None, ref(rows))
-        values = []
-        while True:
-            obj, count = P(), U()
-            _call(rows, 4, (I, U, P, P), 300, 1, ref(obj), ref(count))
-            if not count.value:
-                break
-            try:
-                values.append((field(obj, "Name") or "", field(obj, "Parent") or "",
-                               field(obj, "Value") or 0))
-            finally:
-                _release(obj)
-        return _cpu_value(values)
+    wmi = Wmi(r"ROOT\LibreHardwareMonitor")
+    try:
+        rows = wmi.query("SELECT Name, Parent, Value FROM Sensor WHERE SensorType='Temperature'",
+                         ("Name", "Parent", "Value"), LHM_TIMEOUT_MS)
+    finally:
+        wmi.close()
+    return _cpu_value([(name or "", parent or "", value or 0) for name, parent, value in rows])
 
 
 class CpuTempProvider(_Provider):
@@ -1051,6 +1040,7 @@ class RgbLiveEngine:
         self._wait = sleep or self._stop_event.wait
         self._lock = threading.Lock()
         self._brightness = 0
+        self._resend = False
         self.last_stats = {}
 
     def detect_temp_availability(self):
@@ -1088,6 +1078,11 @@ class RgbLiveEngine:
     def set_ambilight_zone(self, zone):
         with self._lock:
             self._zone = _validate_zone(zone)
+
+    def resend(self):
+        """Repete o quadro ao teclado mesmo com a tela parada: só o brilho dele mudou."""
+        with self._lock:
+            self._resend = True
 
     def _run(self, mode, on_error):
         try:
@@ -1150,7 +1145,7 @@ class RgbLiveEngine:
         prev_tick = next_deadline - period
         first_sent = None
         delay = period
-        failures = frames_sent = 0
+        failures = frames_sent = misses = 0
 
         def hold_timer(wanted):
             nonlocal timer_held
@@ -1193,9 +1188,10 @@ class RgbLiveEngine:
             color = current = value
             channel_frames = None
             if thermal:
-                if value is None:
+                misses = misses + 1 if value is None else 0
+                if misses >= SENSOR_MISSES:
                     raise OSError("Sensor de temperatura indisponível")
-                color = current = thermal_color(value)
+                color = current = last if value is None else thermal_color(value)
             elif mode == "ambilight":
                 if value is not None:
                     strip = (interpolate_strip_pixels(value.zones, strip_leds, config.ambilight_reverse)
@@ -1241,6 +1237,8 @@ class RgbLiveEngine:
                 break
             with self._lock:
                 level = self._brightness
+                if self._resend:
+                    self._resend, extra_sent = False, None
             try:
                 if usb is not None and current is not None and applied is None:
                     self.controller._capture_before_write(usb)

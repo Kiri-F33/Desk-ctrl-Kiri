@@ -4,7 +4,7 @@ import pytest
 
 from desk_ctrl.studio_display import HIGH, LOW, from_report, is_apple, to_report
 from desk_ctrl.wheel import WheelSteps
-from desk_ctrl.wmi_brightness import InternalPanels, Wmi, instance_key
+from desk_ctrl.wmi_brightness import VT_R4, VT_R8, InternalPanels, Wmi, instance_key
 
 PATH = r"\\?\DISPLAY#LGD0555#4&abc&0&UID1#{e6f07b5f}"
 NAME = r"DISPLAY\LGD0555\4&abc&0&UID1_0"
@@ -54,6 +54,31 @@ def test_wmi_de_verdade_consulta_e_executa_metodo():
         assert wmi.run("StdRegProv", "StdRegProv", "CheckAccess", ask, "bGranted") is False
         with pytest.raises(OSError):
             wmi.query("SELECT * FROM NaoExiste", ("Nome",))
+    finally:
+        wmi.close()
+
+
+def test_wmi_de_verdade_le_as_linhas_de_uma_consulta():
+    """Sem a autorização da conexão, o Windows responde "acesso negado" (0x80041003)."""
+    wmi = Wmi(r"root\cimv2")
+    try:
+        assert wmi.query("SELECT Name FROM Win32_Processor", ("Name",))[0][0]
+    finally:
+        wmi.close()
+
+
+@pytest.mark.parametrize("tipo, campo", [(VT_R4, "single"), (VT_R8, "double")])
+def test_wmi_le_numero_quebrado(tipo, campo):
+    """A temperatura do LibreHardwareMonitor vem assim."""
+
+    class Linha:
+        def call(self, _index, _what, _name, _flags, value, *_rest):
+            value._obj.vt = tipo
+            setattr(value._obj.value, campo, 61.5)
+
+    wmi = Wmi(r"root\default")
+    try:
+        assert wmi._get(Linha(), "Value") == 61.5
     finally:
         wmi.close()
 

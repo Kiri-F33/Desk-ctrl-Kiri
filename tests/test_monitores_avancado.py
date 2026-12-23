@@ -496,6 +496,94 @@ def test_horario_por_monitor_animado_e_pausado(qapp):
     assert robot.levels()["id-1"] == 75
 
 
+DOIS_HORARIOS = {
+    "schedule": [ScheduleItem("08:00", "", 80), ScheduleItem("20:00", "", 20)],
+    "schedule_speed": "instant",
+}
+
+
+def anoitece(robot):
+    robot.now = robot.now.replace(hour=20)
+    robot.auto.check_schedule()
+    robot.auto.on_state()
+
+
+@pytest.mark.parametrize("asleep", ["gone", "mute"])
+def test_horario_com_o_monitor_dormindo_vale_quando_ele_acorda(qapp, asleep):
+    robot = Robot(DisplaySettings(**DOIS_HORARIOS))
+    robot.auto.on_state()
+    getattr(robot.service.backend, asleep).add(1)
+    robot.service.run(MenuAction("refresh_monitors"))
+    robot.auto.on_state()
+    anoitece(robot)
+    robot.retry(2)
+    assert robot.screens() == {1: 80, 2: 20}
+    # A imagem não é escurecida por cima: o brilho de verdade ainda vai chegar.
+    assert set(robot.service.real.manager.soft_levels.values()) <= {100}
+    getattr(robot.service.backend, asleep).clear()
+    robot.retry()
+    assert robot.screens() == {1: 20, 2: 20}
+    assert robot.auto.known == {**robot.auto.known, "id-1": 20, "id-2": 20}
+    assert not robot.auto._restoring and not robot.auto._restore_timer.isActive()
+
+
+def test_horario_por_software_continua_valendo_na_hora(qapp):
+    """Uma TV sem DDC/CI não está dormindo: a película é o brilho dela."""
+    made = Service(DisplaySettings(**DOIS_HORARIOS))
+    made.backend.mute.add(2)
+    made.run(MenuAction("refresh_monitors"))
+    auto = Automation(
+        made, lambda: DisplaySettings(**DOIS_HORARIOS), queries=Queries(),
+        clock=lambda: datetime(2026, 12, 12, 21, 0, tzinfo=BRT),
+        load_known=dict, save_known=lambda levels: None,
+    )  # fmt: skip
+    auto.start()
+    auto.on_state()
+    assert made.real.manager.soft_levels == {"D2": 20}
+
+
+@pytest.mark.parametrize("reaplica", [False, True])
+def test_horario_com_a_pessoa_parada_nao_deixa_ninguem_escuro(qapp, reaplica):
+    """O monitor que sumiu da lista enquanto escurecido também recebe o brilho do horário."""
+    robot = dimmed(**{**DOIS_HORARIOS, "auto_apply": reaplica})
+    robot.service.backend.gone.add(1)
+    robot.service.run(MenuAction("refresh_monitors"))
+    robot.auto.on_state()
+    anoitece(robot)
+    assert robot.screens() == {1: 0, 2: 0}
+    robot.service.backend.gone.clear()
+    wake(robot)
+    robot.retry()
+    assert robot.screens() == {1: 20, 2: 20}
+
+
+def test_horario_com_a_pessoa_parada_vira_o_ultimo_brilho(qapp):
+    robot = dimmed(**DOIS_HORARIOS)
+    anoitece(robot)
+    wake(robot)
+    robot.retry()
+    assert robot.screens() == {1: 20, 2: 20}
+    robot.service.backend.vcp[1, 0x10][0] = 100  # hibernou e voltou no brilho de fábrica
+    robot.auto.on_system_event()
+    robot.auto._after_event()
+    robot.auto.on_state()
+    assert robot.screens()[1] == 20
+
+
+def test_horario_nao_insiste_no_monitor_que_trava(qapp):
+    marcado = {"id-1": MonitorPrefs(skip_reapply=True)}
+    robot = Robot(DisplaySettings(**DOIS_HORARIOS, monitors=marcado))
+    robot.auto.on_state()
+    anoitece(robot)
+    assert robot.screens() == {1: 20, 2: 20} and "id-1" not in robot.auto._restoring
+
+
+def test_horario_do_sol_sem_posicao_nao_impede_o_ultimo_brilho(qapp):
+    """Sem latitude e longitude o horário não existe; ao abrir, vale o último brilho."""
+    settings = DisplaySettings(brightness_at_startup=True, schedule=[ScheduleItem(sun="sunset")])
+    assert Robot(settings, known={"id-1": 12}).levels()["id-1"] == 12
+
+
 # ---------- inatividade e inicialização ----------
 
 

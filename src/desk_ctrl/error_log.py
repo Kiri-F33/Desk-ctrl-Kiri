@@ -4,6 +4,10 @@
 mandam por `logging`, mais as exceções que ninguém tratou, em qualquer thread, e os avisos do Qt.
 Uma queda nativa (dentro de uma DLL) deixa a pilha em `desk-ctrl-queda.log`.
 
+Nem todo registro ali é queda: o `faulthandler` também anota erros que o Windows levanta e trata
+sozinho. O `0x8001010d` é um deles (uma chamada COM recusada no meio de uma mensagem entre
+janelas): o app continua aberto. Queda de verdade aparece também no Visualizador de Eventos.
+
 Nada aqui levanta: sem conseguir gravar, o app abre do mesmo jeito, só sem registro.
 """
 
