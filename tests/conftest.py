@@ -36,9 +36,10 @@ def _sem_openrgb(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _sem_ajazz(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nem com o teclado ligado neste PC."""
-    from desk_ctrl import ajazz_light
+    from desk_ctrl import ajazz_light, ajazz_wireless
 
     monkeypatch.setattr(ajazz_light, "find", lambda: None)
+    monkeypatch.setattr(ajazz_wireless, "find", lambda: None)
 
 
 @pytest.fixture(autouse=True)

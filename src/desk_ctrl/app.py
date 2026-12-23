@@ -15,7 +15,7 @@ from time import monotonic
 from .battery_common import BatteryManager
 from .live_outputs import open_outputs
 from .monitors_ddcci import MonitorManager, clamp_brightness, step_brightness
-from . import ajazz_light, openrgb
+from . import ajazz_light, ajazz_wireless, openrgb
 from .rgb_aura import AuraController, AuraStream, AutoRgb
 from .rgb_live import (
     AMBILIGHT_ZONE_KEYS, LIVE_RGB_MODES, LIVE_RGB_MODE_KEYS, LiveChoiceStore, RgbConfigStore,
@@ -349,7 +349,7 @@ class DeskCtrlService:
         """Os modos vivos saem pelo gabinete (MS-ARGB ou AURA), pelo teclado Ajazz ou pelo OpenRGB."""
         use_openrgb, use_ajazz = self._live_devices
         return (self._live_given or isinstance(self._controller(), (RgbController, AuraController))
-                or (use_ajazz and ajazz_light.is_present())
+                or (use_ajazz and self._keyboard_present())
                 or (use_openrgb and openrgb.is_present()))
 
     def _controller(self):
@@ -361,14 +361,22 @@ class DeskCtrlService:
         others = openrgb.open_stream(skip_board=case is not None) if config.use_openrgb else None
         # Com outra luz para acompanhar, o modo já conta com o teclado que ainda vai ser ligado.
         wait = bool(case or others or getattr(controller, "streams_live", False))
-        keyboard = ajazz_light.open_stream(wait) if config.use_ajazz else None
-        return open_outputs(case, keyboard, others)
+        # Os dois ao mesmo tempo: com o cabo posto, o sem fio se cala; sem ele, é o contrário.
+        wait = wait or (config.use_ajazz and self._keyboard_present())
+        keyboard = ([ajazz_light.open_stream(wait), ajazz_wireless.open_stream(wait)]
+                    if config.use_ajazz else [])
+        return open_outputs(case, *keyboard, others)
+
+    @staticmethod
+    def _keyboard_present():
+        """O teclado Ajazz está no cabo, ou o receptor dele está ligado ao PC?"""
+        return ajazz_light.is_present() or ajazz_wireless.is_present()
 
     def _check_keyboard(self):
-        """Teclado posto ou tirado do cabo: os modos vivos aparecem sem precisar do Atualizar."""
+        """Teclado (ou receptor) posto ou tirado: os modos vivos aparecem sem precisar do Atualizar."""
         if not self._live_devices[1] or not self.state.rgb_available:
             return
-        present = ajazz_light.is_present()
+        present = self._keyboard_present()
         if present == self._keyboard_seen:
             return
         self._keyboard_seen = present

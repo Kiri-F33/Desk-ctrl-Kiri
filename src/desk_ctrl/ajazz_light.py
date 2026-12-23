@@ -5,7 +5,7 @@ do teclado, nada é gravado, e poucos segundos depois do último quadro ele volt
 que o dono escolheu. Protocolo escrito a partir de documentação pública (veja o
 THIRD_PARTY_NOTICES.md) e conferido num AK820 Max de verdade, lendo as cores de volta.
 
-Pelo receptor 2,4 GHz não dá: lá só existe o comando que grava as cores na memória do teclado.
+Pelo receptor 2,4 GHz este comando não existe: sem o cabo, quem cuida é o `ajazz_wireless`.
 """
 
 from __future__ import annotations

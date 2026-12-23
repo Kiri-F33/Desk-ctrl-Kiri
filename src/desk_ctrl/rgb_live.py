@@ -1111,7 +1111,7 @@ class RgbLiveEngine:
                     usb = stack.enter_context(self.controller.transport_factory())
                 if usb is None and extra is None:
                     raise OSError("Nenhum aparelho com luzes respondeu. Abra o OpenRGB e ligue o SDK "
-                                  "Server, ou ligue o teclado pelo cabo.")
+                                  "Server, ou ligue o teclado Ajazz ou o receptor dele.")
                 self._stream(mode, provider, usb, channels, config, extra)
         except Exception as error:
             if on_error and not self._stop_event.is_set():
