@@ -102,6 +102,7 @@ from desk_ctrl.settings_rows import (
     ScheduleRow,
     ShortcutEdit,
     Switch,
+    Tabs,
     WheelGuard,
     combo,
     glyph_icon,
@@ -194,7 +195,7 @@ class HubSettingsWindow(QWidget):
         self._altsnap_save_problem = ""  # idem para o AltSnap.ini
         self._discard = False  # fechar sem avisar (as opções acabaram de ser redefinidas)
         self._close_warned = ""  # o problema de que já se avisou: fechar de novo descarta
-        self._altsnap_loaded = False  # só é preparado e lido ao abrir a página Janelas
+        self._altsnap_loaded = False  # só é preparado e lido ao abrir a aba Mover janelas
         self.setWindowTitle(f"{APP_NAME} · Configurações")
         self.setObjectName("hubSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
@@ -220,18 +221,34 @@ class HubSettingsWindow(QWidget):
         self.stack = QStackedWidget()
         self.pages: dict[str, int] = {}
         self._glyphs: list[str] = []
+        general = Tabs(
+            "Geral",
+            ("App", self._app_page(autostart_enabled)),
+            ("Aparência", self._look_page()),
+            ("Animações", self._motion_page()),
+        )
+        monitors_tabs = Tabs(
+            "Monitores",
+            ("Monitores", self._monitors_page()),
+            ("Brilho automático", self._automatic_page()),
+            ("Desligar e avançado", self._power_page()),
+        )
+        self.shortcuts = Tabs(
+            "Atalhos e janelas",
+            ("Teclas e mouse", self._hotkeys_page()),
+            ("Mover janelas", self._windows_page()),
+        )
+        self.shortcuts.shown.connect(self._shortcuts_shown)
         for name, glyph, page in (
-            ("Geral", "\ue713", self._general_page(autostart_enabled)),
-            ("Animações", "\ue768", self._motion_page()),
-            ("Monitores", "\ue7f4", self._monitors_page()),
-            ("Brilho automático", "\ue706", self._automatic_page()),
-            ("Baterias", "\ue83f", self._battery_page()),
-            ("Atalhos e mouse", "\ue765", self._hotkeys_page()),
+            ("Geral", "\ue713", general),
+            ("Monitores", "\ue7f4", monitors_tabs),
             ("Luzes", "\ue82f", self._lights_page()),
-            ("Janelas", "\ue7c4", self._windows_page()),
-            ("Avançado", "\ue90f", self._advanced_page()),
+            ("Baterias", "\ue83f", self._battery_page()),
+            ("Atalhos e janelas", "\ue765", self.shortcuts),
+            ("Ajuda", "\ue897", self._help_page()),
         ):
-            page.body.addStretch(1)
+            for part in page.pages if isinstance(page, Tabs) else (page,):
+                part.body.addStretch(1)
             self.pages[name] = self.stack.addWidget(page)
             self._glyphs.append(glyph)
             self.nav.addItem(QListWidgetItem(name))
@@ -288,6 +305,11 @@ class HubSettingsWindow(QWidget):
             f"QListWidget#orderList::item:hover, QListWidget#orderList::item:selected"
             f" {{ background: {c['selected']}; }}"
             "QLabel#pageTitle { font-size: 22px; font-weight: 600; }"
+            "QPushButton#pageTab { font-size: 13px; background: transparent; border: none;"
+            f" border-radius: 6px; padding: 7px 14px; color: {c['hint']}; }}"
+            f"QPushButton#pageTab:hover {{ background: {c['card']}; color: {text.name()}; }}"
+            f"QPushButton#pageTab:focus {{ background: {c['card']}; }}"
+            f"QPushButton#pageTab:checked {{ background: {c['selected']}; color: {text.name()}; }}"
             "QLabel#sectionTitle { font-size: 13px; font-weight: 600; padding: 4px 0;"
             f" color: {accent}; }}"
             "QLabel#cardTitle { font-size: 13px; }"
@@ -339,14 +361,30 @@ class HubSettingsWindow(QWidget):
         self._clicks.watch(*self.findChildren(QPushButton))
 
     def _show_page(self, index: int) -> None:
-        if index == self.pages.get("Janelas") and not self._altsnap_loaded:
-            self._load_altsnap()
+        if self.stack.widget(index) is self.shortcuts:
+            self._shortcuts_shown(self.shortcuts.current_tab())
         motion.swap(
             self.stack,
             motion.style("pages"),
             lambda: self.stack.setCurrentIndex(index),
             forward=index > self.stack.currentIndex(),
         )
+
+    def _shortcuts_shown(self, tab: int) -> None:
+        if tab == 1 and not self._altsnap_loaded:
+            self._load_altsnap()
+
+    def place(self) -> tuple[int, int]:
+        """O item do menu e a aba abertos agora."""
+        row = self.nav.currentRow()
+        page = self.stack.widget(row)
+        return row, page.current_tab() if isinstance(page, Tabs) else 0
+
+    def go_to(self, row: int, tab: int = 0) -> None:
+        page = self.stack.widget(row)
+        if isinstance(page, Tabs):
+            page.show_tab(tab)
+        self.nav.setCurrentRow(row)
 
     def touch(self, *_args) -> None:
         self._apply_timer.start()
@@ -357,12 +395,22 @@ class HubSettingsWindow(QWidget):
 
     # -- páginas --
 
-    def _general_page(self, autostart_enabled: bool) -> Page:
-        page = Page("Geral")
+    def _app_page(self, autostart_enabled: bool) -> Page:
+        page = Page("")
         self.start = Switch(autostart_enabled)
         self.start.setProperty(LIVE, True)  # vai para o registro do Windows, não para o arquivo
         self.start.toggled.connect(self._toggle_autostart)
         page.card("Abrir ao iniciar o Windows", "", self.start)
+        self.check_updates = Switch(self._config.check_updates)
+        page.card(
+            "Avisar quando sair uma versão nova",
+            "Consulta o GitHub uma vez por dia. Nada é baixado sozinho.",
+            self.check_updates,
+        )
+        return page
+
+    def _look_page(self) -> Page:
+        page = Page("")
         self.theme = combo(THEME_CHOICES, self._base.theme)
         page.card("Tema", "", self.theme)
         self.visual = combo([(key, VISUAL_LABELS[key]) for key in VISUALS], self._config.visual)
@@ -380,7 +428,10 @@ class HubSettingsWindow(QWidget):
             self.follow_glass,
         )
         card.setVisible(bool(settings_paths()))  # sem o TranslucentTB, não faria diferença
-        page.section("Sobre")
+        return page
+
+    def _help_page(self) -> Page:
+        page = Page("Ajuda")
         self.update_button = QPushButton()
         self.update_button.setMinimumSize(170, CONTROL_HEIGHT)
         self.update_button.clicked.connect(self._updater.act)
@@ -389,12 +440,31 @@ class HubSettingsWindow(QWidget):
         )
         self._updater.changed.connect(self._show_update)
         self._show_update()
-        self.check_updates = Switch(self._config.check_updates)
+        page.section("Solução de problemas")
+        self.report_button, self.reset_button = QPushButton("Salvar…"), QPushButton("Redefinir…")
+        for button in (self.report_button, self.reset_button):
+            button.setMinimumSize(110, CONTROL_HEIGHT)
+        self.report_button.clicked.connect(self._save_report)
+        self.reset_button.clicked.connect(self._reset)
         page.card(
-            "Avisar quando sair uma versão nova",
-            "Consulta o GitHub uma vez por dia. Nada é baixado sozinho.",
-            self.check_updates,
+            "Gerar relatório", "Texto com os monitores e as opções deles.", self.report_button
         )
+        logs_button = QPushButton("Abrir")
+        logs_button.setMinimumSize(110, CONTROL_HEIGHT)
+        logs_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir())))
+        )
+        page.card(
+            "Registro de erros",
+            f"Pasta com o {LOG_NAME}, para anexar ao pedir ajuda.",
+            logs_button,
+        )
+        page.card(
+            "Redefinir opções de monitor",
+            "Apaga horários e atalhos. As opções de bateria ficam.",
+            self.reset_button,
+        )
+        page.section("Remover")
         self.uninstall_button = QPushButton("Desinstalar")
         self.uninstall_button.setMinimumSize(110, CONTROL_HEIGHT)
         self.uninstall_button.clicked.connect(self._uninstall)
@@ -422,7 +492,7 @@ class HubSettingsWindow(QWidget):
             self.uninstall_card.hint.setText(f"Não abriu: {error}")
 
     def _motion_page(self) -> Page:
-        page = Page("Animações")
+        page = Page("")
         self.lite = Switch(self._config.lite_mode)
         page.card("Modo lite", "Tira todas as animações. Suas escolhas ficam guardadas.", self.lite)
         self.motions: dict[str, QComboBox] = {}
@@ -485,7 +555,7 @@ class HubSettingsWindow(QWidget):
         return page
 
     def _monitors_page(self) -> Page:
-        page = Page("Monitores")
+        page = Page("")
         self.order: OrderList | None = None
         if len(self._monitors) > 1:
             group = Expander("Reordenar monitores", "Arraste para mudar a ordem no painel.")
@@ -516,7 +586,7 @@ class HubSettingsWindow(QWidget):
 
     def _automatic_page(self) -> Page:
         s = self._base
-        page = Page("Brilho automático")
+        page = Page("")
         self.schedule_enabled = Switch(s.schedule_enabled)
         group = Expander(
             "Horários", "Muda o brilho sozinho nas horas escolhidas, todo dia.",
@@ -609,7 +679,7 @@ class HubSettingsWindow(QWidget):
 
     def _hotkeys_page(self) -> Page:
         s = self._base
-        page = Page("Atalhos e mouse")
+        page = Page("")
         page.section("Teclas de atalho")
         page.body.addWidget(
             note("Funcionam em qualquer programa. A mesma combinação pode ter mais de uma ação.")
@@ -653,7 +723,7 @@ class HubSettingsWindow(QWidget):
 
     def _windows_page(self) -> Page:
         page = Page(
-            "Janelas",
+            "",
             "Mova e redimensione qualquer janela segurando uma tecla, sem mirar na borda. "
             f"Quem faz isso é o AltSnap {altsnap.VERSION}, de RamonUnch, que vem com o Desk-ctrl.",
         )
@@ -707,6 +777,16 @@ class HubSettingsWindow(QWidget):
         self.lights = LightsPage(
             self._load_lights(), self._apply_lights, lambda text: self._show_lights_error(text)
         )
+        if aura_service.is_paused():
+            give_back = QPushButton("Devolver")
+            give_back.setMinimumSize(110, CONTROL_HEIGHT)
+            give_back.clicked.connect(self._give_lights_back)
+            self.lights.case.section("ASUS AURA")
+            self.lights.case.card(
+                "Devolver as luzes à ASUS",
+                "Religa o serviço de luzes do Armoury Crate. O Windows vai pedir permissão.",
+                give_back,
+            )
         return self.lights
 
     def _show_lights_error(self, text: str) -> None:
@@ -866,9 +946,26 @@ class HubSettingsWindow(QWidget):
         if not altsnap.open_own_settings():
             self._show_error("Ative o AltSnap para abrir as opções dele.")
 
-    def _advanced_page(self) -> Page:
+    def _power_page(self) -> Page:
         s = self._base
-        page = Page("Avançado", "Só mexa aqui se algo não estiver funcionando bem.")
+        page = Page("")
+        page.section("Desligar as telas")
+        self.off_action = combo(OFF_CHOICES, s.off_action)
+        page.card(
+            "Como desligar",
+            "O sinal do Windows acorda ao mexer no mouse. O DDC/CI corta a energia do monitor, e "
+            "nem todos aceitam.",
+            self.off_action,
+        )
+        self.power_off_value = combo(
+            ((5, "Desligado (mais compatível)"), (4, "Espera (mais fácil de religar)")),
+            s.power_off_value,
+        )
+        self._power_card = page.card("Sinal enviado por DDC/CI", "", self.power_off_value)
+        self.off_action.currentIndexChanged.connect(self._sync_power)
+        self._sync_power()
+        page.section("Avançado")
+        page.body.addWidget(note("Só mexa aqui se algo não estiver funcionando bem."))
         self.check_on_open = Switch(s.check_on_open)
         page.card(
             "Reler o brilho ao abrir o painel",
@@ -886,55 +983,6 @@ class HubSettingsWindow(QWidget):
         )
         self.on_lock = Switch(s.disable_on_lock)
         page.card("Não mexer no brilho com o Windows bloqueado", "", self.on_lock)
-        page.section("Desligar as telas")
-        self.off_action = combo(OFF_CHOICES, s.off_action)
-        page.card(
-            "Como desligar",
-            "O sinal do Windows acorda ao mexer no mouse. O DDC/CI corta a energia do monitor, e "
-            "nem todos aceitam.",
-            self.off_action,
-        )
-        self.power_off_value = combo(
-            ((5, "Desligado (mais compatível)"), (4, "Espera (mais fácil de religar)")),
-            s.power_off_value,
-        )
-        self._power_card = page.card("Sinal enviado por DDC/CI", "", self.power_off_value)
-        self.off_action.currentIndexChanged.connect(self._sync_power)
-        self._sync_power()
-        if aura_service.is_paused():
-            page.section("Gabinete")
-            give_back = QPushButton("Devolver")
-            give_back.setMinimumSize(110, CONTROL_HEIGHT)
-            give_back.clicked.connect(self._give_lights_back)
-            page.card(
-                "Devolver as luzes à ASUS",
-                "Religa o serviço de luzes do Armoury Crate. O Windows vai pedir permissão.",
-                give_back,
-            )
-        page.section("Solução de problemas")
-        self.report_button, self.reset_button = QPushButton("Salvar…"), QPushButton("Redefinir…")
-        for button in (self.report_button, self.reset_button):
-            button.setMinimumSize(110, CONTROL_HEIGHT)
-        self.report_button.clicked.connect(self._save_report)
-        self.reset_button.clicked.connect(self._reset)
-        page.card(
-            "Gerar relatório", "Texto com os monitores e as opções deles.", self.report_button
-        )
-        logs_button = QPushButton("Abrir")
-        logs_button.setMinimumSize(110, CONTROL_HEIGHT)
-        logs_button.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(app_dir())))
-        )
-        page.card(
-            "Registro de erros",
-            f"Pasta com o {LOG_NAME}, para anexar ao pedir ajuda.",
-            logs_button,
-        )
-        page.card(
-            "Redefinir opções de monitor",
-            "Apaga horários e atalhos. As opções de bateria ficam.",
-            self.reset_button,
-        )
         return page
 
     def _give_lights_back(self) -> None:
@@ -1266,12 +1314,12 @@ class HubSettingsOpener:
         window.lights.set_zone(state.ambilight_zone)
 
     def _rebuild(self, window: HubSettingsWindow) -> None:
-        page, place, active = window.nav.currentRow(), window.geometry(), window.isActiveWindow()
+        spot, place, active = window.place(), window.geometry(), window.isActiveWindow()
         if window.save_pending():  # algo não gravou: a janela fica como está, sem perder nada
             return
         window.close()
         new = self.open(activate=active)
-        new.nav.setCurrentRow(page)
+        new.go_to(*spot)
         new.setGeometry(place)
 
     def open(self, activate: bool = True) -> HubSettingsWindow:

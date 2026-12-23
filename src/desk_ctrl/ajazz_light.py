@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from desk_ctrl.frame_stream import Color, FrameStream
+from desk_ctrl.music_bars import COLUMNS
 from desk_ctrl.rgb_ms_argb import RGB_BRIGHTNESS_SCALES
 from desk_ctrl.win32_hid import HidCollection, Win32HidDevice, enumerate_hid_collections
 
@@ -50,9 +51,34 @@ _CENTERS = {
     **{118: 15.5, 119: 15.5, 120: 15.5, 121: 15.5},  # coluna da direita
 }
 PLACES = {key: (center - 0.5) / 15 for key, center in _CENTERS.items()}
+# A fileira de cada tecla, contada de baixo para cima, como nas barras do modo Música.
+_TOPS = {5: (range(1, 14),), 4: (range(19, 32), (103, 118)), 3: (range(37, 50), (67, 119)),
+         2: (range(55, 67), (85, 110, 120)), 1: (range(73, 85), (101, 121))}  # fmt: skip
+LINES = dict.fromkeys(PLACES, 0) | {
+    key: line for line, groups in _TOPS.items() for keys in groups for key in keys
+}
+# As cores que o próprio teclado usa nas barras dele, da fileira de baixo para a de cima.
+BAR_COLORS = (
+    (190, 0, 0), (190, 127, 0), (0, 255, 0), (0, 127, 127), (0, 0, 255), (190, 0, 127),
+)  # fmt: skip
+OFF = (0, 0, 0)
 
 
-def frame(strip: Sequence[Color] | None, solid: Color, brightness: int = 0) -> bytes:
+def paint(strip: Sequence[Color] | None, solid: Color) -> dict[int, Color]:
+    """A cor de cada tecla: a da faixa na altura dela ou, sem faixa, uma só."""
+    last = len(strip) - 1 if strip else 0
+    return {key: strip[round(at * last)] if strip else solid for key, at in PLACES.items()}
+
+
+def paint_bars(bars: Sequence[int]) -> dict[int, Color]:
+    """A cor de cada tecla com as barras nestas alturas, de 0 a 6."""
+    return {
+        key: BAR_COLORS[LINES[key]] if LINES[key] < bars[round(at * (COLUMNS - 1))] else OFF
+        for key, at in PLACES.items()
+    }
+
+
+def frame(colors: dict[int, Color], brightness: int = 0) -> bytes:
     """Os 512 bytes de um quadro: número da luz, vermelho, verde e azul de cada tecla."""
     scale = RGB_BRIGHTNESS_SCALES[brightness]
 
@@ -60,10 +86,7 @@ def frame(strip: Sequence[Color] | None, solid: Color, brightness: int = 0) -> b
         red, green, blue = (max(0, min(255, c)) * scale for c in color)
         return bytes((key, round(red / RED_GAIN), round(green), round(blue)))
 
-    last = len(strip) - 1 if strip else 0
-    body = b"".join(
-        entry(key, strip[round(place * last)] if strip else solid) for key, place in PLACES.items()
-    )
+    body = b"".join(entry(key, color) for key, color in colors.items())
     return body.ljust(FRAME_PACKETS * 64, b"\0")
 
 
@@ -105,24 +128,26 @@ def command(device, code: int, packets: int = 0, pause: float = HEADER_S) -> Non
 class AjazzStream(FrameStream):
     name = "ajazz"
     lost = "O teclado Ajazz parou de responder. Confira o cabo."
+    draws_bars = True
 
     def __init__(self, level: Callable[[], int | None] = lambda: None) -> None:
         super().__init__(_open)
         self._level = level  # brilho escolhido só para o teclado; None: o do modo vivo
-        self._seen: tuple[Sequence[Color] | None, Color] | None = None
+        self._seen: dict[int, Color] = {}
+
+    def _frame_of(self, colors: dict[int, Color], brightness: int) -> bytes:
+        self._seen, own = colors, self._level()
+        return frame(colors, brightness if own is None else own)
 
     def encode(self, strip: Sequence[Color] | None, solid: Color, brightness: int) -> bytes:
-        self._seen = strip, solid
-        own = self._level()
-        return frame(strip, solid, brightness if own is None else own)
+        return self._frame_of(paint(strip, solid), brightness)
+
+    def encode_bars(self, bars: Sequence[int], brightness: int) -> bytes:
+        return self._frame_of(paint_bars(bars), brightness)
 
     def colors(self) -> dict[int, Color]:
         """A cor de cada tecla agora, antes do brilho; vazio até o primeiro quadro."""
-        if self._seen is None:
-            return {}
-        strip, solid = self._seen
-        last = len(strip) - 1 if strip else 0
-        return {key: strip[round(at * last)] if strip else solid for key, at in PLACES.items()}
+        return self._seen
 
     def send(self, body: bytes) -> None:
         with talking:

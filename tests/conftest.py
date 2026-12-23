@@ -43,6 +43,14 @@ def _sem_ajazz(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _sem_aparelhos_de_som(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lista da página Luzes não depende do que está ligado neste PC."""
+    from desk_ctrl import settings_lights
+
+    monkeypatch.setattr(settings_lights, "sound_sources", lambda: ())
+
+
+@pytest.fixture(autouse=True)
 def _sem_animacoes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Os testes cobram o resultado na hora; os de animação ligam de volta."""
     from desk_ctrl import motion

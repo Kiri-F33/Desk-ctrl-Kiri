@@ -15,7 +15,7 @@ O instalador já traz tudo o que o programa usa: não é preciso ter Python nem 
 
 O instalador ainda não tem assinatura digital. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e em **Executar assim mesmo**.
 
-Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, **Configurações do Windows → Aplicativos → Aplicativos instalados** ou, no próprio app, **Configurações → Geral → Desinstalar**. Suas configurações só são apagadas se você confirmar.
+Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, **Configurações do Windows → Aplicativos → Aplicativos instalados** ou, no próprio app, **Configurações → Ajuda → Desinstalar**. Suas configurações só são apagadas se você confirmar.
 
 ## Como usar
 
@@ -40,19 +40,19 @@ Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, *
 **Luzes**
 - Gabinete: cor, efeito e brilho.
 - Teclado Ajazz AK820 Max (em teste): os 19 efeitos que ele já traz, com cor, arco-íris, brilho, velocidade e direção, pelo cabo ou sem fio, e um desenho do teclado aceso no painel. Ele pode acompanhar os modos vivos do gabinete ou ter um modo só dele.
-- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max (pelo cabo ou sem fio) e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (seguem o som do PC, sem microfone), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. O modo em uso volta sozinho quando o app abre. Com o modo desligado, nada fica rodando.
+- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max (pelo cabo ou sem fio) e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (segue o som do PC ou o aparelho que você escolher), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. O modo em uso volta sozinho quando o app abre. Com o modo desligado, nada fica rodando.
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
-- Prefere o painel antigo, com tudo de uma vez e sem abas? Escolha **Clássico** em **Configurações → Geral → Painel**. Ele não tem os controles do teclado.
-- Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
-- Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Animações**. O **Modo lite** tira todas.
+- Prefere o painel antigo, com tudo de uma vez e sem abas? Escolha **Clássico** em **Configurações → Geral → Aparência → Painel**. Ele não tem os controles do teclado.
+- Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Aparência → Painel segue o TranslucentTB**.
+- Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Geral → Animações**. O **Modo lite** tira todas.
 
 **Janelas**
-- Mova e redimensione qualquer janela segurando Alt e arrastando, sem mirar na borda, e encaixe nas bordas da tela. Quem faz isso é o [AltSnap](https://github.com/RamonUnch/AltSnap), que já vem com o Desk-ctrl: ligue em **Configurações → Janelas** e escolha a tecla e o que cada botão do mouse faz.
+- Mova e redimensione qualquer janela segurando Alt e arrastando, sem mirar na borda, e encaixe nas bordas da tela. Quem faz isso é o [AltSnap](https://github.com/RamonUnch/AltSnap), que já vem com o Desk-ctrl: ligue em **Configurações → Atalhos e janelas → Mover janelas** e escolha a tecla e o que cada botão do mouse faz.
 
 **Versão nova**
-- O app consulta o GitHub uma vez por dia e avisa quando sai uma versão nova; nada é baixado sozinho. Para atualizar, clique em **Atualizar** no menu do widget ou em **Configurações → Geral**: ele baixa o instalador, confere com o publicado, atualiza e abre de novo. O Windows pode pedir a mesma confirmação da primeira instalação. Para desligar: **Configurações → Geral → Avisar quando sair uma versão nova**.
+- O app consulta o GitHub uma vez por dia e avisa quando sai uma versão nova; nada é baixado sozinho. Para atualizar, clique em **Atualizar** no menu do widget ou em **Configurações → Ajuda**: ele baixa o instalador, confere com o publicado, atualiza e abre de novo. O Windows pode pedir a mesma confirmação da primeira instalação. Para desligar: **Configurações → Geral → Avisar quando sair uma versão nova**.
 
 ![Configurações](assets/preview-settings.png)
 
@@ -82,11 +82,11 @@ Precisa do Windows 10 (versão 2004) ou 11, de 64 bits. O visual foi feito para 
 
 - **Temperatura da placa de vídeo**: só placas AMD, pelo driver. **Do processador**: precisa do [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) ou do HWiNFO64 aberto. Sem sensor, o modo não aparece na lista.
 - **Corrida**: no Forza Horizon 4, 5 ou 6, ligue o *Data Out* com o IP `127.0.0.1` e a porta de **Configurações → Luzes** (5300 de fábrica). O app só escuta no próprio PC.
-- **Canais e LEDs**: em **Configurações → Luzes**, diga quais canais usar e quantos LEDs cada um tem. Para descobrir quais canais estão ligados, veja `--probe-rgb-channels` em *Rodar pelo código*.
+- **Canais e LEDs**: em **Configurações → Luzes → Gabinete**, diga quais canais usar e quantos LEDs cada um tem. Para descobrir quais canais estão ligados, veja `--probe-rgb-channels` em *Rodar pelo código*.
 
 ### Teclado, mouse e outros aparelhos
 
-**Ajazz AK820 Max:** ligue o teclado pelo cabo USB ou deixe o receptor 2,4 GHz no PC; em alguns segundos ele aparece no painel, em **Luzes → Teclado**. **Junto do gabinete**, o padrão, faz o teclado acompanhar os modos vivos do gabinete; fora deles, fica o último efeito do teclado. Os efeitos do próprio teclado ficam gravados na memória dele e continuam sem o app; por isso o app espera você parar de mexer antes de mandar. Se o teclado estiver dormindo, a escolha chega quando você apertar uma tecla. Nos modos vivos, pelo cabo, o app manda as cores direto para ele, umas 20 vezes por segundo, com o mesmo comando do modo de música do programa da Ajazz. Isso não grava nada no teclado: ao sair do modo, ele volta sozinho ao efeito de antes em alguns segundos. Sem fio, o único comando que não grava na memória do teclado pinta colunas inteiras com sete cores prontas (vermelho, laranja, amarelo, verde, azul, branco e apagado), então o app escolhe a mais parecida para cada coluna; o brilho do painel não muda nada nesses modos. Ao trocar um modo vivo por um efeito do teclado, sem fio, a troca leva uns 5 segundos. O teclado continua dormindo no tempo dele, e as cores voltam quando você aperta uma tecla. Com o cabo e o receptor ligados, vale o cabo. Para não usar: **Configurações → Luzes → Usar o teclado Ajazz AK820 Max**.
+**Ajazz AK820 Max:** ligue o teclado pelo cabo USB ou deixe o receptor 2,4 GHz no PC; em alguns segundos ele aparece no painel, em **Luzes → Teclado**. **Junto do gabinete**, o padrão, faz o teclado acompanhar os modos vivos do gabinete; fora deles, fica o último efeito do teclado. Os efeitos do próprio teclado ficam gravados na memória dele e continuam sem o app; por isso o app espera você parar de mexer antes de mandar. Se o teclado estiver dormindo, a escolha chega quando você apertar uma tecla. Nos modos vivos, pelo cabo, o app manda as cores direto para ele, umas 20 vezes por segundo, com o mesmo comando do modo de música do programa da Ajazz. Isso não grava nada no teclado: ao sair do modo, ele volta sozinho ao efeito de antes em alguns segundos. **No modo Música, o teclado mostra barras do grave ao agudo, iguais com e sem o cabo.** Nos outros modos vivos, sem fio, o único comando que não grava na memória do teclado pinta colunas inteiras com sete cores prontas (vermelho, laranja, amarelo, verde, azul, branco e apagado), então o app escolhe a mais parecida para cada coluna, sem ajuste de brilho. Cor livre sem fio existe, mas regrava a memória do teclado a cada quadro e a gastaria, por isso o app não usa. O som do modo Música vem da saída do Windows; para escolher outra saída, o microfone ou uma entrada AUX: **Configurações → Luzes → Som que move as luzes**. Ao trocar um modo vivo por um efeito do teclado, sem fio, a troca leva uns 5 segundos. O teclado continua dormindo no tempo dele, e as cores voltam quando você aperta uma tecla. Com o cabo e o receptor ligados, vale o cabo. Para não usar: **Configurações → Luzes → Teclado → Usar o teclado Ajazz AK820 Max**.
 
 **Outras marcas:** o Desk-ctrl não conhece o protocolo de cada uma. Ele fala com o OpenRGB, que já conhece centenas de aparelhos.
 
@@ -102,7 +102,7 @@ Só entram aparelhos com o modo *Direct*, porque os outros modos podem gravar ca
 
 ### Luzes da ASUS
 
-O serviço de luzes do Armoury Crate reenvia as cores dele por cima das do Desk-ctrl. Quando ele está ligado, o painel mostra o botão **Assumir**, que pausa esse serviço (o Windows pede permissão). Para desfazer: **Configurações → Avançado → Devolver as luzes à ASUS**.
+O serviço de luzes do Armoury Crate reenvia as cores dele por cima das do Desk-ctrl. Quando ele está ligado, o painel mostra o botão **Assumir**, que pausa esse serviço (o Windows pede permissão). Para desfazer: **Configurações → Luzes → Gabinete → Devolver as luzes à ASUS**.
 
 ## Rodar pelo código
 

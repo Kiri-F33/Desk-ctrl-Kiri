@@ -29,6 +29,7 @@ class FrameStream:
 
     name = "aparelho"
     lost = "O aparelho parou de responder."
+    draws_bars = False  # sabe mostrar as barras do modo Música (`encode_bars`)
 
     def __init__(self, open_device: Callable[[], object | None]) -> None:
         self._open_device = open_device
@@ -39,6 +40,9 @@ class FrameStream:
         self._thread: threading.Thread | None = None
 
     def encode(self, strip: Sequence[Color] | None, solid: Color, brightness: int) -> bytes | tuple:
+        raise NotImplementedError
+
+    def encode_bars(self, bars: Sequence[int], brightness: int) -> bytes | tuple:
         raise NotImplementedError
 
     def send(self, body: bytes | tuple) -> None:
@@ -54,7 +58,12 @@ class FrameStream:
 
     def show(self, strip: Sequence[Color] | None, solid: Color, brightness: int = 0) -> None:
         """Só o quadro mais novo importa: o anterior, se ainda não foi, é trocado."""
-        body = self.encode(strip, solid, brightness)
+        self._queue(self.encode(strip, solid, brightness))
+
+    def show_bars(self, bars: Sequence[int], brightness: int = 0) -> None:
+        self._queue(self.encode_bars(bars, brightness))
+
+    def _queue(self, body: bytes | tuple) -> None:
         with self._wake:
             self._frame = body
             self._wake.notify()

@@ -138,6 +138,8 @@ def test_os_avisos_do_teclado(painel) -> None:
     assert "dormindo" in nota.text() and nota.isVisible()
     painel.apply_state(replace(_com(mode="ambilight"), kb_link="radio"))
     assert "Sem o cabo" in nota.text() and not painel.keyboard.level_bar.isVisible()
+    painel.apply_state(replace(_com(mode="music"), kb_link="radio"))
+    assert not nota.isVisible()  # as barras são as mesmas com e sem o cabo
 
 
 def test_nada_fica_cortado_na_largura_do_painel(painel) -> None:

@@ -916,7 +916,7 @@ class KeyboardControls(LightControls):
             text = "O teclado está dormindo. Aperte uma tecla nele para a escolha chegar."
         elif follow:
             text = "Acompanha os modos vivos do gabinete. Fora deles, fica o último efeito do teclado."
-        elif live and radio:
+        elif live and radio and choice.mode != "music":  # as barras são iguais às do cabo
             text = "Sem o cabo, os modos vivos usam uma cor pronta por coluna, sem ajuste de brilho."
         self.note.setText(text)
         self.note.setVisible(bool(text))

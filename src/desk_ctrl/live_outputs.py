@@ -49,6 +49,17 @@ class LiveOutputs:
     def show(self, strip: Sequence[Color] | None, solid: Color, brightness: int = 0) -> None:
         self._each(lambda output: output.show(strip, solid, brightness))
 
+    def show_bars(self, bars: Sequence[int], solid: Color, brightness: int = 0) -> None:
+        """A altura de cada coluna, para quem desenha barras; os outros recebem só a cor."""
+
+        def act(output: Output) -> None:
+            if getattr(output, "draws_bars", False):
+                output.show_bars(bars, brightness)
+            else:
+                output.show(None, solid, brightness)
+
+        self._each(act)
+
     def close(self) -> None:
         while self._outputs:
             self._close(self._outputs.pop())

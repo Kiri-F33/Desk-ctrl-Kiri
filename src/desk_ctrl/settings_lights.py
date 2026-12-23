@@ -8,16 +8,17 @@ from dataclasses import replace
 from PySide6.QtCore import QSignalBlocker, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
 
-from desk_ctrl.rgb_live import AMBILIGHT_ZONES, RgbLiveConfig
+from desk_ctrl.rgb_live import AMBILIGHT_ZONES, RgbLiveConfig, sound_sources
 from desk_ctrl.rgb_ms_argb import DEFAULT_CHANNELS
-from desk_ctrl.settings_rows import LIVE, Page, Switch, combo, spin
+from desk_ctrl.settings_rows import LIVE, Page, Switch, Tabs, combo, note, spin
 
 APPLY_DELAY_MS = 350  # junta as mudanças: girar um número não regrava a cada passo
 PORT_MIN, PORT_MAX = 1024, 65535
 CHANNELS = tuple(range(1, len(DEFAULT_CHANNELS) + 1))
+FOLLOW_WINDOWS = "Seguir a saída do Windows (padrão)"
 
 
-class LightsPage(Page):
+class LightsPage(Tabs):
     """Mostra um `RgbLiveConfig` e entrega outro, já validado, a cada mudança."""
 
     def __init__(
@@ -25,15 +26,20 @@ class LightsPage(Page):
         config: RgbLiveConfig,
         apply: Callable[[RgbLiveConfig], None],
         show_error: Callable[[str], None] = lambda text: None,
+        sources: Callable[[], tuple[tuple[str, str], ...]] = lambda: sound_sources(),
     ) -> None:
-        super().__init__(
-            "Luzes",
-            "Ajustes dos modos vivos: Ambilight, Música, Temperatura e Corrida. Eles são "
-            "escolhidos no painel, em Luzes, e aparecem quando há um aparelho que os aceite: "
-            "o gabinete (Maxsun MS-ARGB ou ASUS AURA), o teclado Ajazz AK820 Max ou os que o "
-            "OpenRGB controla. Todos acendem juntos. Em teste.",
+        live = Page(
+            "",
+            "Ambilight, Música, Temperatura e Corrida são escolhidos no painel, em Luzes, e "
+            "aparecem quando há um aparelho que os aceite: o gabinete (Maxsun MS-ARGB ou ASUS "
+            "AURA), o teclado Ajazz AK820 Max ou os que o OpenRGB controla. Todos acendem "
+            "juntos. Em teste.",
         )
-        self._applied = config
+        self.case, keyboard = Page(""), Page("")
+        super().__init__(
+            "Luzes", ("Modos vivos", live), ("Gabinete", self.case), ("Teclado", keyboard)
+        )
+        self._applied, self._sources = config, sources
         self._apply, self._show_error = apply, show_error
         self.problem = ""  # o que ainda impede gravar o que está na tela
         self._stale_zone: str | None = None  # zona de antes da última gravação
@@ -42,48 +48,65 @@ class LightsPage(Page):
         self._timer.setInterval(APPLY_DELAY_MS)
         self._timer.timeout.connect(self.flush)
 
-        self.section("Teclado, mouse e outros aparelhos")
+        live.section("Ambilight")
+        self.zone = combo(AMBILIGHT_ZONES, config.ambilight_zone)
+        live.card("Parte da tela", "As luzes acompanham a cor desta parte.", self.zone)
+
+        live.section("Música")
+        self.source = combo((("", FOLLOW_WINDOWS),), "")
+        self.source.setMaximumWidth(340)
+        self._fill_sources(config.music_source, ())
+        live.card(
+            "Som que move as luzes",
+            "Uma saída (fones, caixas) ou uma entrada (microfone, AUX). Se o aparelho escolhido "
+            "for desligado, vale a saída do Windows até ele voltar.",
+            self.source,
+        )
+
+        live.section("Corrida")
+        self.port = spin(PORT_MIN, PORT_MAX, config.telemetry_port)
+        live.card(
+            "Porta da telemetria",
+            "No Forza, ligue o Data Out com o IP 127.0.0.1 e esta porta.",
+            self.port,
+        )
+
+        live.section("Outros aparelhos")
         self.openrgb = Switch(config.use_openrgb)
-        self.card(
+        live.card(
             "Usar os aparelhos do OpenRGB",
             "Instale o OpenRGB (openrgb.org), abra e ligue o SDK Server nele. Depois clique em "
             "Atualizar no painel. Ao sair do modo, cada aparelho volta a como estava.",
             self.openrgb,
         )
+
         self.ajazz = Switch(config.use_ajazz)
-        self.card(
+        keyboard.card(
             "Usar o teclado Ajazz AK820 Max",
-            "Os efeitos do próprio teclado funcionam por completo pelo cabo ou sem fio. Nos modos "
-            "vivos, o cabo dá a cor exata a cada tecla; sem fio, é uma cor pronta por coluna, "
-            "sem ajuste de brilho. Não precisa do OpenRGB nem do programa da Ajazz.",
+            "Pelo cabo ou pelo receptor sem fio. Não precisa do OpenRGB nem do programa da Ajazz.",
             self.ajazz,
         )
+        keyboard.body.addWidget(note(
+            "Os efeitos do próprio teclado e o modo Música são iguais com e sem o cabo. No "
+            "Ambilight, na Temperatura e na Corrida, o cabo dá a cor exata a cada tecla; sem fio, "
+            "o teclado só aceita ao vivo uma cor pronta por coluna, sem ajuste de brilho."
+        ))  # fmt: skip
 
-        self.section("Ambilight")
-        self.zone = combo(AMBILIGHT_ZONES, config.ambilight_zone)
-        self.card("Parte da tela", "As luzes acompanham a cor desta parte.", self.zone)
+        self.case.section("Sentido da fita")
         self.ambilight_reverse = Switch(config.ambilight_reverse)
-        self.card(
-            "Inverter o sentido da fita",
+        self.case.card(
+            "Inverter no Ambilight",
             "Ligue se a esquerda da tela aparece na direita da fita.",
             self.ambilight_reverse,
         )
-
-        self.section("Corrida")
-        self.port = spin(PORT_MIN, PORT_MAX, config.telemetry_port)
-        self.card(
-            "Porta da telemetria",
-            "No Forza, ligue o Data Out com o IP 127.0.0.1 e esta porta.",
-            self.port,
-        )
         self.telemetry_reverse = Switch(config.telemetry_reverse)
-        self.card(
-            "Inverter o sentido da fita",
+        self.case.card(
+            "Inverter na Corrida",
             "Ligue se a barra de rotação enche do lado errado.",
             self.telemetry_reverse,
         )
 
-        self.section("Canais do Maxsun MS-ARGB")
+        self.case.section("Canais do Maxsun MS-ARGB")
         self.channels: dict[int, Switch] = {}
         self.leds: dict[int, object] = {}
         for number in CHANNELS:
@@ -98,12 +121,12 @@ class LightsPage(Page):
             line.addWidget(self.channels[number])
             self.leds[number].setVisible(limit > 1)  # canal de uma cor só: nada a contar
             hint = f"Quantos LEDs o canal recebe (até {limit}) e se os modos vivos o usam."
-            self.card(f"Canal {number}", hint if limit > 1 else "Uma cor só.", row)
+            self.case.card(f"Canal {number}", hint if limit > 1 else "Uma cor só.", row)
             self.leds[number].setAccessibleName(f"LEDs do canal {number}")
             self.channels[number].setAccessibleName(f"Canal {number}")
             if number == 1:  # logo abaixo do canal de que depende
                 self.strip = spin(1, limit, config.physical_count(1), " LEDs")
-                self.card(
+                self.case.card(
                     "LEDs da fita no canal 1",
                     "Quantos existem de verdade na fita. O Ambilight e a Corrida desenham só "
                     "neles.",
@@ -124,11 +147,27 @@ class LightsPage(Page):
                 box.setEnabled(switch.isChecked())
         for box in (self.port, self.strip, *self.leds.values()):
             box.valueChanged.connect(self._touch)
-        self.zone.currentIndexChanged.connect(self._touch)
+        for box in (self.zone, self.source):
+            box.currentIndexChanged.connect(self._touch)
+
+    def _fill_sources(self, chosen: str, found: tuple[tuple[str, str], ...]) -> None:
+        """Troca a lista sem mudar a escolha, mesmo que o aparelho não esteja ligado agora."""
+        items = [("", FOLLOW_WINDOWS), *found]
+        if chosen not in dict(items):
+            items.append((chosen, "Aparelho escolhido (desligado)"))
+        with QSignalBlocker(self.source):
+            self.source.clear()
+            for key, name in items:
+                self.source.addItem(name, key)
+            self.source.setCurrentIndex(self.source.findData(chosen))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._fill_sources(self.source.currentData(), self._sources())
 
     def _controls(self) -> tuple[QWidget, ...]:
         return (
-            self.openrgb, self.ajazz, self.zone, self.ambilight_reverse, self.port,
+            self.openrgb, self.ajazz, self.zone, self.source, self.ambilight_reverse, self.port,
             self.telemetry_reverse, self.strip,
             *self.channels.values(), *self.leds.values(),
         )  # fmt: skip
@@ -165,6 +204,7 @@ class LightsPage(Page):
             active, counts, self.zone.currentData(), physical,
             self.ambilight_reverse.isChecked(), self.telemetry_reverse.isChecked(),
             self.port.value(), self.openrgb.isChecked(), self.ajazz.isChecked(),
+            self.source.currentData(),
         )  # fmt: skip
 
     def flush(self) -> None:

@@ -105,7 +105,7 @@ def test_acha_so_o_canal_de_comandos_deste_teclado(monkeypatch) -> None:
 def test_as_82_luzes_cabem_num_quadro_e_seguem_a_tela() -> None:
     assert len(ajazz.PLACES) == 82
     assert all(0 <= lugar <= 1 for lugar in ajazz.PLACES.values())
-    dados = ajazz.frame([VERMELHO, VERDE, AZUL], VERDE)
+    dados = ajazz.frame(ajazz.paint([VERMELHO, VERDE, AZUL], VERDE))
     assert len(dados) == 512
     cores = _cores(dados)
     assert cores.keys() == ajazz.PLACES.keys()
@@ -117,13 +117,13 @@ def test_as_82_luzes_cabem_num_quadro_e_seguem_a_tela() -> None:
 
 
 def test_sem_faixa_o_teclado_fica_todo_da_cor_geral_com_o_brilho_do_painel() -> None:
-    dados = ajazz.frame(None, (240, 300, -5), 0x02)
+    dados = ajazz.frame(ajazz.paint(None, (240, 300, -5)), 0x02)
     assert set(_cores(dados).values()) == {(120, 128, 0)}
 
 
 def test_nenhum_vermelho_estoura_a_conta_do_teclado() -> None:
     for vermelho in range(256):
-        mostrado = _cores(ajazz.frame(None, (vermelho, 0, 0)))[1][0]
+        mostrado = _cores(ajazz.frame(ajazz.paint(None, (vermelho, 0, 0))))[1][0]
         assert abs(mostrado - vermelho) <= 1
 
 

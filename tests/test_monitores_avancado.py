@@ -975,9 +975,9 @@ def test_ordem_codigo_digitado_e_deteccao(qapp):
 def test_so_aparece_o_que_faz_diferenca(qapp):
     w = window().window
     assert w.idle_enabled.isChecked() is False
-    assert w.idle_brightness.isVisibleTo(w.stack.widget(w.pages["Brilho automático"])) is False
+    assert w.idle_brightness.isVisibleTo(w.stack.widget(w.pages["Monitores"]).pages[1]) is False
     w.idle_enabled.click()
-    page = w.stack.widget(w.pages["Brilho automático"])
+    page = w.stack.widget(w.pages["Monitores"]).pages[1]
     assert w.idle_brightness.isVisibleTo(page)
     assert not w.speed.isVisibleTo(page) and not w.latitude.isVisibleTo(page)
     row = w.schedule_list.add(ScheduleItem())
@@ -987,6 +987,35 @@ def test_so_aparece_o_que_faz_diferenca(qapp):
     w.animate.click()
     assert not w.speed.isVisibleTo(page)
     assert "Perfis" not in w.pages
+
+
+def test_o_menu_tem_seis_itens_e_as_abas_ficam_no_topo(qapp):
+    w = window().window
+    assert list(w.pages) == [
+        "Geral", "Monitores", "Luzes", "Baterias", "Atalhos e janelas", "Ajuda",
+    ]  # fmt: skip
+    abas = {
+        nome: [b.text() for b in getattr(w.stack.widget(i), "buttons", ())]
+        for nome, i in w.pages.items()
+    }
+    assert abas == {
+        "Geral": ["App", "Aparência", "Animações"],
+        "Monitores": ["Monitores", "Brilho automático", "Desligar e avançado"],
+        "Luzes": ["Modos vivos", "Gabinete", "Teclado"],
+        "Baterias": [],
+        "Atalhos e janelas": ["Teclas e mouse", "Mover janelas"],
+        "Ajuda": [],
+    }
+    w.show()
+    w.nav.setCurrentRow(1)
+    pagina = w.stack.currentWidget()
+    QTest.mouseClick(pagina.buttons[1], Qt.MouseButton.LeftButton)
+    assert w.place() == (1, 1) and w.schedule_enabled.isVisible()
+    assert [b.isChecked() for b in pagina.buttons] == [False, True, False]
+    w.nav.setCurrentRow(3)
+    w.nav.setCurrentRow(1)
+    assert w.place() == (1, 1)  # a aba fica onde estava
+    w.close()
 
 
 def test_mudar_a_ordem_nao_mexe_nos_cartoes_e_o_nome_acompanha(qapp):
@@ -1122,11 +1151,11 @@ def test_monitor_ligado_com_a_janela_aberta_aparece(qapp):
         save=lambda c: None, save_display=lambda s: None, apply_autostart=lambda on: None,
     )  # fmt: skip
     first = opener.open()
-    first.nav.setCurrentRow(3)
+    first.go_to(1, 2)
     found.append(MONITORS[1])
     opener.update_state(AppState(monitors=tuple(found)))
     assert opener.window is not first and len(opener.window.monitor_rows) == 2
-    assert opener.window.nav.currentRow() == 3
+    assert opener.window.place() == (1, 2)
     opener.window.close()
 
 

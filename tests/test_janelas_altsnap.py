@@ -40,7 +40,7 @@ def _window(config: Config | None = None) -> HubSettingsWindow:
         apply_autostart=lambda *_: None,
     )
     window.show()
-    window.nav.setCurrentRow(window.pages["Janelas"])
+    window.go_to(window.pages["Atalhos e janelas"], 1)
     QApplication.processEvents()
     return window
 
