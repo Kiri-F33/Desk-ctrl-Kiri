@@ -44,6 +44,7 @@ Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, *
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
+- Prefere o painel antigo, com tudo de uma vez e sem abas? Escolha **Clássico** em **Configurações → Geral → Painel**. Ele não tem os controles do teclado.
 - Com o [TranslucentTB](https://github.com/TranslucentTB/TranslucentTB) instalado, o painel fica de vidro e acompanha o efeito da barra de tarefas. Para desligar: **Configurações → Geral → Painel segue o TranslucentTB**.
 - Animações à sua escolha para cada parte do app, com amostra de cada uma, em **Configurações → Animações**. O **Modo lite** tira todas.
 

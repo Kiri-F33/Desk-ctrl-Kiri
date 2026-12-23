@@ -26,13 +26,20 @@ from desk_ctrl import ui_qt, unified  # noqa: E402
 from desk_ctrl.app import DeskCtrlService  # noqa: E402
 from desk_ctrl.battery import Device  # noqa: E402
 from desk_ctrl.battery_common import BatteryReading  # noqa: E402
-from desk_ctrl.config import MODE_TASKBAR, MODE_TRAY, Config  # noqa: E402
+from desk_ctrl.config import (  # noqa: E402
+    MODE_TASKBAR,
+    MODE_TRAY,
+    PANEL_CLASSICO,
+    PANEL_NOVO,
+    Config,
+)
 from desk_ctrl.identity import INSTANCE_SERVER_NAME  # noqa: E402
 from desk_ctrl.monitors_ddcci import MonitorInfo  # noqa: E402
 from desk_ctrl.taskbar import Rect  # noqa: E402
 from desk_ctrl.taskbar_widget import TaskbarWidget  # noqa: E402
 from desk_ctrl.tray import MenuAction  # noqa: E402
-from desk_ctrl.ui_qt import BatteryRing, _DeviceIcon  # noqa: E402
+from desk_ctrl.ui_classic import ClassicFlyout  # noqa: E402
+from desk_ctrl.ui_qt import BatteryRing, DeskCtrlFlyout, _DeviceIcon  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_THREAD = threading.main_thread().ident
@@ -155,7 +162,10 @@ class Harness:
             dark_detector=lambda: True,
         )
         self.controller = self.host.controller
-        self.flyout = self.host.flyout
+
+    @property
+    def flyout(self):
+        return self.host.flyout
 
     def _write_startup(self, enabled):
         self.startup["writes"].append(enabled)
@@ -462,6 +472,36 @@ def test_apelido_novo_salvo_nas_configuracoes_chega_ao_painel(make_app):
     app.cfg = novo
     app.host._on_settings_saved(novo, app.host.display)
     assert wait_for(lambda: pill_for(app.flyout, "mchose_v9").reading.name == "Mouse renomeado")
+
+
+def test_trocar_o_painel_nas_configuracoes_vale_na_hora(make_app):
+    app = make_app()
+    app.start()
+    novo = app.flyout
+    assert type(novo) is DeskCtrlFlyout and wait_for(lambda: len(novo._battery_rings) == 3)
+    app.host.show_panel()
+    escolhas = ((PANEL_CLASSICO, ClassicFlyout), (PANEL_NOVO, DeskCtrlFlyout))
+    for escolha, tipo in escolhas:
+        antes = app.host.flyout
+        fim = []
+        antes.destroyed.connect(lambda *_, fim=fim: fim.append(1))
+        app.cfg = replace(app.cfg, panel_style=escolha)
+        app.host._on_settings_saved(app.cfg, app.host.display)
+        painel = app.host.flyout
+        assert type(painel) is tipo and painel is not antes and not painel.isVisible()
+        assert painel._dark == antes._dark and len(painel._battery_rings) == 3
+        assert wait_for(lambda fim=fim: bool(fim))  # o outro não fica guardado
+        app.host.show_panel()
+        assert painel.isVisible() and painel.size() == painel.fitted_size()
+        app.host._on_settings_saved(app.cfg, app.host.display)
+        assert app.host.flyout is painel  # salvar outra coisa não troca nada
+
+
+def test_o_painel_classico_ja_abre_quando_foi_o_escolhido(make_app):
+    app = make_app(cfg=Config(panel_style=PANEL_CLASSICO))
+    app.start()
+    app.host.show_panel()
+    assert type(app.host.flyout) is ClassicFlyout and app.host.flyout.isVisible()
 
 
 def test_ids_sao_estaveis_entre_execucoes_e_nao_dependem_do_nome(make_app):

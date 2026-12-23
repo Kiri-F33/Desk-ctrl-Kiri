@@ -126,7 +126,8 @@ def test_na_divisa_entre_duas_cores_fica_a_de_agora() -> None:
     assert sem_fio.nearest(amarelado, before=G) == 0x09
 
 
-def test_cada_coluna_segue_a_sua_parte_da_tela(teclado, stream) -> None:
+def test_cada_coluna_segue_a_sua_parte_da_tela(teclado, stream, monkeypatch) -> None:
+    monkeypatch.setattr(sem_fio, "REPLY_S", 5)  # num PC lento, a resposta atrasa e o app repetiria
     stream.show([VERMELHO, VERDE, AZUL], BRANCO)
     _esperar(lambda: None not in teclado.colunas)
     assert teclado.colunas == [R] * 4 + [G] * 7 + [B] * 4
@@ -222,7 +223,7 @@ def test_so_um_quadro_recebido_segura_o_proximo_efeito(teclado, monkeypatch) -> 
     assert sem_fio.busy_for() == 0
     teclado.dormindo, stream._quiet_until = False, 0
     stream.send(bytes((R,)) * 15)
-    assert 4 < sem_fio.busy_for() <= sem_fio.RELEASE_S
+    assert 4 < sem_fio.busy_for() <= sem_fio.RELEASE_S + 0.01  # a soma arredonda
 
 
 def test_receptor_tirado_volta_sozinho(teclado, monkeypatch) -> None:

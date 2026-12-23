@@ -358,34 +358,38 @@ class BatteryRing(QFrame):
     """Um aparelho; o clique tira ele da barra de tarefas ou põe de volta."""
 
     clicked = Signal(str)
+    tall = BATTERY_HEIGHT
 
     def __init__(self, reading: BatteryReading, dark: bool):
         super().__init__(objectName="battery")
-        self.setFixedHeight(BATTERY_HEIGHT)
+        self.setFixedHeight(self.tall)
         self.reading = reading
         self.dark = dark
         self.surface = None  # fundo do anel sobre o vidro; None: nenhum
         self._phase = 0.0
         self.setProperty("lowBattery", reading.low_battery)
         self.setProperty("standby", reading.state == "standby")
-        column = QVBoxLayout(self)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
         self._icon = _DeviceIcon(reading.source, reading.low_battery, dark, reading.state == "charging")
-        above = (RING - self._icon.height()) // 2
-        column.addSpacing(above)
-        column.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignHCenter)
-        column.addSpacing(RING - self._icon.height() - above + 2)
         name = _ElidedLabel(short_battery_name(reading))
         name.setObjectName("batteryName")
         value = _plain_label(_battery_value(reading))
         value.setObjectName("batteryValue")
-        for label in (name, value):
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            column.addWidget(label, 1)
+        self._lay_out(name, value)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)  # redesenha ao entrar e sair o mouse
         self.set_off_bar(False)
+
+    def _lay_out(self, name, value):
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        above = (RING - self._icon.height()) // 2
+        column.addSpacing(above)
+        column.addWidget(self._icon, 0, Qt.AlignmentFlag.AlignHCenter)
+        column.addSpacing(RING - self._icon.height() - above + 2)
+        for label in (name, value):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            column.addWidget(label, 1)
 
     def set_off_bar(self, off):
         self._icon.off_bar = off
@@ -692,13 +696,15 @@ class WheelSlider(QSlider):
 class LevelRow(QWidget):
     """Rótulo, controle e valor numa linha; a roda vale na linha toda, não só no trilho."""
 
+    label_width = value_width = 42
+
     def __init__(self, label, accessible_name):
         super().__init__()
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         caption = QLabel(label, objectName="secondary")
-        caption.setFixedWidth(42)
+        caption.setFixedWidth(self.label_width)
         row.addWidget(caption)
         self.slider = WheelSlider(Qt.Orientation.Horizontal, accessibleName=accessible_name)
         self.slider.setRange(0, 100)
@@ -708,7 +714,7 @@ class LevelRow(QWidget):
         row.addWidget(self.slider, 1)
         self.percent = QLabel("100%")
         self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.percent.setFixedWidth(42)
+        self.percent.setFixedWidth(self.value_width)
         row.addWidget(self.percent)
 
     def wheelEvent(self, event):
@@ -727,11 +733,13 @@ class LevelRow(QWidget):
 class Block(QFrame):
     """Os controles de um monitor, com o nome dele em cima."""
 
+    inside, row_gap = (0, 2, 0, 2), 2
+
     def __init__(self, title=""):
         super().__init__(objectName="block")
         self.rows = QVBoxLayout(self)
-        self.rows.setContentsMargins(0, 2, 0, 2)
-        self.rows.setSpacing(2)
+        self.rows.setContentsMargins(*self.inside)
+        self.rows.setSpacing(self.row_gap)
         self.title = _ElidedLabel(title)
         self.title.setObjectName("blockTitle")
         self.rows.addWidget(self.title)  # ganha o pai antes de aparecer ou sumir
@@ -923,6 +931,13 @@ class DeskCtrlFlyout(QWidget):
     page_changed = Signal()  # outra aba, com outra altura
     scroll_step = 5  # quanto a roda do mouse muda nos controles
 
+    # A aparência, que o painel clássico (`ui_classic`) troca.
+    card_width, margins, gap, header_gap = CARD_WIDTH, (SIDE, 12, SIDE, SIDE), GAP, 5
+    battery_columns = BATTERY_COLUMNS
+    battery_type, block_type, row_type = BatteryRing, Block, LevelRow
+    stylesheet = staticmethod(build_stylesheet)
+    glows = True  # brilho em volta da janela
+
     def __init__(self, submit, on_toggle_theme=None, on_settings=None, focus=None):
         # Não é Popup: um Popup toma o primeiro plano e a barra em auto-ocultar desce.
         flags = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -932,7 +947,7 @@ class DeskCtrlFlyout(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedWidth(CARD_WIDTH)
+        self.setFixedWidth(self.card_width)
         self.last_hidden_at = float("-inf")
         self._submit = submit
         self._pending = {}  # brilho escolhido e ainda não enviado: (tipo, monitor) -> ação
@@ -982,8 +997,8 @@ class DeskCtrlFlyout(QWidget):
         outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         outer.addWidget(card)
         self._body = QVBoxLayout(card)
-        self._body.setContentsMargins(SIDE, 12, SIDE, SIDE)
-        self._body.setSpacing(GAP)
+        self._body.setContentsMargins(*self.margins)
+        self._body.setSpacing(self.gap)
 
         self._refresh_btn = QPushButton(ICON_REFRESH, objectName="iconBtn", toolTip="Atualizar baterias e monitores",
                                         accessibleName="Atualizar baterias e monitores")
@@ -1008,14 +1023,14 @@ class DeskCtrlFlyout(QWidget):
             self._pages[key] = page = QWidget()
             column = QVBoxLayout(page)
             column.setContentsMargins(0, 0, 0, 0)
-            column.setSpacing(GAP)
+            column.setSpacing(self.gap)
             self._body.addWidget(page)
 
         batteries = self._pages["batteries"].layout()
         self._add_header("Baterias", layout=batteries)
         self._battery_grid = QGridLayout()
         self._battery_grid.setSpacing(6)
-        for column in range(BATTERY_COLUMNS):
+        for column in range(self.battery_columns):
             self._battery_grid.setColumnStretch(column, 1)
         batteries.addLayout(self._battery_grid)
 
@@ -1126,7 +1141,7 @@ class DeskCtrlFlyout(QWidget):
 
     def _add_header(self, title, *buttons, layout, main=False):
         row = QHBoxLayout()
-        row.setSpacing(5)
+        row.setSpacing(self.header_gap)
         label = QLabel(title, objectName="section")
         label.setProperty("main", main)
         row.addWidget(label)
@@ -1146,10 +1161,10 @@ class DeskCtrlFlyout(QWidget):
         if not readings:
             placeholder = QLabel("Procurando baterias…" if self._finding[1] else "Nenhuma bateria detectada",
                                  objectName="secondary")
-            self._battery_grid.addWidget(placeholder, 0, 0, 1, BATTERY_COLUMNS)
+            self._battery_grid.addWidget(placeholder, 0, 0, 1, self.battery_columns)
             placeholder.show()
-        for index, reading in enumerate(readings):
-            ring = BatteryRing(reading, self._dark)
+        for reading in readings:
+            ring = self.battery_type(reading, self._dark)
             ring.surface = self._ring_surface(ring)
             ring.set_off_bar(reading.key in self._off_bar)
             ring.clicked.connect(self.bar_toggled)
@@ -1157,14 +1172,18 @@ class DeskCtrlFlyout(QWidget):
             if reading.state == "charging":
                 ring.set_charge_phase(self._charge_phase)
                 self._charging_rings.append(ring)
-            self._battery_grid.addWidget(ring, index // BATTERY_COLUMNS, index % BATTERY_COLUMNS)
-            ring.show()
-        # A primeira linha fica reservada: até 4 aparelhos, ligar ou tirar um não muda a altura.
-        self._battery_grid.setRowMinimumHeight(0, BATTERY_HEIGHT)
+        self._place_batteries()  # com lugar no painel antes de aparecer: solto, viraria janela
         self._sync_charge_timer()
         for ring in self._battery_rings:
+            ring.show()
             if ring.reading.key not in known:
                 motion.enter(ring, motion.style("batteries"))
+
+    def _place_batteries(self):
+        for index, ring in enumerate(self._battery_rings):
+            self._battery_grid.addWidget(ring, *divmod(index, self.battery_columns))
+        # A primeira linha fica reservada: até 4 aparelhos, ligar ou tirar um não muda a altura.
+        self._battery_grid.setRowMinimumHeight(0, BATTERY_HEIGHT)
 
     def set_off_bar(self, keys):
         if self._off_bar != frozenset(keys):
@@ -1229,7 +1248,7 @@ class DeskCtrlFlyout(QWidget):
         theme_label = "Usar tema claro" if dark else "Usar tema escuro"
         self._theme_btn.setToolTip(theme_label)
         self._theme_btn.setAccessibleName(theme_label)
-        self.setStyleSheet(build_stylesheet(dark, self._glass))
+        self.setStyleSheet(self.stylesheet(dark, self._glass))
         on_glass = self._glass is not None and self._glass.surface is not None
         self._halo.set_look(look(dark).accent, GLASS_RADIUS if on_glass else CARD_RADIUS)
         if not self._status.isHidden():
@@ -1261,8 +1280,8 @@ class DeskCtrlFlyout(QWidget):
             placeholder.show()
         for monitor in monitors:
             device = monitor.device_name
-            block = Block(monitor.friendly_name)
-            row = LevelRow("Brilho", f"Brilho de {monitor.friendly_name}")
+            block = self.block_type(monitor.friendly_name)
+            row = self.row_type("Brilho", f"Brilho de {monitor.friendly_name}")
             if monitor.kind == "soft":
                 row.setToolTip("Este monitor não aceita comandos de brilho: o app escurece a imagem.")
             row.slider.valueChanged.connect(
@@ -1283,11 +1302,11 @@ class DeskCtrlFlyout(QWidget):
     def _build_group(self, monitors):
         """O quadro único de quando os monitores estão vinculados."""
         first = monitors[0].device_name
-        block = Block("Todos os monitores")
+        block = self.block_type("Todos os monitores")
         names = _ElidedLabel(" · ".join(m.friendly_name for m in monitors))
         names.setObjectName("secondary")
         block.rows.addWidget(names)
-        self._group = row = LevelRow("Brilho", "Brilho de todos os monitores")
+        self._group = row = self.row_type("Brilho", "Brilho de todos os monitores")
         row.slider.valueChanged.connect(lambda value: self._brightness_changed(first, value))
         row.slider.sliderReleased.connect(self._flush_brightness)
         block.rows.addWidget(row)
@@ -1322,7 +1341,7 @@ class DeskCtrlFlyout(QWidget):
             )
 
     def _sdr_row(self, block, device, name):
-        row = LevelRow("SDR", f"Brilho SDR de {name}")
+        row = self.row_type("SDR", f"Brilho SDR de {name}")
         row.setToolTip("Brilho do que não é HDR, com o HDR do Windows ligado")
         row.slider.valueChanged.connect(lambda value: self._sdr_changed(device, value))
         row.slider.sliderReleased.connect(self._flush_brightness)
@@ -1496,8 +1515,8 @@ class DeskCtrlFlyout(QWidget):
         layout.activate()
         height = layout.sizeHint().height()
         if layout.hasHeightForWidth():
-            height = layout.totalHeightForWidth(CARD_WIDTH)
-        return QSize(CARD_WIDTH, height)
+            height = layout.totalHeightForWidth(self.card_width)
+        return QSize(self.card_width, height)
 
     def open_panel(self):
         """Mostra sem tomar o foco e mantém a barra em auto-ocultar levantada."""
@@ -1635,8 +1654,9 @@ class DeskCtrlFlyout(QWidget):
         super().showEvent(event)
         if self.isVisible():
             self._open_refresh_timer.start()
-            self._halo.follow(self.geometry())
-            self._halo.show()
+            if self.glows:
+                self._halo.follow(self.geometry())
+                self._halo.show()
         self._sync_charge_timer()
 
     def hideEvent(self, event):

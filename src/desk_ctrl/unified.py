@@ -1,6 +1,6 @@
 """App de bandeja unificado: painel do desk-ctrl + bandeja do BatteryHub, numa fonte de bateria só.
 
-- Painel: `DeskCtrlFlyout` (BATERIA, MONITORES, GABINETE), sem histórico em lugar nenhum.
+- Painel: `DeskCtrlFlyout` (abas) ou `ClassicFlyout`, conforme `Config.panel_style`.
 - Barra de tarefas: `TaskbarWidget`. O `TrayController` só mostra ícone nos avisos do Windows e
   quando não há aparelho (o widget some). Clique esquerdo abre/fecha o mesmo painel.
 - Bateria: quem lê o hardware é o `DeskCtrlService`/`UnifiedBatteries`. O `TrayController`
@@ -51,6 +51,7 @@ from desk_ctrl.battery_unified import (
 )
 from desk_ctrl.config import (
     MODE_TASKBAR,
+    PANEL_CLASSICO,
     Config,
     app_dir,
     load_config,
@@ -75,6 +76,7 @@ from desk_ctrl.soft_dim import SoftDimmer
 from desk_ctrl.taskbar_widget import TaskbarWidget
 from desk_ctrl.tray import MenuAction
 from desk_ctrl.tray_hub import TrayController
+from desk_ctrl.ui_classic import ClassicFlyout
 from desk_ctrl.ui_qt import (
     _QUIT_REQUEST,
     _SHOW_REQUEST,
@@ -173,14 +175,8 @@ class UnifiedApp(QObject):
         self.overlay = LevelOverlay()
         self.dimmer = SoftDimmer()
         self.automation.overlay.connect(self._show_overlay)
-        self.flyout = DeskCtrlFlyout(
-            service.submit,
-            self.toggle_theme,
-            on_settings=self.open_settings,
-        )
         self._panel_place: tuple[QRect, QRect | None] | None = None  # área útil e âncora
-        self.automation.link_broken.connect(self.flyout.break_link)
-        self.flyout.setWindowTitle(APP_NAME)
+        self.automation.link_broken.connect(lambda: self.flyout.break_link())
 
         self.controller = HubTrayController(
             config_provider,
@@ -194,11 +190,7 @@ class UnifiedApp(QObject):
         self.widget = widget if widget is not None else TaskbarWidget(visual=self.controller.visual)
         self.widget.set_menu(self.controller.menu)
         self.widget.clicked.connect(self._on_widget_clicked)
-        self.flyout.anchor_finder = self.widget.global_rect
-        self.flyout.glass_finder = self._find_glass
-        self.flyout.bar_toggled.connect(self._toggle_on_bar)
-        self.flyout.page_changed.connect(lambda: self._place_panel(shrink=True))
-        self.flyout.keyboard.view.live_colors = getattr(service, "keyboard_colors", dict)
+        self.flyout = self._make_panel()
         self.widget.scrolled.connect(self._on_scroll)
         self._wheel = TrayWheel(lambda: cursor_over(self.controller.icon_rects()))
         self._wheel.scrolled.connect(self._on_scroll, Qt.ConnectionType.QueuedConnection)
@@ -483,6 +475,28 @@ class UnifiedApp(QObject):
         if self.flyout.isVisible():
             self._place_panel()
 
+    def _make_panel(self) -> DeskCtrlFlyout:
+        """O painel escolhido nas Configurações, já ligado ao resto do app."""
+        classic = self._config.panel_style == PANEL_CLASSICO
+        panel = (ClassicFlyout if classic else DeskCtrlFlyout)(
+            self.service.submit, self.toggle_theme, on_settings=self.open_settings
+        )
+        panel.setWindowTitle(APP_NAME)
+        panel.anchor_finder = self.widget.global_rect
+        panel.glass_finder = self._find_glass
+        panel.bar_toggled.connect(self._toggle_on_bar)
+        panel.page_changed.connect(lambda: self._place_panel(shrink=True))
+        panel.keyboard.view.live_colors = getattr(self.service, "keyboard_colors", dict)
+        return panel
+
+    def _change_panel(self) -> None:
+        """Troca o painel pelo outro, fechado; `refresh_state` o preenche em seguida."""
+        old, self.flyout = self.flyout, self._make_panel()
+        self._panel_place = None
+        old.hide()  # manda o brilho que ainda esperava
+        old.deleteLater()
+        self._apply_display()
+
     @Slot(str)
     def _toggle_on_bar(self, key: str) -> None:
         """Clique num aparelho do painel: tira da barra de tarefas ou põe de volta."""
@@ -520,6 +534,8 @@ class UnifiedApp(QObject):
             return
         self._config = cfg
         motion.configure(cfg.lite_mode, cfg.motions)
+        if isinstance(self.flyout, ClassicFlyout) != (cfg.panel_style == PANEL_CLASSICO):
+            self._change_panel()
         self.controller.set_visual(cfg.visual, persist=False)  # já gravado pela janela
         self.controller.reapply()
         self.controller.refresh_now()

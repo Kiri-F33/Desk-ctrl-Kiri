@@ -1,6 +1,6 @@
 from dataclasses import fields
 
-from desk_ctrl.config import VISUAL_CLASSICO, Config, load_config, save_config
+from desk_ctrl.config import PANEL_CLASSICO, VISUAL_CLASSICO, Config, load_config, save_config
 
 
 def test_config_sobrevive_a_ida_e_volta(tmp_path):
@@ -12,6 +12,7 @@ def test_config_sobrevive_a_ida_e_volta(tmp_path):
         alert_threshold=10,
         show_asleep=False,
         visual=VISUAL_CLASSICO,
+        panel_style=PANEL_CLASSICO,
         follow_translucenttb=False,
         show_history=False,
         check_updates=False,
