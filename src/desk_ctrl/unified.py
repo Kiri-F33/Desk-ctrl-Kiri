@@ -588,7 +588,7 @@ class UnifiedApp(QObject):
         size = self.flyout.fitted_size()
         # Aberto, não encolhe: os botões sairiam de baixo do mouse. Só ao trocar de aba.
         if self.flyout.isVisible() and not shrink:
-            size.setHeight(max(size.height(), self.flyout.height()))
+            size.setHeight(max(size.height(), self.flyout.settled_height()))
         self.flyout.place(QRect(compute_popup_position(area, size, anchor), size))
 
     def show_panel(self, anchor: QRect | None = None) -> None:

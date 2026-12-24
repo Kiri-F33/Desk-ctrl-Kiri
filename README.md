@@ -2,9 +2,9 @@
 
 Um painel pequeno, ao lado do relógio do Windows 11, para o brilho dos monitores, a bateria dos aparelhos sem fio e as luzes do gabinete.
 
-| Baterias | Luzes do teclado | Tema claro |
+| Baterias | Luzes do teclado | Monitores, no tema claro |
 | :---: | :---: | :---: |
-| ![Baterias](assets/preview-dark.png) | ![Luzes do teclado](assets/preview-keyboard.png) | ![Painel claro](assets/preview-light.png) |
+| ![Baterias](assets/preview-dark.png) | ![Luzes do teclado](assets/preview-keyboard.png) | ![Monitores no tema claro](assets/preview-light.png) |
 
 ## Instalar
 

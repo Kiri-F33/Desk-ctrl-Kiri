@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -22,7 +23,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QCheckBox, QPushButton, QSystemTrayIcon  # noqa: E402
 
 from desk_ctrl import battery_unified as bu  # noqa: E402
-from desk_ctrl import ui_qt, unified  # noqa: E402
+from desk_ctrl import motion, ui_qt, unified  # noqa: E402
 from desk_ctrl.app import DeskCtrlService  # noqa: E402
 from desk_ctrl.battery import Device  # noqa: E402
 from desk_ctrl.battery_common import BatteryReading  # noqa: E402
@@ -371,8 +372,8 @@ def test_abrir_painel_e_configuracoes_nao_pisca_janelas_soltas(make_app):
         QApplication.processEvents()
     finally:
         QApplication.instance().removeEventFilter(watch)
-    # O brilho em volta do painel é uma janela só dele, de propósito.
-    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "Halo", "HubSettingsWindow"]
+    # O painel é uma janela só: nada em volta dele.
+    assert sorted(set(shown) - {"TaskbarWidget"}) == ["DeskCtrlFlyout", "HubSettingsWindow"]
 
 
 def test_reabrir_as_configuracoes_nao_acumula_janelas(make_app):
@@ -495,6 +496,24 @@ def test_trocar_o_painel_nas_configuracoes_vale_na_hora(make_app):
         assert painel.isVisible() and painel.size() == painel.fitted_size()
         app.host._on_settings_saved(app.cfg, app.host.display)
         assert app.host.flyout is painel  # salvar outra coisa não troca nada
+
+
+def test_leitura_nova_no_meio_do_encolher_nao_prende_o_painel_grande(make_app, monkeypatch):
+    app = make_app()
+    app.start()
+    assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
+    app.host.show_panel()
+    painel = app.host.flyout
+    normal, painel._body.floor = painel._body.floor, 420
+    app.host._place_panel()
+    assert painel.height() == 420
+    monkeypatch.setattr(motion, "allowed", True)
+    painel._body.floor = normal
+    app.host._place_panel(shrink=True)  # outra aba, mais baixa
+    assert painel.height() == 420 and painel._home.height() == painel.fitted_size().height()
+    app.host._place_panel()  # uma leitura chegou com a janela ainda no caminho
+    assert painel._home.height() == painel.fitted_size().height()
+    assert wait_for(lambda: painel.size() == painel.fitted_size())
 
 
 def test_o_painel_classico_ja_abre_quando_foi_o_escolhido(make_app):
@@ -704,6 +723,35 @@ def test_pedido_do_instalador_fecha_o_app(make_app):
         assert client.returncode == 0
     assert wait_for(lambda: quits == [1])
     assert not app.flyout.isVisible()
+
+
+@pytest.mark.parametrize("fecha_em, codigo", [(3.0, 0), (None, 1)])
+def test_o_instalador_nao_espera_o_app_para_sempre(monkeypatch, fecha_em, codigo):
+    """O instalador fica parado até o `--quit` terminar: com o app travado, ele tem de desistir."""
+    agora, pedidos = [0.0], []
+
+    class Aberta:
+        def __init__(self):
+            self.acquired = fecha_em is not None and agora[0] >= fecha_em
+
+        def release(self):
+            pass
+
+    def pedir(name, timeout_ms, request):
+        pedidos.append((name, request))
+        agora[0] += timeout_ms / 1000
+        return fecha_em is not None
+
+    monkeypatch.setattr(unified, "SingleInstance", Aberta)
+    monkeypatch.setattr(unified, "notify_existing_instance", pedir)
+    monkeypatch.setattr(unified, "monotonic", lambda: agora[0])
+    monkeypatch.setattr(
+        unified, "time", SimpleNamespace(sleep=lambda s: agora.__setitem__(0, agora[0] + s))
+    )
+    assert unified.quit_running_instance() == codigo
+    assert agora[0] <= 12
+    assert set(pedidos) == {(INSTANCE_SERVER_NAME, ui_qt._QUIT_REQUEST)}
+    assert codigo or len(pedidos) == 1  # pedido entregue não se repete
 
 
 def test_segunda_execucao_nao_sobe_nada_e_chama_a_primeira(monkeypatch):

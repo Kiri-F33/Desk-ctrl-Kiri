@@ -241,6 +241,100 @@ class LiveTests(unittest.TestCase):
             screen.close()
             fast[3].close.assert_called_once()
 
+    def blind_screen(self, now, works, tries):
+        """Captura em que a rápida e a reserva falham juntas enquanto `works[0]` for falso."""
+        class Backend:
+            last_pixels = None
+
+            def open(self):
+                pass
+
+            def close(self):
+                pass
+
+            def set_zone(self, zone):
+                self.zone = zone
+
+            def read(self):
+                tries.append((type(self).__name__, now[0]))
+                if not works[0]:
+                    raise OSError("StretchBlt")
+                return uniform((255, 0, 0))
+
+        for patcher in (patch.object(live, "_Dxgi", type("Fast", (Backend,), {})),
+                        patch.object(live, "_Gdi", type("Slow", (Backend,), {})),
+                        patch.object(live.time, "monotonic", lambda: now[0])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return live.ScreenCaptureProvider()
+
+    def test_losing_both_captures_waits_for_the_screen_to_come_back(self):
+        """O Windows trocando de tela derruba as duas: a leitura fica vazia até a tela voltar."""
+        now, works, tries = [100.], [True], []
+        screen = self.blind_screen(now, works, tries)
+        screen.open()
+        screen.set_zone("left")
+        self.assertIsNotNone(screen.read())
+        works[0] = False
+        tries.clear()
+        with self.assertLogs(live.log, "INFO") as logs:
+            for _ in range(200):  # dez segundos de tela perdida, a 20 leituras por segundo
+                self.assertIsNone(screen.read())
+                now[0] += .05
+            self.assertEqual(len(logs.output), 1)  # um aviso só, e não um por tentativa
+            attempts = sorted({at for _, at in tries})
+            self.assertLessEqual(len(attempts), 10 / live.SCREEN_RETRY_S + 1)
+            works[0] = True
+            now[0] += live.SCREEN_RETRY_S
+            self.assertIsNotNone(screen.read())
+            self.assertEqual(len(logs.output), 2)
+        self.assertEqual(tries[-1][0], "Fast")  # volta direto na rápida
+        self.assertEqual(screen.backend.zone, "left")
+        self.assertIsNotNone(screen.read())
+        screen.close()
+
+    def test_reserve_capture_failing_alone_also_recovers(self):
+        now, works, tries = [100.], [True], []
+        screen = self.blind_screen(now, works, tries)
+        screen.open()
+        screen._fallback()
+        self.assertIsNotNone(screen.read())
+        works[0] = False
+        self.assertIsNone(screen.read())
+        works[0] = True
+        now[0] += live.SCREEN_RETRY_S
+        self.assertIsNotNone(screen.read())
+        screen.close()
+
+    def test_screen_that_never_worked_still_reports_the_error(self):
+        screen = self.blind_screen([100.], [False], [])
+        screen.open()
+        with self.assertRaisesRegex(OSError, "StretchBlt"):
+            screen.read()
+        screen.close()
+
+    def test_ambilight_survives_losing_the_screen(self):
+        now, works = [100.], [True]
+        screen = self.blind_screen(now, works, [])
+        shown, errors = [], []
+
+        def wait(seconds):
+            now[0] += seconds
+            works[0] = not 101 < now[0] < 111
+            if now[0] > 120:
+                engine._stop_event.set()
+
+        extra = Mock(show=lambda strip, solid, level: shown.append((now[0], solid)))
+        engine = live.RgbLiveEngine(
+            object(), Mock(load=Mock(return_value=live.RgbLiveConfig())),
+            screen_factory=lambda: screen, lock_checker=lambda: False, clock=lambda: now[0],
+            sleep=wait, extra_factory=lambda config: extra)
+        engine._run("ambilight", errors.append)
+        self.assertEqual(errors, [])
+        self.assertGreater(now[0], 120)
+        self.assertEqual({solid for _, solid in shown}, {live.lift_dark((255, 0, 0))})
+        self.assertIsNone(screen._retry_at)  # terminou na captura rápida
+
     def temperatures(self, values):
         provider, shown, errors = Mock(), [], []
         values = iter(values)

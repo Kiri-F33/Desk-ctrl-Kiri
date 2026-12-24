@@ -70,7 +70,7 @@ def test_mostra_tudo_de_uma_vez_sem_abas_nem_teclado(painel) -> None:
     assert painel._light_title.text() == "Gabinete"
     teclado = painel.keyboard
     for parte in (painel._tab_bar, painel._light_bar, teclado, teclado.mode_button,
-                  teclado.off_button, painel._halo):  # fmt: skip
+                  teclado.off_button):  # fmt: skip
         assert not parte.isVisible()
     assert not teclado.view._timer.isActive()
     assert painel.fitted_size().width() == painel.width() == 300
