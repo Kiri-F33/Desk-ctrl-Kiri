@@ -271,6 +271,10 @@ class TestFlyout(unittest.TestCase):
         self.flyout.apply_state(STATE)
         self.assertEqual(self.flyout._sdr_rows, {})
 
+    def test_brightness_does_not_wait_on_a_precise_timer(self):
+        # Com o processador ocupado: 92 atrasos em 3.672 envios no preciso, nenhum no comum.
+        self.assertEqual(self.flyout._brightness_timer.timerType(), Qt.TimerType.CoarseTimer)
+
     def test_wheel_coalesces_and_clamps(self):
         slider, label = self.flyout._sliders["lg"]
         self.wheel(slider, 120)

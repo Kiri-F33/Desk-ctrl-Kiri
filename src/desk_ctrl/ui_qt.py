@@ -1042,7 +1042,8 @@ class DeskCtrlFlyout(QWidget):
         self._pending = {}  # brilho escolhido e ainda não enviado: (tipo, monitor) -> ação
         self._brightness_timer = QTimer(self)
         self._brightness_timer.setSingleShot(True)
-        self._brightness_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        # O tipo preciso do Qt atrasa com o PC ocupado, e o último brilho ficava sem enviar.
+        self._brightness_timer.setTimerType(Qt.TimerType.CoarseTimer)
         self._brightness_timer.setInterval(DEBOUNCE_MS)
         self._brightness_timer.timeout.connect(self._send_interval)
         self._charge_timer = QTimer(self, interval=33)
