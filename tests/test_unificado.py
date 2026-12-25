@@ -239,6 +239,7 @@ def test_mudanca_de_leitura_chega_as_tres_telas(make_app):
     app = make_app()
     app.start()
     assert wait_for(lambda: len(app.flyout._battery_rings) == 3)
+    assert wait_for(lambda: len(app.controller._icons) == 3)  # o ícone chega depois do painel
     app.base.readings = (replace(V9, percent=77), X11)
     app.service.submit(MenuAction("refresh_batteries"))
     assert wait_for(lambda: "77%" in app.controller._icons["mchose_v9"].toolTip())

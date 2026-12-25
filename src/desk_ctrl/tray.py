@@ -34,6 +34,8 @@ class AppState:
     capabilities: dict = field(default_factory=dict)  # monitor -> {código VCP: valores}
     # Quantas vezes o último brilho já foi reaplicado e quais monitores o confirmaram: (nome, brilho)
     restored: tuple = (0, frozenset())
+    # Pedidos de HDR que o serviço já terminou (deu certo ou não), por monitor: o painel solta o botão
+    hdr_done: dict = field(default_factory=dict)
     gpu_temp_available: bool = False  # há sensor para o modo vivo "Temp. GPU"
     cpu_temp_available: bool = False
     ambilight_zone: str = "full"  # parte da tela que o Ambilight acompanha

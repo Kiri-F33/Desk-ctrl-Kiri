@@ -14,6 +14,7 @@ uma tecla o acorda. Uns 5 segundos depois do último quadro ele volta ao efeito 
 from __future__ import annotations
 
 import colorsys
+import threading
 import time
 from collections.abc import Sequence
 
@@ -45,7 +46,17 @@ SHOWN = {BLACK: (0, 0, 0), WHITE: (255, 255, 255)} | {  # como cada uma aparece 
     for code, hue in HUES.items()
 }
 STICKY = 10  # graus a mais que outra cor precisa ganhar para tomar o lugar da atual
-DARK, DARK_GRAY = 20, 112  # o Ambilight clareia a cena preta até 110
+# Abaixo disto a coluna apaga. O Ambilight manda o cinza escuro e médio (até 128 na tela) abaixo
+# de 80 e o claro (200 ou mais) acima de 150: não há branco fraco para mostrar o meio do caminho.
+DARK, DARK_GRAY = 20, 112
+# A Intensidade do Ambilight escurece os números, mas as cores daqui são prontas: os limites
+# descem junto. Um valor por thread: cada motor manda os quadros pela sua.
+_dimming = threading.local()
+
+
+def set_dimming(factor: float) -> None:
+    """Quanto (0 a 1) os quadros seguintes desta thread vêm escurecidos de propósito."""
+    _dimming.factor = factor
 
 
 def nearest(color: Color, before: int | None = None) -> int:
@@ -53,9 +64,9 @@ def nearest(color: Color, before: int | None = None) -> int:
     red, green, blue = (max(0, min(255, c)) for c in color)
     hue, saturation, _ = colorsys.rgb_to_hsv(red, green, blue)
     hue *= 360
-    # O Ambilight mostra o cinza como luz quente, que pelo tom sozinho seria laranja.
-    gray = saturation < 0.3 or (15 < hue < 45 and saturation < 0.68)
-    if max(red, green, blue) < (DARK_GRAY if gray else DARK) + 8 * (before == BLACK):
+    gray = saturation < 0.3
+    dark = (DARK_GRAY if gray else DARK) + 8 * (before == BLACK)
+    if max(red, green, blue) < dark * getattr(_dimming, "factor", 1.0):
         return BLACK
     if gray:
         return WHITE

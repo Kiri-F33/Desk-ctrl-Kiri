@@ -245,12 +245,15 @@ def test_ambilight_so_com_o_teclado(teclado) -> None:
 
 
 def test_tela_escura_ainda_acende_as_teclas_no_mesmo_tom() -> None:
-    escuro = live.lift_dark((6, 11, 25))  # medido com o tema escuro do Windows
+    def teclas(cor):  # a cor sRGB da tela, em luz linear, como o motor a entrega
+        return live.keys_rgb(tuple(live._SRGB_TO_LINEAR[c] for c in cor))
+
+    escuro = teclas((6, 11, 25))  # medido com o tema escuro do Windows
     assert max(escuro) >= 100
-    assert escuro[0] / escuro[2] == pytest.approx(6 / 25, abs=0.02)
-    assert live.lift_dark((255, 40, 0)) == (255, 40, 0)
-    assert live.lift_dark((0, 0, 0)) == (0, 0, 0)
-    brilhos = [max(live.lift_dark((v, 0, 0))) for v in range(256)]
+    assert escuro[0] / escuro[2] == pytest.approx((6 / 25) ** 2.2, abs=0.02)
+    assert teclas((255, 40, 0)) == (255, 4, 0)  # a proporção entre os canais é em luz linear
+    assert teclas((0, 0, 0)) == (28, 28, 28)  # preto: branco bem fraco, sem tom
+    brilhos = [max(teclas((v, 0, 0))) for v in range(256)]
     assert brilhos == sorted(brilhos)  # nunca escurece quando a tela clareia
 
 

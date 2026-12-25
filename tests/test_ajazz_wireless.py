@@ -112,9 +112,9 @@ def test_cor_pronta_mais_parecida(cor, esperada) -> None:
 def test_o_cinza_do_ambilight_vira_branco_e_a_cena_preta_apaga() -> None:
     def tela(cinza: int):
         pontos = bytes((cinza, cinza, cinza, 255)) * (32 * 18)
-        return live.lift_dark(live._screen_color(pontos, 32, 18, None)[0])
+        return live.keys_rgb(live.AmbilightAnalyzer().process(pontos).solid)
 
-    assert [sem_fio.nearest(tela(v)) for v in (0, 30, 128, 255)] == [APAGADO, W, W, W]
+    assert [sem_fio.nearest(tela(v)) for v in (0, 30, 128, 255)] == [APAGADO, APAGADO, APAGADO, W]
 
 
 def test_na_divisa_entre_duas_cores_fica_a_de_agora() -> None:

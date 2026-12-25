@@ -16,6 +16,7 @@ import threading
 import time
 from uuid import UUID, uuid4
 
+from . import ajazz_wireless, screens
 from .music_bars import SoundBars
 from .rgb_ms_argb import (
     DEFAULT_CHANNELS, RGB_BRIGHTNESS_LEVELS, prepare_live_stream, selected_channels,
@@ -29,11 +30,37 @@ from .wmi_brightness import Wmi
 log = logging.getLogger(__name__)
 
 EXTRA_LEDS = 64  # detalhe da faixa mandada ao teclado quando não há fita no canal 1
-KEYS_FLOOR = 100  # brilho mínimo do Ambilight no teclado: com tema escuro, as teclas pareciam apagadas
-KEYS_BLACK = 12  # abaixo disto a tela está preta e a luz apaga aos poucos
+KEYS_FLOOR = 100  # brilho mínimo da cor no teclado: com tema escuro, as teclas pareciam apagadas
+KEYS_BLACK = 12  # a tela preta conta como este cinza: branco bem fraco, sem cor
+# (brilho da tela, brilho nas teclas) do que tem cor
+_KEYS_CURVE = ((0, KEYS_FLOOR), (16, 114), (46, 119), (255, 255))
+_GRAY_FLOOR = 28  # o cinza acende pouco: daqui até 255, na proporção da luz da tela
+# De cinza a cor, pela saturação em luz linear: o neutro tingido chega a .2 (`_TINT_MAX`).
+_COLORED = (.22, .68)  # no claro o fim desce (`keys_rgb`): pastel é cor
+_BRIGHT = (96, 128)  # do brilho em que a claridade não conta ao de "ponto claro"
+_DIM = 16  # abaixo deste brilho da tela a cor passa, aos poucos, a valer como cinza
+_SAT_CUT = .8  # quanto do menor canal a Saturação 100 tira
+_DIMMEST = .2  # quanto sobra da luz com a Intensidade em 0
+_TAUS = (.05, .28, 1.3)  # segundos da suavização com a Suavidade em 0, 40 e 100
+# max-min em sRGB: de "cinza" a "cor de verdade". No escuro a diferença vale até `_DARK_BOOST` vezes
+# mais (azul-marinho é cor), mas nunca até `_CHROMA[0]`: cinza tingido não vira cor.
+_CHROMA = (32, 64)
+_DARK_BOOST, _DARK_VALUE = 3, (48, 128)  # `croma * min(3, 128 / max(brilho, 48))`
+_BOOSTED = (44, 74)  # de "cinza" a "cor", já com o reforço do escuro
+_EDGE = 35  # croma sem reforço a partir do qual o reforço vale inteiro
+# Na divisa, a zona fica como estava enquanto este tanto de croma a mais explicar o quadro
+# anterior: sem isto, um ponto oscilando um nível pisca a luz.
+_STICK = 2
+_SHARE = (.02, .15)  # parte da zona com cor: de "só o neutro" a "só a cor"
+# O tom que vence é o que ocupa mais pontos. Abaixo de `_CHROMA[1]` (cor apagada) o ponto vale um
+# quarto; a viveza soma no máximo a metade, e só decide quando as áreas são parecidas.
+_DULL, _VIVID = .25, .5
+_HOLD = .1  # quanto outro tom precisa ganhar do atual: sem isto, a cor pula com a divisa quase ao meio
+_TINT, _TINT_MAX = .45, .2  # quanto do tom da tela o neutro leva
 EXTRA_PERIOD_S = 1 / 30  # teclados e mouses não acompanham mais que isto
 DXGI_RETRY_S = 30  # a captura reserva gasta várias vezes mais CPU que a rápida
 SCREEN_RETRY_S = 1  # com as duas capturas perdidas: de quanto em quanto tempo tentar de novo
+SCREEN_CHECK_S = 2  # de quanto em quanto tempo confere se o monitor escolhido ligou ou desligou
 SENSOR_MISSES = 5  # leituras seguidas sem temperatura (uma por segundo) até desistir
 LHM_TIMEOUT_MS = 1000  # menos que a espera de `RgbLiveEngine.stop`
 MUSIC_REMEMBER_S = 4  # a luz é medida pelo som mais forte destes segundos: volume baixo também serve
@@ -69,6 +96,23 @@ def _validate_physical_leds(physical, wire_counts):
     return counts
 
 
+def _valid_level(value):
+    return type(value) is int and 0 <= value <= 100
+
+
+@dataclass(frozen=True)
+class AmbilightLook:
+    """Os ajustes da luz do Ambilight, de 0 a 100."""
+    intensity: int = 100
+    saturation: int = 60
+    smoothness: int = 40
+
+    def __post_init__(self):
+        for name in ("intensity", "saturation", "smoothness"):
+            if not _valid_level(getattr(self, name)):
+                raise ValueError(f"{name} deve ser um inteiro de 0 a 100")
+
+
 @dataclass(frozen=True)
 class RgbLiveConfig:
     active_channels: tuple[int, ...] = (1, 2, 3, 4)
@@ -81,6 +125,10 @@ class RgbLiveConfig:
     use_openrgb: bool = True
     use_ajazz: bool = True
     music_source: str = ""  # aparelho de som do modo Música; vazio: a saída padrão do Windows
+    ambilight_monitor: str = ""  # código estável do monitor do Ambilight; vazio: o principal
+    ambilight_intensity: int = 100
+    ambilight_saturation: int = 60
+    ambilight_smoothness: int = 40
 
     def __post_init__(self):
         _validate_zone(self.ambilight_zone)
@@ -95,14 +143,30 @@ class RgbLiveConfig:
             raise ValueError("Porta UDP deve estar entre 1024 e 65535")
         if not isinstance(self.music_source, str):
             raise ValueError("Aparelho de som inválido")
+        if not isinstance(self.ambilight_monitor, str):
+            raise ValueError("Monitor do Ambilight inválido")
+        AmbilightLook(  # valida os três ajustes
+            self.ambilight_intensity, self.ambilight_saturation, self.ambilight_smoothness)
         selected_channels(self.active_channels)
         object.__setattr__(self, "active_channels", tuple(sorted(set(self.active_channels))))
+
+    @property
+    def look(self) -> AmbilightLook:
+        return AmbilightLook(
+            self.ambilight_intensity, self.ambilight_saturation, self.ambilight_smoothness)
 
     def wire_count(self, channel_index):
         return self.channel_led_counts.get(channel_index, DEFAULT_CHANNELS[channel_index - 1].leds_const)
 
     def physical_count(self, channel_index):
         return self.channel_physical_leds.get(channel_index, self.wire_count(channel_index))
+
+
+def _load_look(data):
+    """Os três ajustes; o que faltar ou vier estranho fica o de fábrica, só naquele campo."""
+    found = {name: data.get(f"ambilight_{name}") for name in ("intensity", "saturation",
+                                                             "smoothness")}
+    return AmbilightLook(**{name: value for name, value in found.items() if _valid_level(value)})
 
 
 def _load_counts(data, key):
@@ -121,13 +185,15 @@ class RgbConfigStore:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if type(data["version"]) is int and data["version"] == 1:
                 legacy_reverse = data.get("strip_reverse", False)  # v2.1 single flag
+                look = _load_look(data)
                 return RgbLiveConfig(
                     data["active_channels"], _load_counts(data, "channel_led_counts"),
                     data.get("ambilight_zone", "full"), _load_counts(data, "channel_physical_leds"),
                     data.get("ambilight_reverse", legacy_reverse),
                     data.get("telemetry_reverse", legacy_reverse), data.get("telemetry_port", 5300),
                     data.get("use_openrgb", True), data.get("use_ajazz", True),
-                    data.get("music_source", ""))
+                    data.get("music_source", ""), data.get("ambilight_monitor", ""),
+                    look.intensity, look.saturation, look.smoothness)
         except (ValueError, TypeError, KeyError, OSError):
             pass
         return RgbLiveConfig()
@@ -139,7 +205,12 @@ class RgbConfigStore:
                 "ambilight_reverse": config.ambilight_reverse,
                 "telemetry_reverse": config.telemetry_reverse, "telemetry_port": config.telemetry_port,
                 "use_openrgb": config.use_openrgb, "use_ajazz": config.use_ajazz,
-                "music_source": config.music_source}
+                "music_source": config.music_source, "ambilight_monitor": config.ambilight_monitor}
+        usual = AmbilightLook()
+        for name in ("intensity", "saturation", "smoothness"):
+            # Só o que saiu do de fábrica: o que falta no arquivo já abre como ele.
+            if getattr(config.look, name) != getattr(usual, name):
+                data[f"ambilight_{name}"] = getattr(config.look, name)
         write_json(self.path, data)
 
 
@@ -211,48 +282,17 @@ def ambilight_zone_bounds(width: int, zone: str) -> tuple[int, int]:
     return start, max(start + 1, width - third)
 
 
-def compute_ambilight_color(bgra_bytes, width, height, prev_valid=None, zone="full"):
-    return _screen_color(bgra_bytes, width, height, prev_valid, zone)[0]
-
-
-def _screen_color(bgra_bytes, width, height, prev_valid, zone="full"):
-    """Return output and last chromatic sample separately to avoid repeated attenuation."""
+def compute_ambilight_color(bgra_bytes, width, height, zone="full"):
+    """A cor de um quadro de qualquer tamanho, pela mesma conta das zonas, em sRGB com os ganhos
+    da fita: é a cor da tela, sem a curva nem os ajustes das luzes."""
     start, end = ambilight_zone_bounds(width, zone)
     count = width * height
     if count <= 0 or len(bgra_bytes) != count * 4:
         raise ValueError("Frame BGRA inválido")
-    bins = [[0., 0., 0., 0., 0.] for _ in range(24)]
-    luminance = 0.
-    for y in range(height):
-        row = y * width
-        for i in range(4 * (row + start), 4 * (row + end), 4):
-            b, g, r = bgra_bytes[i], bgra_bytes[i + 1], bgra_bytes[i + 2]
-            luminance += .2126 * r + .7152 * g + .0722 * b
-            peak = max(r, g, b)
-            if peak < .12 * 255 or peak - min(r, g, b) < .25 * peak:
-                continue
-            h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-            w = s * s * v
-            bucket = bins[int(h * 24) % 24]
-            bucket[0] += w
-            bucket[1] += w * math.sin(math.tau * h)
-            bucket[2] += w * math.cos(math.tau * h)
-            bucket[3] += w * s
-            bucket[4] += w * v
-    best = max(range(24), key=lambda i: bins[i][0])
-    if not bins[best][0]:
-        light = luminance / (255 * (end - start) * height)
-        if light < .10:
-            return (16, 11, 6), prev_valid
-        if prev_valid is not None:
-            return tuple(round(c * .9) for c in prev_valid), prev_valid
-        return _balanced((light, light * 190 / 255, light * 125 / 255)), None
-    neighbors = bins[best - 1], bins[best], bins[(best + 1) % 24]
-    weight, sine, cosine, saturation, value = map(sum, zip(*neighbors))
-    hue = math.atan2(sine, cosine) / math.tau % 1
-    sat = min(1., max(.72, saturation / weight * 1.25))
-    color = _balanced(colorsys.hsv_to_rgb(hue, sat, value / weight))
-    return color, color
+    cells = _cells(bgra_bytes, count)[1]
+    indices = [y * width + x for y in range(height) for x in range(start, end)]
+    linear = _zone_color(cells, indices, None)[0]
+    return tuple(round(_linear_to_srgb_byte(v) * gain) for v, gain in zip(linear, _ARGB_GAINS))
 
 
 GRID_W, GRID_H = 32, 18
@@ -261,7 +301,6 @@ _ZONE_OVERLAP = .20
 _GAMMA = 2.2
 _SRGB_TO_LINEAR = tuple((i / 255.0) ** _GAMMA for i in range(256))
 _ARGB_GAINS = (1., .88, .78)
-_DARK_SCENE = (16 / 255, 12 / 255, 7 / 255)
 
 
 def _linear_to_srgb_byte(value):
@@ -269,22 +308,40 @@ def _linear_to_srgb_byte(value):
     return round(255 * value ** (1 / _GAMMA))
 
 
-def _unit_to_linear(value):
-    return min(1., max(0., value)) ** _GAMMA
+def _dimming(look):
+    """Quanto da luz sobra com a Intensidade escolhida."""
+    return _DIMMEST + (1 - _DIMMEST) * look.intensity / 100
 
 
-def _output_rgb(linear):
-    """Linear float RGB -> sRGB bytes with the ARGB channel balance applied last."""
-    return tuple(min(255, round(_linear_to_srgb_byte(v) * gain)) for v, gain in zip(linear, _ARGB_GAINS))
+def strip_rgb(linear, look: AmbilightLook = AmbilightLook()):
+    """Linear float RGB -> cor da fita do gabinete: a das teclas, com os ganhos dela por último."""
+    return tuple(round(c * gain) for c, gain in zip(keys_rgb(linear, look), _ARGB_GAINS))
 
 
-def lift_dark(color):
-    """Clareia uma cor sRGB fraca sem mudar o tom, para a luz vista direto nas teclas."""
-    peak = max(color)
+def keys_rgb(linear, look: AmbilightLook = AmbilightLook()) -> tuple[int, int, int]:
+    """Cor das teclas e do OpenRGB. O LED acende em proporção ao número: os canais guardam a
+    proporção em luz linear, e só o mais forte é escolhido aqui. No cinza ele segue a luz da tela,
+    bem fraco; na cor, o brilho da tela, com piso. `look` traz a Intensidade e a Saturação."""
+    peak, low = max(linear), max(0., min(linear))
     if peak <= 0:
-        return color
-    wanted = (KEYS_FLOOR + (255 - KEYS_FLOOR) * peak / 255) * min(1., peak / KEYS_BLACK)
-    return tuple(min(255, round(c * wanted / peak)) for c in color)
+        linear, peak, low = (1., 1., 1.), 1., 1.
+        value = light = 0.
+    else:
+        light = min(1., peak)
+        value = 255 * light ** (1 / _GAMMA)
+    # Cor inteira a partir da saturação de um ponto de croma `_EDGE` com este brilho: de .68 no
+    # escuro até .28 no branco, sempre acima do neutro tingido.
+    pale = 1 - (1 - _EDGE / max(value, _EDGE)) ** _GAMMA
+    start, end = _COLORED
+    colored = _ramp((peak - low) / peak, start, min(end, pale)) * _ramp(value, 0, _DIM)
+    (start_at, start), (end_at, end) = next(
+        step for step in zip(_KEYS_CURVE, _KEYS_CURVE[1:]) if value <= step[1][0])
+    bright = start + (end - start) * (value - start_at) / (end_at - start_at)
+    gray = _GRAY_FLOOR + (255 - _GRAY_FLOOR) * light
+    wanted = (gray + (bright - gray) * colored) * _dimming(look)
+    cut = low * _SAT_CUT * colored * look.saturation / 100
+    scale = wanted / (peak - cut)
+    return tuple(round(scale * max(0., c - cut)) for c in linear)
 
 
 @dataclass(frozen=True)
@@ -377,65 +434,134 @@ def _segments(start, end, count=AMBILIGHT_ZONE_COUNT, overlap=_ZONE_OVERLAP):
         yield low, max(high, min(end, low + 1))
 
 
-def _dominant(chroma, luma, indices, weights, prev_valid):
-    """Weighted dominant saturated color (sRGB 0..1) and the last chromatic sample."""
-    bins = [[0., 0., 0., 0., 0.] for _ in range(24)]
-    luminance = total = 0.
+def _ramp(value, low, high):
+    """0 até `low`, 1 a partir de `high`, sem degrau no meio."""
+    t = min(1., max(0., (value - low) / (high - low)))
+    return t * t * (3 - 2 * t)
+
+
+def _colorness(chroma, value):
+    """0 (cinza) a 1 (cor) de um ponto, pelo croma e pelo maior canal dele."""
+    low, high = _DARK_VALUE
+    boosted = chroma * max(1., min(_DARK_BOOST, high / max(value, low)))
+    return _ramp(chroma, _CHROMA[0], _EDGE) * max(
+        _ramp(boosted, *_BOOSTED), _ramp(chroma, 48, 64), _ramp(value, *_BRIGHT))
+
+
+def _tone_weight(part, chroma, r, g, b):
+    """O grupo de tom de um ponto e o peso dele na escolha do tom."""
+    h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+    return int(h * 24) % 24, part * (1 + _VIVID * s * s * v) * (1 if chroma >= _CHROMA[1] else _DULL)
+
+
+def _cells(bgra_bytes, count):
+    """Por célula: a luma e `(r, g, b linear, quanto é cor, grupo de tom, peso no grupo, quanto
+    seria cor com `_STICK` de croma a mais)`."""
+    linear = _SRGB_TO_LINEAR
+    luma, cells = [0.] * count, [None] * count
+    for n in range(count):
+        b, g, r = bgra_bytes[4 * n], bgra_bytes[4 * n + 1], bgra_bytes[4 * n + 2]
+        luma[n] = (.2126 * r + .7152 * g + .0722 * b) / 255
+        top = max(r, g, b)
+        chroma = top - min(r, g, b)
+        painted, bucket, weight, held = 0., 0, 0., 0.
+        if chroma > _CHROMA[0] - _STICK:
+            if chroma >= _CHROMA[1]:
+                painted = held = 1.
+            else:
+                painted = _colorness(chroma, top)
+                held = _colorness(chroma + _STICK, top + _STICK)
+            if held:
+                bucket, weight = _tone_weight(painted or held, chroma, r, g, b)
+        cells[n] = linear[r], linear[g], linear[b], painted, bucket, weight, held
+    return luma, cells
+
+
+def _mix(painted, strength, total):
+    """Quanto da zona tem cor, vezes o quanto essa cor é forte: sem isto, uma tela toda no meio do
+    caminho já sairia como cor cheia."""
+    return _ramp(painted / total, *_SHARE) * strength / painted if painted else 0.
+
+
+def _zone_color(cells, indices, weights, before=None):
+    """A cor de uma zona em luz linear: o neutro dela misturado com o tom de maior peso, conforme
+    a parte que tem cor de verdade. Devolve a cor e o `(grupo de tom vencedor, mistura)`; `before`
+    é o do quadro anterior, que só decide o que está na divisa: cor que saiu da tela não fica."""
+    tone, kept = before or (None, None)
+    bins = [[0., 0., 0., 0.] for _ in range(24)]
+    total = red = green = blue = painted = strength = more = more_strength = 0.
     for i in indices:
+        r, g, b, part, bucket, weight, held = cells[i]
         k = 1. if weights is None else weights[i]
-        luminance += luma[i] * k
         total += k
-        entry = chroma[i]
-        if entry is None:
-            continue
-        bucket, h, s, v = entry
-        w = s * s * v * k
-        slot = bins[bucket]
-        slot[0] += w
-        slot[1] += w * math.sin(math.tau * h)
-        slot[2] += w * math.cos(math.tau * h)
-        slot[3] += w * s
-        slot[4] += w * v
-    best = max(range(24), key=lambda i: bins[i][0])
-    if not bins[best][0]:
-        light = luminance / total if total else 0.
-        if light < .10:
-            return _DARK_SCENE, prev_valid
-        if prev_valid is not None:
-            return tuple(c * .9 for c in prev_valid), prev_valid
-        return (light, light * 190 / 255, light * 125 / 255), None
-    neighbors = bins[best - 1], bins[best], bins[(best + 1) % 24]
-    weight, sine, cosine, saturation, value = map(sum, zip(*neighbors))
-    hue = math.atan2(sine, cosine) / math.tau % 1
-    sat = min(1., max(.72, saturation / weight * 1.25))
-    color = colorsys.hsv_to_rgb(hue, sat, value / weight)
-    return color, color
+        red += r * k
+        green += g * k
+        blue += b * k
+        if held:
+            more += held * k
+            more_strength += held * held * k
+        if part:
+            painted += part * k
+            strength += part * part * k
+            weight *= k
+            slot = bins[bucket]
+            slot[0] += weight
+            slot[1] += r * weight
+            slot[2] += g * weight
+            slot[3] += b * weight
+    mix = _mix(painted, strength, total)
+    if kept is not None:
+        mix = min(max(kept, mix), _mix(more, more_strength, total))
+    if mix and not painted:  # só a cor do quadro anterior: o tom sai dos pontos da divisa
+        for i in indices:
+            r, g, b, _, bucket, weight, held = cells[i]
+            if held:
+                weight *= 1. if weights is None else weights[i]
+                slot = bins[bucket]
+                slot[0] += weight
+                slot[1] += r * weight
+                slot[2] += g * weight
+                slot[3] += b * weight
+    best = None
+    if mix:
+        # Pesa o grupo com os dois vizinhos: um tom na divisa de dois grupos não se divide. Entre
+        # trios iguais, fica o de centro mais cheio.
+        best = max(range(24), key=lambda i: (bins[i - 1][0] + 1.01 * bins[i][0] + bins[(i + 1) % 24][0])
+                   * (1 + _HOLD * (i == tone)))
+        # Na cor, o vizinho menor pesa bem menos: senão, puxa o tom do maior para o dele.
+        trio = bins[best - 1], bins[best], bins[(best + 1) % 24]
+        top = max(slot[0] for slot in trio)
+        shares = [(slot[0] / top) ** 3 for slot in trio]
+        weight, *sums = (sum(k * v for k, v in zip(shares, column)) for column in zip(*trio))
+        color = tuple(c / weight for c in sums)
+        if mix == 1:
+            return color, (best, mix)
+    mean = [(c / total) ** (1 / _GAMMA) for c in (red, green, blue)]
+    hue, saturation, value = colorsys.rgb_to_hsv(*mean)
+    ratio = colorsys.hsv_to_rgb(hue, min(_TINT_MAX, saturation * _TINT), 1.)
+    value = max(value, KEYS_BLACK / 255)
+    if mix:
+        peak = max(color)
+        ratio = [a + (c / peak - a) * mix for a, c in zip(ratio, color)]
+        value += (peak ** (1 / _GAMMA) - value) * mix
+    scale = value ** _GAMMA / max(ratio)
+    return tuple(c * scale for c in ratio), (best, mix)
 
 
 class AmbilightAnalyzer:
-    """Stateful 32x18 analysis: letterbox crop, anti-HUD weights and 7 linear-light zones."""
+    """32x18 analysis: letterbox crop, anti-HUD weights and 7 linear-light zones."""
 
     def __init__(self):
         self.letterbox = _LetterboxTracker()
         self.hud = _HudMask()
-        self.reset_colors()
-
-    def reset_colors(self):
-        self._prev = [None] * (AMBILIGHT_ZONE_COUNT + 1)
+        # `(tom que venceu, mistura)` de cada zona e do todo no quadro anterior
+        self._tones = [None] * (AMBILIGHT_ZONE_COUNT + 1)
 
     def process(self, bgra_bytes, now=0., zone="full"):
         count = GRID_W * GRID_H
         if len(bgra_bytes) != count * 4:
             raise ValueError("Frame BGRA inválido")
-        luma, chroma = [0.] * count, [None] * count
-        for n in range(count):
-            b, g, r = bgra_bytes[4 * n], bgra_bytes[4 * n + 1], bgra_bytes[4 * n + 2]
-            luma[n] = (.2126 * r + .7152 * g + .0722 * b) / 255
-            peak = max(r, g, b)
-            if peak < .12 * 255 or peak - min(r, g, b) < .25 * peak:
-                continue
-            h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-            chroma[n] = (int(h * 24) % 24, h, s, v)
+        luma, values = _cells(bgra_bytes, count)
         top, bottom, left, right = self.letterbox.update(luma, now)
         self.hud.update(luma, now)
         zx0, zx1 = ambilight_zone_bounds(GRID_W, zone)
@@ -447,18 +573,15 @@ class AmbilightAnalyzer:
         weights = self.hud.weights(indices)
         horizontal = zone == "full"
         colors = []
-        for slot, (low, high) in enumerate(_segments(*((x0, x1) if horizontal else (y0, y1)))):
+        for zone_at, (low, high) in enumerate(_segments(*((x0, x1) if horizontal else (y0, y1)))):
             if horizontal:
                 cells = [y * GRID_W + x for y in range(y0, y1) for x in range(low, high)]
             else:
                 cells = [y * GRID_W + x for y in range(low, high) for x in range(x0, x1)]
-            colors.append(self._zone_color(chroma, luma, cells, weights, slot))
-        solid = self._zone_color(chroma, luma, indices, weights, AMBILIGHT_ZONE_COUNT)
+            color, self._tones[zone_at] = _zone_color(values, cells, weights, self._tones[zone_at])
+            colors.append(color)
+        solid, self._tones[-1] = _zone_color(values, indices, weights, self._tones[-1])
         return AmbilightFrame(tuple(colors), solid)
-
-    def _zone_color(self, chroma, luma, cells, weights, slot):
-        color, self._prev[slot] = _dominant(chroma, luma, cells, weights, self._prev[slot])
-        return tuple(_unit_to_linear(c) for c in color)
 
 
 def compute_ambilight_zones(bgra_bytes, width=GRID_W, height=GRID_H, zone="full", now=0., analyzer=None):
@@ -497,11 +620,18 @@ def interpolate_strip_pixels(zones, led_count, reverse=False, smooth_passes=1):
     return pixels[::-1] if reverse else pixels
 
 
-class _AmbilightSmoother:
-    """Per-LED EMA in linear light (tau 0.28 s); output is sRGB bytes with the ARGB balance."""
-    TAU = .28
+def _tau(smoothness):
+    low, usual, high = _TAUS
+    if smoothness <= 40:
+        return low + (usual - low) * smoothness / 40
+    return usual + (high - usual) * (smoothness - 40) / 60
 
-    def __init__(self):
+
+class _AmbilightSmoother:
+    """Per-LED EMA in linear light; `output` is for the case strip, `keys` for the keys."""
+
+    def __init__(self, look: AmbilightLook = AmbilightLook()):
+        self.look = look
         self.strip = self.solid = None
 
     def step(self, strip, solid, dt):
@@ -510,7 +640,7 @@ class _AmbilightSmoother:
             self.strip = None if strip is None else [list(p) for p in strip]
             self.solid = list(solid)
         else:
-            alpha = 1 - math.exp(-dt / self.TAU)
+            alpha = 1 - math.exp(-dt / _tau(self.look.smoothness))
             for state, target in zip(([] if strip is None else self.strip) + [self.solid],
                                      ([] if strip is None else strip) + [solid]):
                 for i, goal in enumerate(target):
@@ -518,8 +648,14 @@ class _AmbilightSmoother:
         return self.output()
 
     def output(self):
-        strip = None if self.strip is None else tuple(_output_rgb(p) for p in self.strip)
-        return strip, _output_rgb(self.solid)
+        look = self.look
+        strip = None if self.strip is None else tuple(strip_rgb(p, look) for p in self.strip)
+        return strip, strip_rgb(self.solid, look)
+
+    def keys(self):
+        look = self.look
+        strip = None if self.strip is None else tuple(keys_rgb(p, look) for p in self.strip)
+        return strip, keys_rgb(self.solid, look)
 
 
 def _frames_differ(a, b, threshold=2):
@@ -681,6 +817,7 @@ class _Provider:
 
 class _ScreenBackend(_Provider):
     clock = staticmethod(time.monotonic)
+    screen = None  # o `screens.Screen` a copiar, posto antes de abrir; None: o principal
 
     def __init__(self):
         self.zone = "full"
@@ -692,9 +829,7 @@ class _ScreenBackend(_Provider):
         self.__init__()
 
     def set_zone(self, zone):
-        if zone != self.zone:
-            self.zone = zone
-            self.analyzer.reset_colors()
+        self.zone = zone
 
     def _color(self, pixels):
         # Both top-down BI_RGB and DXGI B8G8R8A8 use the same byte order.
@@ -726,9 +861,14 @@ class _Gdi(_ScreenBackend):
             if not old:
                 raise OSError("SelectObject")
             stack.callback(select, mem, old)
+            # O modo padrão do Windows combina os pontos descartados e inventa cor.
+            if not bind(gdi.SetStretchBltMode, I, P, I)(mem, 3):  # COLORONCOLOR
+                raise OSError("SetStretchBltMode")
             stretch = bind(gdi.StretchBlt, I, P, I, I, I, I, P, I, I, I, I, U)
-            if not stretch(mem, 0, 0, 32, 18, dc, 0, 0, metric(0), metric(1), 0xCC0020):
-                raise OSError("StretchBlt")
+            with screens.physical_points():
+                area = self.screen.rect if self.screen else (0, 0, metric(0), metric(1))
+                if not stretch(mem, 0, 0, 32, 18, dc, *area, 0xCC0020):
+                    raise OSError("StretchBlt")
             bind(gdi.GdiFlush, I)()
             return self._color(ct.string_at(bits, 32 * 18 * 4))
 
@@ -737,27 +877,70 @@ class _Mapped(ct.Structure):
     _fields_ = [("data", P), ("pitch", U), ("depth", U)]
 
 
+class _OutputDesc(ct.Structure):  # DXGI_OUTPUT_DESC
+    _fields_ = [("name", ct.c_wchar * 32), ("rect", I * 4), ("attached", I), ("rotation", U), ("monitor", P)]
+
+
+def _children(stack, parent, slot):
+    """As placas de vídeo da fábrica (slot 12) ou as saídas de uma placa (slot 7)."""
+    index = 0
+    while True:
+        child = _output(stack)
+        try:
+            _call(parent, slot, (U, P), index, ref(child))
+        except OSError as error:
+            if error.errno == 0x887A0002:  # DXGI_ERROR_NOT_FOUND: acabou a lista
+                return
+            raise
+        yield child
+        index += 1
+
+
+def _find_output(stack, factory, screen):
+    """A placa, a saída e o giro do monitor pedido, em qualquer placa; sem pedido, a primeira."""
+    for adapter in _children(stack, factory, 12):
+        for output in _children(stack, adapter, 7):
+            desc = _OutputDesc()
+            _call(output, 7, (P,), ref(desc))
+            if screen is None or desc.name == screen.device:
+                return adapter, output, desc.rotation
+    raise OSError("Monitor fora da captura rápida")
+
+
+def _surface_point(rotation, a, b):
+    """Do ponto visto na tela (frações em 64 e 36 avos) para o ponto na imagem da placa,
+    que num monitor girado vem deitada. Devolve `(x, y)` como `(parte, total)`."""
+    if rotation == 2:  # 90 graus
+        return (b, 36), (64 - a, 64)
+    if rotation == 3:  # 180 graus
+        return (64 - a, 64), (36 - b, 36)
+    if rotation == 4:  # 270 graus
+        return (36 - b, 36), (a, 64)
+    return (a, 64), (b, 36)
+
+
 class _Dxgi(_ScreenBackend):
     def open(self):
         super().open()
         stack = self.resources
         dxgi = _dll("dxgi.dll")
-        factory, adapter, output, output1, device, context, dup = [_output(stack) for _ in range(7)]
+        factory, output1, device, context, dup = [_output(stack) for _ in range(5)]
         create_factory = bind(dxgi.CreateDXGIFactory1, I, P, P)
         _check(create_factory(ref(_guid("770aae78-f26f-4dba-a829-253c83d1b387")), ref(factory)))
-        _call(factory, 12, (U, P), 0, ref(adapter))
-        _call(adapter, 7, (U, P), 0, ref(output))
+        adapter, output, self.rotation = _find_output(stack, factory, self.screen)
         _call(output, 0, (P, P), ref(_guid("00cddea8-939b-4b83-a340-a685226666cc")), ref(output1))
         create = bind(_dll("d3d11.dll").D3D11CreateDevice, I, P, U, P, U, P, U, U, P, P, P)
         _check(create(adapter, 0, None, 0, None, 0, 7, ref(device), None, ref(context)))
         _call(output1, 22, (P, P), device, ref(dup))
         self.device, self.context, self.dup = device, context, dup
         self.staging = None
+        self.has_image = False
 
     def read(self):
         resource = P()
+        info = (ct.c_uint64 * 6)()  # DXGI_OUTDUPL_FRAME_INFO; o primeiro é o LastPresentTime
         try:
-            _call(self.dup, 8, (U, P, P), 4, (ct.c_uint64 * 6)(), ref(resource))
+            _call(self.dup, 8, (U, P, P), 4, info, ref(resource))
         except OSError as error:
             if error.errno == 0x887A0027:  # DXGI_ERROR_WAIT_TIMEOUT
                 return None
@@ -765,6 +948,10 @@ class _Dxgi(_ScreenBackend):
         with ExitStack() as frame:
             frame.callback(_call, self.dup, 14)
             frame.callback(_release, resource)
+            # Antes da primeira imagem, o quadro da duplicação nova vem preto.
+            self.has_image = self.has_image or bool(info[0])
+            if not self.has_image:
+                return None
             texture = _output(frame)
             iid = _guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c")
             _call(resource, 0, (P, P), ref(iid), ref(texture))
@@ -782,26 +969,44 @@ class _Dxgi(_ScreenBackend):
             frame.callback(_method(ctx, 15, None, P, U), ctx, self.staging, 0)
             pixels = (U * (32 * 18))()
             for y in range(18):
-                offset = (2 * y + 1) * self.height // 36 * mapped.pitch
-                row = ct.cast(mapped.data + offset, ct.POINTER(U))
                 for x in range(32):
-                    pixels[y * 32 + x] = row[(2 * x + 1) * self.width // 64]
+                    (px, wide), (py, high) = _surface_point(self.rotation, 2 * x + 1, 2 * y + 1)
+                    row = ct.cast(mapped.data + py * self.height // high * mapped.pitch, ct.POINTER(U))
+                    pixels[y * 32 + x] = row[px * self.width // wide]
             return self._color(bytes(pixels))
 
 
 class ScreenCaptureProvider(_Provider):
+    monitor = ""  # o código estável do monitor escolhido; vazio: o principal
+
     def open(self):
         super().open()
         self.zone = "full"
         self._zone_changed = False
         self._retry_at = None  # na captura reserva: quando tentar a rápida de novo
         self._worked = self._lost = False  # já leu a tela alguma vez; perdeu as duas capturas
+        self._choose(screens.screens())
         self.backend = _Dxgi()
+        self.backend.screen = self._screen
         self.resources.callback(self.backend.close)
         try:
             self.backend.open()
         except (OSError, AttributeError):
             self._fallback()
+
+    def _choose(self, found):
+        self._asked = self.monitor
+        self._screen = screens.pick(self.monitor, found)
+        self._check_at = time.monotonic() + SCREEN_CHECK_S
+
+    def _moved(self):
+        """A escolha mudou, ou o escolhido ligou, desligou ou trocou de lugar?"""
+        now = time.monotonic()
+        if self.monitor == self._asked and now < self._check_at:
+            return False
+        self._asked, self._check_at = self.monitor, now + SCREEN_CHECK_S
+        found = screens.screens()  # vazio: o Windows recusou agora, e a captura atual segue
+        return bool(found) and screens.pick(self.monitor, found) != self._screen
 
     def set_zone(self, zone):
         if self.zone != zone:
@@ -812,6 +1017,7 @@ class ScreenCaptureProvider(_Provider):
     def _fallback(self):
         self.resources.close()
         self.backend = _Gdi()
+        self.backend.screen = self._screen
         self.backend.open()
         self.backend.set_zone(self.zone)
         self.resources.callback(self.backend.close)
@@ -820,7 +1026,9 @@ class ScreenCaptureProvider(_Provider):
     def _recover(self):
         """Bloqueio, pedido de administrador e troca de resolução derrubam a captura rápida."""
         self.resources.close()
+        self._choose(screens.screens())
         self.backend = _Dxgi()
+        self.backend.screen = self._screen
         self.resources.callback(self.backend.close)
         try:
             self.backend.open()
@@ -850,7 +1058,7 @@ class ScreenCaptureProvider(_Provider):
         self._retry_at = time.monotonic() + SCREEN_RETRY_S
 
     def read(self):
-        if self._retry_at is not None and time.monotonic() >= self._retry_at:
+        if (self._retry_at is not None and time.monotonic() >= self._retry_at) or self._moved():
             return self._recover()
         if self._lost:
             return None
@@ -1162,6 +1370,7 @@ class RgbLiveEngine:
         self.telemetry_factory = telemetry_factory or (
             lambda config: UdpTelemetryProvider(port=config.telemetry_port))
         self._zone = None
+        self._look = None
         self.controller = controller
         self.config_store = config_store or RgbConfigStore()
         self.factories = dict(ambilight=screen_factory, music=music_factory,
@@ -1212,6 +1421,13 @@ class RgbLiveEngine:
         with self._lock:
             self._zone = _validate_zone(zone)
 
+    def set_ambilight_look(self, look: AmbilightLook) -> None:
+        """Vale no quadro seguinte, sem reiniciar o modo nem a captura."""
+        if not isinstance(look, AmbilightLook):
+            raise ValueError("Ajuste do Ambilight inválido")
+        with self._lock:
+            self._look = look
+
     def resend(self):
         """Repete o quadro ao teclado mesmo com a tela parada: só o brilho dele mudou."""
         with self._lock:
@@ -1231,6 +1447,8 @@ class RgbLiveEngine:
                 stack.callback(provider.close)
                 if isinstance(provider, WasapiLoopbackProvider):
                     provider.source = config.music_source
+                if isinstance(provider, ScreenCaptureProvider):
+                    provider.monitor = config.ambilight_monitor
                 provider.open()
                 extra = self.extra_factory(config)
                 if extra is not None:
@@ -1255,7 +1473,10 @@ class RgbLiveEngine:
                 cleanup.callback(timer.release)
 
             acquire()
-            self._frames(mode, provider, usb, channels, config, acquire, cleanup.close, extra)
+            try:
+                self._frames(mode, provider, usb, channels, config, acquire, cleanup.close, extra)
+            finally:
+                ajazz_wireless.set_dimming(1.)
 
     def _frames(self, mode, provider, usb, channels, config, acquire, release, extra=None):
         led_counts = config.channel_led_counts
@@ -1272,7 +1493,8 @@ class RgbLiveEngine:
         flipped = config.ambilight_reverse if mode == "ambilight" else config.telemetry_reverse
         extra_sent, extra_at = None, float("-inf")
         last = target = anchor = applied = None
-        smoother = _AmbilightSmoother()
+        look = config.look
+        smoother = _AmbilightSmoother(look)
         sample = sample_at = inactive_since = None
         idle = False
         timer_held = True
@@ -1308,11 +1530,16 @@ class RgbLiveEngine:
             if mode == "ambilight":
                 with self._lock:
                     requested = self._zone or config.ambilight_zone
+                    wanted_look = self._look or config.look
+                if wanted_look != look:
+                    look = smoother.look = wanted_look
+                    last = extra_sent = None  # manda já, mesmo que a diferença seja pequena
                 if zone != requested:
                     zone = requested
                     provider.set_zone(zone)
                     target = anchor = None
-                    smoother = _AmbilightSmoother()
+                    smoother = _AmbilightSmoother(look)
+                ajazz_wireless.set_dimming(_dimming(look))
             if mode == "telemetry":
                 value = provider.read(timeout_s=.05 if idle else 0.)
             elif isinstance(provider, WasapiLoopbackProvider):
@@ -1335,7 +1562,7 @@ class RgbLiveEngine:
                              if strip_leds else None)
                     target = strip, value.solid
                     flat = [c for p in ([] if strip is None else strip) + [value.solid]
-                            for c in _output_rgb(p)]
+                            for c in strip_rgb(p)]
                     if anchor is None or max(abs(a - b) for a, b in zip(flat, anchor)) >= 4:
                         anchor, changed = flat, now
                     elif now - changed >= 3:
@@ -1397,17 +1624,24 @@ class RgbLiveEngine:
                 failures += 1
                 if failures >= 3:
                     raise
-            if (extra is not None and current is not None and extra_sent != (current, level, bars)
-                    and now - extra_at >= EXTRA_PERIOD_S * .9):
-                strip, solid = current if layered else (None, color)
+            shown = None
+            if extra is not None and current is not None:
                 if mode == "ambilight":
-                    strip, solid = strip and [lift_dark(c) for c in strip], lift_dark(solid)
+                    # Teclas e OpenRGB saem da mesma luz suavizada, sem os ganhos da fita.
+                    shown = smoother.keys()
+                    if extra_sent is not None and not _frames_differ(extra_sent[0], shown):
+                        shown = extra_sent[0]
+                else:
+                    shown = current if layered else (None, color)
+            if (shown is not None and extra_sent != (shown, level, bars)
+                    and now - extra_at >= EXTRA_PERIOD_S * .9):
+                strip, solid = shown
                 try:
                     if bars is not None:
                         extra.show_bars(bars, solid, level)
                     else:
                         extra.show(strip[::-1] if strip and flipped else strip, solid, level)
-                    extra_sent, extra_at = (current, level, bars), now
+                    extra_sent, extra_at = (shown, level, bars), now
                 except OSError as error:
                     if usb is None:
                         raise

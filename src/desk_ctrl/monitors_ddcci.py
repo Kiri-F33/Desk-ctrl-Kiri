@@ -86,6 +86,7 @@ class MonitorInfo:
     monitor_id: str = field(default="", compare=False)  # estável entre reinícios
     sdr: int | None = None  # brilho SDR, quando o HDR do Windows está ligado
     kind: str = "ddc"  # quem muda o brilho: "ddc", "wmi" (notebook), "studio" (Apple), "sdr" ou "soft"
+    hdr: bool | None = None  # HDR ligado ou não; None: o monitor não aceita
 
 
 def clamp_brightness(value: int) -> int:

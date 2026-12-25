@@ -28,6 +28,7 @@ Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, *
 
 **Monitores**
 - Brilho de cada um ou de todos juntos, e o brilho SDR quando o HDR do Windows está ligado.
+- Ligar e desligar o HDR do Windows no próprio painel, em cada monitor que aceita.
 - Contraste, volume e entrada de vídeo, nos monitores que aceitam.
 - Brilho automático por horário, pelo sol ou com o PC parado. Nada muda sozinho até você configurar.
 - Atalhos de teclado que funcionam em qualquer programa.
@@ -40,7 +41,7 @@ Para remover, há três caminhos: **Desinstalar o Desk-ctrl** no menu Iniciar, *
 **Luzes**
 - Gabinete: cor, efeito e brilho.
 - Teclado Ajazz AK820 Max (em teste): os 19 efeitos que ele já traz, com cor, arco-íris, brilho, velocidade e direção, pelo cabo ou sem fio, e um desenho do teclado aceso no painel. Ele pode acompanhar os modos vivos do gabinete ou ter um modo só dele.
-- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max (pelo cabo ou sem fio) e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (segue o som do PC ou o aparelho que você escolher), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. O modo em uso volta sozinho quando o app abre. Com o modo desligado, nada fica rodando.
+- Modos vivos (em teste), no gabinete (Maxsun MS-ARGB ou ASUS AURA), no teclado Ajazz AK820 Max (pelo cabo ou sem fio) e em teclados, mouses, fitas e outros aparelhos que o [OpenRGB](https://openrgb.org) controla: **Ambilight** (as luzes seguem a cor da tela), **Música** (segue o som do PC ou o aparelho que você escolher), **Temperatura** da placa de vídeo ou do processador e **Corrida** (rotação e freio do Forza Horizon). Escolha no botão de modo do painel; os ajustes ficam em **Configurações → Luzes**. No Ambilight, você escolhe ali o monitor, com prévia da tela, e regula intensidade, saturação e suavidade. O modo em uso volta sozinho quando o app abre. Com o modo desligado, nada fica rodando.
 
 **Aparência**
 - Tema claro, escuro ou igual ao do Windows. A janela de Configurações é sempre escura.
