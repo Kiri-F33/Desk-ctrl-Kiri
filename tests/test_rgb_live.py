@@ -35,7 +35,8 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {
                 "version": 1, "active_channels": [1, 4], "channel_led_counts": {}, "ambilight_zone": "full",
                 "channel_physical_leds": {}, "ambilight_reverse": False,
-                "telemetry_reverse": False, "telemetry_port": 5300, "use_openrgb": True, "use_ajazz": True, "music_source": ""})
+                "telemetry_reverse": False, "telemetry_port": 5300, "use_openrgb": True, "use_ajazz": True, "music_source": "",
+                "ambilight_monitor": ""})
             old = {"version": 1, "active_channels": [1, 4]}
             path.write_text(json.dumps(old))
             self.assertEqual(store.load(), live.RgbLiveConfig([1, 4]))
@@ -61,7 +62,7 @@ class LiveTests(unittest.TestCase):
                             (70, (255, 140, 0)), (75, (255, 80, 10)), (80, (255, 20, 20)),
                             (100, (255, 20, 20))):
             self.assertEqual(live.thermal_color(t), expected)
-        self.assertEqual(live.compute_ambilight_color(bytes(4), 1, 1), (16, 11, 6))
+        self.assertEqual(live.compute_ambilight_color(bytes(4), 1, 1), (12, 11, 9))
         self.assertEqual(live.compute_ambilight_color(bytes([0, 0, 255, 0]) * 2, 2, 1), (255, 0, 0))
 
     def test_bgra_dominance(self):
@@ -75,16 +76,15 @@ class LiveTests(unittest.TestCase):
                 self.assertEqual(live.compute_ambilight_color(frame, 10, 10), expected)
         r, g, b = live.compute_ambilight_color(white, 1, 1)
         self.assertTrue(r > g > b)
-        self.assertEqual(live.compute_ambilight_color(white, 1, 1, (0, 0, 190)), (0, 0, 171))
         seam = bytes([10, 0, 255, 255, 0, 10, 255, 255])
-        self.assertEqual(live.compute_ambilight_color(seam, 2, 1), (255, 0, 0))
+        self.assertEqual(live.compute_ambilight_color(seam, 2, 1), (255, 6, 5))
         screen = live._Gdi()
         screen.open()
         try:
             screen._color(pixel * 576)
             for _ in range(5):
-                # Achromatic frames attenuate the last chromatic color once, never cumulatively.
-                self.assertEqual(live._output_rgb(screen._color(white * 576).solid), (0, 0, 179))
+                # An achromatic frame keeps nothing of the last chromatic color.
+                self.assertEqual(live.strip_rgb(screen._color(white * 576).solid), (255, 224, 199))
         finally:
             screen.close()
 
@@ -332,7 +332,7 @@ class LiveTests(unittest.TestCase):
         engine._run("ambilight", errors.append)
         self.assertEqual(errors, [])
         self.assertGreater(now[0], 120)
-        self.assertEqual({solid for _, solid in shown}, {live.lift_dark((255, 0, 0))})
+        self.assertEqual({solid for _, solid in shown}, {(255, 0, 0)})
         self.assertIsNone(screen._retry_at)  # terminou na captura rápida
 
     def temperatures(self, values):
@@ -439,7 +439,7 @@ class LiveTests(unittest.TestCase):
         previous = sent[0]
         for i in range(1, 70):  # before the idle phase stretches the frame interval
             ratio = math.exp(-i * .04 / .28)
-            expected = (live._output_rgb((ratio, 0, 1 - ratio)))
+            expected = (live.strip_rgb((ratio, 0, 1 - ratio)))
             if i in sent:
                 self.assertEqual(sent[i], expected)
                 self.assertTrue(max(abs(a - b) for a, b in zip(sent[i], previous)) >= 2)
@@ -621,7 +621,7 @@ class LiveTests(unittest.TestCase):
                           live._linear_to_srgb_byte(float("nan"))), (0, 255, 0))
         # Averaging black and white in linear light is brighter than the sRGB midpoint.
         self.assertTrue(180 <= live._linear_to_srgb_byte(.5) <= 190)
-        self.assertEqual(live._output_rgb((1., 1., 1.)), (255, 224, 199))
+        self.assertEqual(live.strip_rgb((1., 1., 1.)), (255, 224, 199))
 
     def test_multizone_gradient_full_and_vertical(self):
         red, blue = bytes([0, 0, 255, 255]), bytes([255, 0, 0, 255])
@@ -713,7 +713,7 @@ class LiveTests(unittest.TestCase):
         for t in range(0, 6):
             frame = analyzer.process(bars, t * .5)
         self.assertEqual(analyzer.letterbox.active, (4, 4, 0, 0))
-        self.assertAlmostEqual(live._output_rgb(frame.solid)[0], 255, delta=2)
+        self.assertAlmostEqual(live.strip_rgb(frame.solid)[0], 255, delta=2)
 
     def test_hud_mask_static_screen_keeps_every_weight(self):
         desktop = (bgra((255, 120, 0)) * 20 + bgra((20, 30, 90)) * 12) * 18

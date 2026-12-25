@@ -78,6 +78,9 @@ class DeskCtrlService:
                                keyboard=self._kb_store.load())
         config = self.rgb_live.config_store.load()
         self._live_devices = config.use_openrgb, config.use_ajazz
+        # O que os motores estão seguindo. O arquivo não serve para comparar: a janela grava nele
+        # antes de pedir. None: a última aplicação falhou no meio.
+        self._lights = config
         # O modo vivo da última vez volta uma vez só, assim que este PC puder oferecê-lo.
         self._live_choice = LiveChoiceStore(
             self.rgb_live.config_store.path.with_name("rgb_vivo.json"))
@@ -596,12 +599,25 @@ class DeskCtrlService:
             store.save(replace(store.load(), ambilight_zone=zone))
             for engine in (self.rgb_live, self.kb_live):
                 engine.set_ambilight_zone(zone)
+            if self._lights is not None:
+                self._lights = replace(self._lights, ambilight_zone=zone)
             self._update(ambilight_zone=zone)
         elif kind == "rgb_apply_config":
             config = action.value
             if not isinstance(config, RgbLiveConfig):
                 raise ValueError("Configuração RGB inválida")
+            previous, self._lights = self._lights, None  # volta só quando tudo der certo
             self.rgb_live.config_store.save(config)
+            if previous is None or config.look != previous.look:
+                for engine in (self.rgb_live, self.kb_live):
+                    engine.set_ambilight_look(config.look)
+                # Só a aparência mudou: o motor a lê no quadro seguinte, sem reiniciar o modo.
+                if previous is not None and config == replace(
+                        previous, ambilight_intensity=config.ambilight_intensity,
+                        ambilight_saturation=config.ambilight_saturation,
+                        ambilight_smoothness=config.ambilight_smoothness):
+                    self._lights = config
+                    return
             # A zona escolhida antes no painel fica na memória do motor e venceria a gravada.
             for engine in (self.rgb_live, self.kb_live):
                 engine.set_ambilight_zone(config.ambilight_zone)
@@ -621,6 +637,7 @@ class DeskCtrlService:
                         self._update(rgb_off=True, last_rgb_label="Parado")
             if running:
                 self._set_rgb_mode(state.rgb_mode, state.rgb_color, state.rgb_brightness)
+            self._lights = config
         elif kind == "rgb_off":
             self._stop_live()
             self.rgb.turn_off()

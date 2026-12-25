@@ -2,17 +2,51 @@
 
 from __future__ import annotations
 
+import math
+import time
 from collections.abc import Callable
 from dataclasses import replace
 
-from PySide6.QtCore import QSignalBlocker, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QWidget
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPushButton, QSlider, QWidget
 
-from desk_ctrl.rgb_live import AMBILIGHT_ZONES, RgbLiveConfig, sound_sources
+from desk_ctrl import monitor_preview, screens
+from desk_ctrl.monitor_preview import MonitorPicker
+from desk_ctrl.rgb_live import AMBILIGHT_ZONES, AmbilightLook, RgbLiveConfig, sound_sources
 from desk_ctrl.rgb_ms_argb import DEFAULT_CHANNELS
-from desk_ctrl.settings_rows import LIVE, Page, Switch, Tabs, combo, note, spin
+from desk_ctrl.screens import Screen
+from desk_ctrl.settings_rows import (
+    CONTROL_HEIGHT,
+    LIVE,
+    Card,
+    LiveSlider,
+    Page,
+    Switch,
+    Tabs,
+    WheelGuard,
+    combo,
+    note,
+    spin,
+)
 
 APPLY_DELAY_MS = 350  # junta as mudanças: girar um número não regrava a cada passo
+VALUE_WIDTH = 36  # o número ao lado da faixa: do 0 ao 100, sempre no mesmo espaço
+LOOK_CARDS = (  # campo de `AmbilightLook`, nome e o que ele muda na luz
+    (
+        "intensity", "Intensidade",
+        "A força da luz. Não vale no teclado sem fio, que só tem cores prontas.",
+    ),
+    (
+        "saturation", "Saturação",
+        "O quanto a cor fica viva. No 0, a luz mostra a cor como está na tela.",
+    ),
+    (
+        "smoothness", "Suavidade",
+        "O tempo que a luz leva para seguir a tela. No 0, ela muda na hora.",
+    ),
+)  # fmt: skip
+RESET_LOOK = "Voltar ao padrão"
 PORT_MIN, PORT_MAX = 1024, 65535
 CHANNELS = tuple(range(1, len(DEFAULT_CHANNELS) + 1))
 FOLLOW_WINDOWS = "Seguir a saída do Windows (padrão)"
@@ -27,6 +61,8 @@ class LightsPage(Tabs):
         apply: Callable[[RgbLiveConfig], None],
         show_error: Callable[[str], None] = lambda text: None,
         sources: Callable[[], tuple[tuple[str, str], ...]] = lambda: sound_sources(),
+        monitors: Callable[[], tuple[Screen, ...]] = lambda: screens.screens(),
+        grab: Callable[[Screen], QImage | None] = lambda s: monitor_preview.grab_screen(s),
     ) -> None:
         live = Page(
             "",
@@ -46,11 +82,39 @@ class LightsPage(Tabs):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(APPLY_DELAY_MS)
-        self._timer.timeout.connect(self.flush)
+        self._guard = WheelGuard(self)
+        self._clock = time.perf_counter
+        self._due = 0.0  # antes desta hora de `_clock`, o prazo não grava
+        self._timer.timeout.connect(self._expired)
 
         live.section("Ambilight")
+        self.monitor = MonitorPicker(
+            config.ambilight_monitor, config.ambilight_zone, monitors, grab
+        )
+        live.body.addWidget(Card(
+            "Monitor do Ambilight",
+            "As luzes acompanham este monitor. A prévia fica só na memória: não é gravada nem "
+            "enviada.",
+            self.monitor, below=True,
+        ))  # fmt: skip
         self.zone = combo(AMBILIGHT_ZONES, config.ambilight_zone)
         live.card("Parte da tela", "As luzes acompanham a cor desta parte.", self.zone)
+        self.intensity, self.saturation, self.smoothness = (
+            self._level(live, title, hint, getattr(config.look, field))
+            for field, title, hint in LOOK_CARDS
+        )
+        usual = AmbilightLook()
+        self.reset_look = QPushButton(RESET_LOOK)
+        self.reset_look.setMinimumSize(110, CONTROL_HEIGHT)
+        self.reset_look.setAccessibleName(f"{RESET_LOOK} os ajustes do Ambilight")
+        self.reset_look.setEnabled(config.look != usual)  # no padrão, nada a desfazer
+        live.card(
+            "Ajustes de fábrica",
+            f"Intensidade {usual.intensity}, Saturação {usual.saturation} e Suavidade "
+            f"{usual.smoothness}.",
+            self.reset_look,
+        )
+        self.monitor.set_look(config.look)
 
         live.section("Música")
         self.source = combo((("", FOLLOW_WINDOWS),), "")
@@ -149,6 +213,26 @@ class LightsPage(Tabs):
             box.valueChanged.connect(self._touch)
         for box in (self.zone, self.source):
             box.currentIndexChanged.connect(self._touch)
+        for slider in (self.intensity, self.saturation, self.smoothness):
+            slider.valueChanged.connect(self._look_moved)
+        self.reset_look.clicked.connect(self._reset_look)
+        self.monitor.changed.connect(self._touch)
+        self.zone.currentIndexChanged.connect(  # a prévia marca a parte na hora
+            lambda: self.monitor.set_zone(self.zone.currentData())
+        )
+
+    def _level(self, page: Page, title: str, hint: str, value: int) -> QSlider:
+        """Um ajuste de 0 a 100, igual aos recursos do monitor; devolve a faixa, que tem o foco."""
+        row = LiveSlider(100)
+        row.label.setFixedWidth(VALUE_WIDTH)  # o cartão não mexe quando o número ganha um dígito
+        row.set_value(value)
+        slider = row.slider
+        slider.setAccessibleName(title)  # quem lê a tela ouve o nome na faixa, não na moldura
+        slider.setAccessibleDescription(hint)
+        slider.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # a roda não dá o foco
+        slider.installEventFilter(self._guard)
+        page.card(title, hint, row)
+        return slider
 
     def _fill_sources(self, chosen: str, found: tuple[tuple[str, str], ...]) -> None:
         """Troca a lista sem mudar a escolha, mesmo que o aparelho não esteja ligado agora."""
@@ -167,13 +251,46 @@ class LightsPage(Tabs):
 
     def _controls(self) -> tuple[QWidget, ...]:
         return (
-            self.openrgb, self.ajazz, self.zone, self.source, self.ambilight_reverse, self.port,
-            self.telemetry_reverse, self.strip,
+            self.openrgb, self.ajazz, self.monitor, self.zone, self.source,
+            self.intensity, self.saturation, self.smoothness,
+            self.ambilight_reverse, self.port, self.telemetry_reverse, self.strip,
             *self.channels.values(), *self.leds.values(),
         )  # fmt: skip
 
     def _touch(self, *_args) -> None:
-        self._timer.start()
+        self._arm()
+
+    def _arm(self) -> None:
+        self._due = self._clock() + APPLY_DELAY_MS / 1000
+        self._timer.start(APPLY_DELAY_MS)
+
+    def _expired(self) -> None:
+        """O prazo venceu. O relógio do Qt adianta alguns milissegundos: sem conferir a hora,
+        duas gravações de um mesmo arrasto sairiam a menos de `APPLY_DELAY_MS` uma da outra."""
+        left = self._due - self._clock()
+        if left > 0:
+            self._timer.start(math.ceil(round(left * 1000, 3)))  # só o que falta
+            return
+        self.flush()
+
+    def _look(self) -> AmbilightLook:
+        return AmbilightLook(
+            self.intensity.value(), self.saturation.value(), self.smoothness.value()
+        )
+
+    def _look_moved(self, *_args) -> None:
+        look = self._look()
+        self.monitor.set_look(look)  # a prévia muda na hora, antes de gravar
+        self.reset_look.setEnabled(look != AmbilightLook())
+        if not self._timer.isActive():  # num arrasto longo, grava a cada prazo: as luzes acompanham
+            self._arm()
+
+    def _reset_look(self) -> None:
+        focused, usual = self.reset_look.hasFocus(), AmbilightLook()
+        for field, _title, _hint in LOOK_CARDS:
+            getattr(self, field).setValue(getattr(usual, field))
+        if focused:  # o botão apagou: o foco fica nos ajustes, e não na seção de baixo
+            self.intensity.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def set_zone(self, zone: str) -> None:
         """A zona também muda pelo painel: a página acompanha sem regravar."""
@@ -184,6 +301,7 @@ class LightsPage(Tabs):
             return
         with QSignalBlocker(self.zone):
             self.zone.setCurrentIndex(max(0, self.zone.findData(zone)))
+        self.monitor.set_zone(self.zone.currentData())
         self._applied = replace(self._applied, ambilight_zone=zone)
 
     def current(self) -> RgbLiveConfig:
@@ -204,7 +322,8 @@ class LightsPage(Tabs):
             active, counts, self.zone.currentData(), physical,
             self.ambilight_reverse.isChecked(), self.telemetry_reverse.isChecked(),
             self.port.value(), self.openrgb.isChecked(), self.ajazz.isChecked(),
-            self.source.currentData(),
+            self.source.currentData(), self.monitor.chosen,
+            self.intensity.value(), self.saturation.value(), self.smoothness.value(),
         )  # fmt: skip
 
     def flush(self) -> None:
