@@ -32,7 +32,7 @@ WATCH_TICK_MS = 1_000
 SAVE_KNOWN_MS = 3_000
 # Um monitor pode levar dezenas de segundos para responder depois de acordar.
 RESTORE_MS = (2_000, 3_000, 5_000, 8_000, 12_000, 15_000)
-SOFT = "soft:"  # ver `known_key`
+SOFT, SDR = "soft:", "sdr:"  # ver `known_key`
 
 
 def sun_times(day: datetime, latitude: float, longitude: float) -> dict[str, datetime]:
@@ -262,6 +262,7 @@ class Automation(QObject):
         if not state.applying_brightness and not self._pending:
             self._recent.clear()
         current = {known_key(m): m.brightness for m in state.monitors}
+        self._forget_sdr({SDR + key for key in current})
         if state.restored[0] != self._restore_count:
             self._after_restore(state.restored, current)
         if not current:
@@ -281,6 +282,14 @@ class Automation(QObject):
             if levels != self.known:
                 self.known = levels
                 self._known_timer.start()
+
+    def _forget_sdr(self, answered: set[str]) -> None:
+        """O monitor respondeu: o SDR guardado enquanto ele estava mudo não vale mais."""
+        self._seen -= answered
+        self._restoring = {k: v for k, v in self._restoring.items() if k not in answered}
+        if answered & self.known.keys():
+            self.known = {k: v for k, v in self.known.items() if k not in answered}
+            self._known_timer.start()
 
     # -- devolver o brilho de antes --
 
@@ -397,7 +406,8 @@ class Automation(QObject):
     def _levels_of(self, item, individual: bool) -> dict[str, int]:
         """O brilho de cada monitor no horário, também dos que sumiram da lista (dormindo)."""
         ids = [m.monitor_id for m in self._monitors()]
-        ids += sorted(key for key in self._seen if not key.startswith(SOFT) and key not in ids)
+        seen = {key.removeprefix(SDR) for key in self._seen if not key.startswith(SOFT)}
+        ids += sorted(seen - set(ids))
         return {
             i: item.levels.get(i, item.brightness) if individual else item.brightness for i in ids
         }
@@ -443,13 +453,21 @@ class Automation(QObject):
         asleep = mute | (levels.keys() - {m.monitor_id for m in monitors})
         soft = {m.monitor_id for m in monitors if m.kind == "soft"} - mute  # sem DDC/CI mesmo
         self.apply_ids({i: level for i, level in levels.items() if i not in mute}, speed)
+        # Sem DDC/CI e com o HDR ligado, o brilho é o SDR: ele é que confirma, e não o monitor.
+        gone = {SDR + i for i in asleep - mute} & answers
+        sdr = {m.monitor_id for m in monitors if m.kind == "sdr"}
+        sdr |= {key.removeprefix(SDR) for key in gone}
+        soft |= sdr - answers
         settings = self._settings()
         wanted = {
             i: level for i, level in levels.items()
-            if (insist or i in asleep) and i not in soft and not settings.prefs(i).skip_reapply
+            if (insist or i in asleep) and not settings.prefs(i).skip_reapply
         }  # fmt: skip
-        if wanted:
-            self._restore({**wanted, **{SOFT + i: wanted[i] for i in mute & wanted.keys()}})
+        by_sdr = {SDR + i: wanted[i] for i in sdr & wanted.keys()}
+        wanted = {i: level for i, level in wanted.items() if i not in soft}
+        if wanted or by_sdr:
+            by_soft = {SOFT + i: wanted[i] for i in mute & wanted.keys()}
+            self._restore({**wanted, **by_soft, **by_sdr})
 
     # -- inatividade --
 

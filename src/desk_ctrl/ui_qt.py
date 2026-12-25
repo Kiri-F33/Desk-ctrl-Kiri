@@ -5,7 +5,8 @@ from time import monotonic, sleep
 import winreg
 
 from PySide6.QtCore import (
-    QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer, Signal,
+    QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSignalBlocker, QSize, Qt, QTimer,
+    Signal,
 )
 from PySide6.QtGui import (
     QActionGroup, QColor, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen,
@@ -79,6 +80,33 @@ ICON_REFRESH, ICON_BUSY, ICON_SETTINGS, ICON_LINK = "\ue72c", "\ue712", "\ue713"
 ICON_SUN, ICON_MOON = "\ue706", "\ue708"
 
 
+HDR_HIT = 24  # altura de clique do botão "HDR"; o desenho dele é mais baixo, do tamanho do nome
+HDR_GAP = 6  # entre o nome do monitor e o botão
+HDR_WAIT_MS = 5000  # por monitor: o serviço espera o Windows até 3 s e pode nem responder
+
+
+def title_chip_style(text, busy, accent, radius) -> str:
+    """O botão ao lado do nome do monitor, nos dois painéis; vem depois das outras regras.
+
+    A margem fica dentro do botão: o desenho tem 18 px e o clique vale nos 24 px.
+    """
+    return f"""
+        QPushButton#chipBtn[titleChip="true"] {{
+            margin: 1px 0 5px 0; padding: 0 7px; min-height: 0; border-radius: {radius}px;
+        }}
+        QPushButton#chipBtn[titleChip="true"][busy="true"] {{
+            background-color: {busy}; color: {text}; border: 1px dashed {text};
+        }}
+        QPushButton#chipBtn[titleChip="true"]:focus {{
+            border: 2px solid {text}; padding: 0 6px;
+        }}
+        QPushButton#chipBtn[titleChip="true"][active="true"]:focus {{
+            border: 3px double {accent}; padding: 0 5px; background-clip: padding;
+        }}
+        QPushButton#chipBtn[titleChip="true"][busy="true"]:focus {{ border: 2px dashed {text}; }}
+    """
+
+
 # Vale nos dois painéis e vem depois das outras regras: com a marca a caminho, só ela tem fundo.
 SEGMENT_MOVING = """
         QPushButton#segBtn[moving="true"] {
@@ -147,6 +175,7 @@ def build_stylesheet(dark: bool, glass=None) -> str:
         QPushButton#segBtn[selected="true"]:disabled {{
             background-color: {groove}; color: {text}; border-color: transparent;
         }}
+        {title_chip_style(text, button, c.accent, 9)}
         {SEGMENT_MOVING}
         QSlider::groove:horizontal {{
             height: 4px; margin: 0 {SLIDER_INSET}px; border-radius: 2px; background: {groove};
@@ -243,8 +272,9 @@ class _ElidedLabel(QLabel):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
-        painter.drawText(self.rect(), self.alignment(), text)
+        inside = self.contentsRect()  # a margem guarda o lugar de quem fica ao lado do texto
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, inside.width())
+        painter.drawText(inside, self.alignment(), text)
 
 
 # Desenho de cada origem (leitor) ou tipo de aparelho; o apelido/ícone escolhido troca a origem.
@@ -743,6 +773,7 @@ class Block(QFrame):
     """Os controles de um monitor, com o nome dele em cima."""
 
     inside, row_gap = (0, 2, 0, 2), 2
+    hdr_button = None  # o "HDR" ao lado do nome, só em quem aceita
 
     def __init__(self, title=""):
         super().__init__(objectName="block")
@@ -755,9 +786,39 @@ class Block(QFrame):
         self.title.setVisible(bool(title))
         self.wheel_row = None  # quem responde à roda sobre o nome e as margens
 
+    def add_hdr_button(self):
+        """O botão fica por cima da linha do nome, fora do layout: o quadro não muda de altura."""
+        button = self.hdr_button = QPushButton("HDR", self, objectName="chipBtn")
+        button.setProperty("titleChip", True)
+        # Só o Tab leva o foco: depois de um clique não fica marca nenhuma no botão.
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self._place_hdr()
+        return button
+
+    def _place_hdr(self):
+        button, line = self.hdr_button, self.title.geometry()
+        button.ensurePolished()
+        width = button.sizeHint().width()
+        self.title.setContentsMargins(0, 0, width + HDR_GAP, 0)  # o nome corta antes do botão
+        # O desenho de 18 px fica no meio da linha do nome; o que sobra do clique vai para baixo.
+        top = max(0, line.center().y() - 9)
+        button.setGeometry(line.right() + 1 - width, top, width, HDR_HIT)
+        button.raise_()  # a linha do brilho nasce depois e ficaria por cima
+
+    def event(self, event):
+        handled = super().event(event)
+        if self.hdr_button is not None and event.type() in _HDR_MOVES:
+            self._place_hdr()
+        return handled
+
     def wheelEvent(self, event):
         if self.wheel_row is not None:
             self.wheel_row.wheelEvent(event)
+
+
+# Quando o nome muda de lugar ou a folha de estilo chega, o botão "HDR" vai junto.
+_HDR_MOVES = (QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show,
+              QEvent.Type.Polish, QEvent.Type.StyleChange)
 
 
 class SegmentBar(QFrame):
@@ -1026,6 +1087,7 @@ class DeskCtrlFlyout(QWidget):
     battery_columns = BATTERY_COLUMNS
     battery_type, block_type, row_type = BatteryRing, Block, LevelRow
     stylesheet = staticmethod(build_stylesheet)
+    hdr_wait_ms = HDR_WAIT_MS
 
     def __init__(self, submit, on_toggle_theme=None, on_settings=None, focus=None):
         # Não é Popup: um Popup toma o primeiro plano e a barra em auto-ocultar desce.
@@ -1073,6 +1135,13 @@ class DeskCtrlFlyout(QWidget):
         self._sdr_rows = {}
         self._group = self._group_sdr = None  # controles do quadro "Todos os monitores"
         self._monitor_rows = []  # (quadro, rótulo do nome, nome)
+        self._hdr = {}  # monitor -> HDR ligado ou não, só de quem aceita
+        self._hdr_buttons = {}  # monitor -> (botão, de quem); None é o de "Todos os monitores"
+        self._hdr_busy = {}  # monitor com troca pedida -> a conta dele (`hdr_done`) no clique
+        self._hdr_timer = QTimer(self)
+        self._hdr_timer.setSingleShot(True)
+        self._hdr_timer.timeout.connect(self._hdr_gave_up)
+        self._hdr_done = {}  # a conta de pedidos atendidos do último estado
         self._clicks = motion.ClickMotion(self)
         self._ghost = None  # a foto que termina a saída do painel
         self._home = None  # lugar do painel parado
@@ -1357,10 +1426,13 @@ class DeskCtrlFlyout(QWidget):
 
     def _rebuild_monitors(self, monitors, keys):
         self._monitor_keys = keys
+        # Quem estava no "HDR" pelo teclado continua nele: a linha "SDR" refaz os quadros.
+        focused = [d for d, (button, _) in self._hdr_buttons.items() if button is self.focusWidget()]
         _clear_widgets(self._monitors)
         self._sliders.clear()
         self._sdr_rows.clear()
         self._monitor_rows.clear()
+        self._hdr_buttons.clear()
         _clear_widgets(self._group_page)
         self._group = self._group_sdr = None
         can_link = len(monitors) >= 2
@@ -1386,18 +1458,26 @@ class DeskCtrlFlyout(QWidget):
             block.wheel_row = row
             self._sliders[device] = row.slider, row.percent
             self._monitor_rows.append((block, block.title, monitor.friendly_name))
+            if monitor.hdr is not None:
+                self._hdr_button(block, device, monitor.friendly_name)
             if monitor.sdr is not None:
                 self._sdr_rows[device] = self._sdr_row(block, device, monitor.friendly_name)
             self._monitors.addWidget(block)
             block.show()
         if can_link:
             self._build_group(monitors)
+        for device in focused:
+            if device in self._hdr_buttons:
+                self._hdr_buttons[device][0].setFocus(Qt.FocusReason.OtherFocusReason)
         self._show_page()
 
     def _build_group(self, monitors):
         """O quadro único de quando os monitores estão vinculados."""
         first = monitors[0].device_name
         block = self.block_type("Todos os monitores")
+        accept = [m.friendly_name for m in monitors if m.hdr is not None]
+        if accept:  # um botão para todos os que aceitam HDR
+            self._hdr_button(block, None, " e ".join(accept))
         names = _ElidedLabel(" · ".join(m.friendly_name for m in monitors))
         names.setObjectName("secondary")
         block.rows.addWidget(names)
@@ -1434,6 +1514,63 @@ class DeskCtrlFlyout(QWidget):
                 lambda: self._monitor_pages.setCurrentIndex(page),
                 forward=bool(page),
             )
+
+    def _hdr_button(self, block, device, name):
+        button = block.add_hdr_button()
+        button.clicked.connect(lambda: self._toggle_hdr(device))
+        self._clicks.watch(button)
+        self._hdr_buttons[device] = button, name
+
+    def _hdr_devices(self, device):
+        """Os monitores de um botão "HDR": o dele, ou todos os que aceitam (`device` None)."""
+        return list(self._hdr) if device is None else [d for d in (device,) if d in self._hdr]
+
+    def _toggle_hdr(self, device):
+        devices = self._hdr_devices(device)
+        if not devices or any(d in self._hdr_busy for d in devices):
+            return  # o Windows ainda está trocando: outro pedido só depois da resposta
+        on = not all(self._hdr[d] for d in devices)
+        for name in devices:
+            if self._hdr[name] != on:  # quem já está como pedido não pisca à toa
+                self._hdr_busy[name] = self._hdr_done.get(name, 0)
+                self._submit(MenuAction("set_hdr", on, name))
+        # Com a tela bloqueada o serviço descarta o pedido e não responde: o prazo solta o botão.
+        self._hdr_timer.start(self.hdr_wait_ms * len(self._hdr_busy))
+        self._show_hdr()
+
+    def _hdr_gave_up(self):
+        self._hdr_busy.clear()
+        self._show_hdr()
+
+    def _sync_hdr(self, state):
+        """O HDR de cada monitor como o serviço leu; a troca termina quando o serviço diz.
+
+        `hdr_done` conta, por monitor, os pedidos de HDR que o serviço terminou, tenham dado certo
+        ou não, e só sobe com os monitores já relidos. Lista nova, bateria ou aviso de outra ação
+        não mexem na conta e não soltam o botão; monitor que sumiu solta.
+        """
+        self._hdr = {m.device_name: m.hdr for m in state.monitors if m.hdr is not None}
+        self._hdr_done = state.hdr_done
+        for device, asked in list(self._hdr_busy.items()):
+            if device not in self._hdr or self._hdr_done.get(device, 0) != asked:
+                del self._hdr_busy[device]
+        if not self._hdr_busy:
+            self._hdr_timer.stop()
+        self._show_hdr()
+
+    def _show_hdr(self):
+        """Aceso, apagado ou ocupado, sempre do mesmo tamanho: só a cor e a dica mudam."""
+        for device, (button, name) in self._hdr_buttons.items():
+            devices = self._hdr_devices(device)
+            on = bool(devices) and all(self._hdr[d] for d in devices)
+            busy = any(d in self._hdr_busy for d in devices)
+            _set_style_property(button, "active", on)
+            _set_style_property(button, "busy", busy)
+            tip = f"{'Desligar' if on else 'Ligar'} o HDR de {name}"
+            if busy:
+                tip = f"Trocando o HDR de {name}…"
+            button.setToolTip(tip)
+            button.setAccessibleName(tip)
 
     def _sdr_row(self, block, device, name):
         row = self.row_type("SDR", f"Brilho SDR de {name}")
@@ -1541,7 +1678,8 @@ class DeskCtrlFlyout(QWidget):
         # Keep active controls alive and ignore stale readings while editing.
         if (not state.applying_brightness and not self._pending
                 and not dragging):
-            keys = tuple((m.device_name, m.friendly_name, m.sdr is None, m.kind) for m in state.monitors)
+            keys = tuple((m.device_name, m.friendly_name, m.sdr is None, m.kind, m.hdr is None)
+                         for m in state.monitors)
             if self._monitor_keys != keys or self._finding[0] != finding[0]:
                 self._finding = (finding[0], self._finding[1])
                 self._rebuild_monitors(state.monitors, keys)
@@ -1551,6 +1689,7 @@ class DeskCtrlFlyout(QWidget):
                 self._set_brightness_display(monitor.device_name, monitor.brightness, glide=True)
                 if monitor.sdr is not None:
                     self._show_sdr(monitor.device_name, monitor.sdr, glide=True)
+        self._sync_hdr(state)  # fora da trava acima: o botão não muda de tamanho
         self._sync_charge_timer()
         busy = state.refreshing_batteries
         _set_style_property(self._refresh_btn, "busy", busy)

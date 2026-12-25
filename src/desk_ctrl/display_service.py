@@ -21,6 +21,7 @@ from desk_ctrl.display_settings import (
     DisplaySettings,
     MonitorPrefs,
 )
+from desk_ctrl.hdr import AdvancedColorInfo, AdvancedColorInfo2, WindowsHdr
 from desk_ctrl.monitors_ddcci import (
     DISPLAYCONFIG_DEVICE_INFO_HEADER,
     DISPLAYCONFIG_MODE_INFO,
@@ -51,6 +52,7 @@ TRANSITIONS = {
 CLOSE_ENOUGH = 2  # %: há monitor que arredonda o brilho que recebe
 SDR_MIN_NITS, SDR_MAX_NITS = 80, 480  # a mesma faixa do controle do Windows
 HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER = 0xFFFF, 0x0112, 0xF170
+HDR_CHECKS, HDR_CHECK_S = 30, 0.1  # o Windows leva um instante para confirmar o HDR: até 3 s
 
 
 @dataclass(frozen=True)
@@ -67,18 +69,6 @@ class _SdrWhiteLevel(ct.Structure):
 
 class _SetSdrWhiteLevel(ct.Structure):
     _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("level", U32), ("final", ct.c_byte)]
-
-
-class _AdvancedColorInfo(ct.Structure):
-    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("flags", U32), ("encoding", U32),
-                ("bits", U32)]  # fmt: skip
-
-
-class _AdvancedColorInfo2(ct.Structure):
-    """Windows 11 24H2: separa HDR de "gerenciar cores automaticamente", que não tem brilho SDR."""
-
-    _fields_ = [("header", DISPLAYCONFIG_DEVICE_INFO_HEADER), ("flags", U32), ("encoding", U32),
-                ("bits", U32), ("mode", U32)]  # fmt: skip
 
 
 class FullBackend(Win32DdcCiBackend):
@@ -136,13 +126,15 @@ class FullBackend(Win32DdcCiBackend):
             raise format_win32_error("CapabilitiesRequestAndCapabilitiesReply")
         return buffer.value.decode("ascii", "replace")
 
-    def _target(self, device: str):
+    def _targets(self, device: str) -> list:
+        """Os monitores que mostram esta tela do Windows: mais de um quando está duplicada."""
         n, m = U32(), U32()
         if self.sizes(QDC_ONLY_ACTIVE_PATHS, n, m):
-            return None
+            return []
         paths, modes = (DISPLAYCONFIG_PATH_INFO * n.value)(), (DISPLAYCONFIG_MODE_INFO * m.value)()
         if self.query(QDC_ONLY_ACTIVE_PATHS, n, paths, m, modes, None):
-            return None
+            return []
+        targets = []
         for path in paths[: n.value]:
             source = DISPLAYCONFIG_SOURCE_DEVICE_NAME()
             info = path.sourceInfo
@@ -150,8 +142,11 @@ class FullBackend(Win32DdcCiBackend):
                 1, ct.sizeof(source), info.adapterId, info.id
             )
             if not self.device(source.header) and source.viewGdiDeviceName == device:
-                return path.targetInfo
-        return None
+                targets.append(path.targetInfo)
+        return targets
+
+    def _target(self, device: str):
+        return next(iter(self._targets(device)), None)
 
     def _request(self, kind: int, structure, target):
         structure.header = DISPLAYCONFIG_DEVICE_INFO_HEADER(
@@ -164,11 +159,11 @@ class FullBackend(Win32DdcCiBackend):
         target = self._target(device)
         if target is None:
             return None
-        newer = self._request(15, _AdvancedColorInfo2(), target)
+        newer = self._request(15, AdvancedColorInfo2(), target)
         if not self.device(newer.header):
             hdr = newer.mode == 2
         else:
-            color = self._request(9, _AdvancedColorInfo(), target)
+            color = self._request(9, AdvancedColorInfo(), target)
             # bit 1: cores avançadas ligadas; bit 2: só a gama ampla, sem HDR
             hdr = not self.device(color.header) and color.flags & 0b110 == 0b010
         if not hdr:
@@ -244,16 +239,28 @@ def from_hardware(percent: int, prefs: MonitorPrefs) -> int:
 
 
 def known_key(monitor: MonitorInfo) -> str:
-    """Nome do "último brilho". O do software fica à parte: um monitor que só demorou a responder
-    não pode perder o brilho real dele."""
-    return f"soft:{monitor.monitor_id}" if monitor.kind == "soft" else monitor.monitor_id
+    """Nome do "último brilho". O do software e o SDR ficam à parte: um monitor que só demorou a
+    responder não pode perder o brilho real dele."""
+    if monitor.kind in ("soft", "sdr"):
+        return f"{monitor.kind}:{monitor.monitor_id}"
+    return monitor.monitor_id
 
 
 class DisplayManager(MonitorManager):
     """`MonitorManager` com nome, ordem, ocultar, limites (normalização) e SDR por monitor."""
 
-    def __init__(self, settings: Callable[[], DisplaySettings], backend=None, **kwargs):
-        super().__init__(backend or FullBackend(), **kwargs)
+    def __init__(
+        self,
+        settings: Callable[[], DisplaySettings],
+        backend=None,
+        hdr: WindowsHdr | None = None,
+        **kwargs,
+    ):
+        if backend is None:  # com backend de fora e sem `hdr`, ninguém tem HDR
+            backend = FullBackend()
+            hdr = hdr or WindowsHdr(backend)
+        super().__init__(backend, **kwargs)
+        self._hdr = hdr
         self._settings = settings
         self.detected: tuple[MonitorInfo, ...] = ()  # todos, com nome original e ocultos
         self._special: dict[str, tuple[str, int]] = {}  # telas sem DDC/CI, pelo caminho
@@ -310,8 +317,34 @@ class DisplayManager(MonitorManager):
         if sdr is not None and (prefs.sdr_main or monitor.kind == "sdr"):
             value, sdr = sdr, None  # um controle só: o principal já é o SDR
         return replace(
-            monitor, friendly_name=prefs.name or monitor.friendly_name, brightness=value, sdr=sdr
+            monitor,
+            friendly_name=prefs.name or monitor.friendly_name,
+            brightness=value,
+            sdr=sdr,
+            hdr=self._read_hdr(monitor.device_name),
         )
+
+    def _read_hdr(self, device_name: str) -> bool | None:
+        return None if self._hdr is None else self._hdr.read(device_name)
+
+    def set_hdr(self, device_name: str, on: bool) -> None:
+        """Liga ou desliga e só volta quando o Windows confirma."""
+        monitor = self._find(device_name)
+        label = device_name
+        if monitor is not None:
+            label = self._settings().prefs(monitor.monitor_id).name or monitor.friendly_name
+        try:
+            if self._hdr is None:
+                raise OSError("O HDR não está disponível")
+            self._hdr.write(device_name, on)
+            for _ in range(HDR_CHECKS):
+                if self._hdr.read(device_name) == on:
+                    return
+                self._sleep(HDR_CHECK_S)
+            if self._hdr.read(device_name) != on:
+                raise OSError("O Windows não confirmou a troca do HDR")
+        except OSError as error:
+            raise OSError(f"{label}: {error}") from error
 
     def list_monitors(self):
         settings = self._settings()
@@ -335,9 +368,8 @@ class DisplayManager(MonitorManager):
             level = m.brightness
             if m.monitor_id in special:
                 level = from_hardware(special[m.monitor_id][1], settings.prefs(m.monitor_id))
-            updated.append(
-                replace(m, brightness=level, sdr=self.backend.read_sdr(m.device_name))
-            )
+            sdr, hdr = self.backend.read_sdr(m.device_name), self._read_hdr(m.device_name)
+            updated.append(replace(m, brightness=level, sdr=sdr, hdr=hdr))
         return tuple(updated)
 
     def _find(self, device_name: str) -> MonitorInfo | None:
@@ -412,7 +444,7 @@ class DisplayManager(MonitorManager):
 DISPLAY_ACTIONS = frozenset({
     "refresh_monitors", "set_monitor_brightness", "set_all_brightness", "step_monitor_brightness",
     "step_all_brightness", "set_levels", "set_feature", "step_feature", "refresh_features",
-    "screens_off", "detect_capabilities", "restore_known", "set_sdr", "refresh_levels",
+    "screens_off", "detect_capabilities", "restore_known", "set_sdr", "refresh_levels", "set_hdr",
 })  # fmt: skip
 
 
@@ -467,12 +499,22 @@ class DisplayService(DeskCtrlService):
                 }
             )
         else:
-            super()._execute(action)
+            try:
+                super()._execute(action)
+            finally:
+                if kind == "set_hdr":
+                    # Em qualquer desfecho, e só agora: os monitores relidos já estão no estado.
+                    done = self.state.hdr_done
+                    device = action.device_name
+                    self._update(hdr_done={**done, device: done.get(device, 0) + 1})
 
     def _execute_display(self, action) -> bool:
         if action.kind == "set_sdr":
             self.manager.write_feature(action.device_name, SDR_LEVEL, action.value)
             self._store_feature(action.device_name, SDR_LEVEL, action.value)
+            return True
+        if action.kind == "set_hdr":  # quem chama relê os monitores, mesmo se der erro
+            self.manager.set_hdr(action.device_name, action.value)
             return True
         if action.kind != "set_levels":
             return False

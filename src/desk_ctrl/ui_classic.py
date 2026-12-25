@@ -24,6 +24,7 @@ from .ui_qt import (
     DeskCtrlFlyout,
     LevelRow,
     _rgba,
+    title_chip_style,
 )
 
 PILL_HEIGHT = 22
@@ -90,6 +91,10 @@ def classic_stylesheet(dark: bool, glass=None) -> str:
         QPushButton#chipBtn[active="true"], QPushButton#segBtn[selected="true"] {{
             background-color: {active}; border-color: {c.edge};
         }}
+        QPushButton#chipBtn[titleChip="true"][active="true"] {{
+            background-color: {c.accent}; color: {c.on_accent}; border-color: {c.accent};
+        }}
+        {title_chip_style(text, button, c.accent, 6)}
         {SEGMENT_MOVING}
         QSlider::groove:horizontal {{
             height: 4px; margin: 0 {SLIDER_INSET}px; border-radius: 2px; background: {groove};
